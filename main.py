@@ -3848,7 +3848,8 @@ async def jisseki(ctx):
 
     await safe_send(
         channel,
-        f"# 依頼が終わりました。<#{JISSEKI_CHANNEL_ID}>ここに実績を記入してください。\n"
+        "# 依頼が終わりました\n"
+        f"<#{JISSEKI_CHANNEL_ID}>ここに実績を記入してください。\n"
         "内容例 ＠対応者 ◯◯を買いました。りなさんイケメンでした！\n"
         f"<@{owner_id}>",
         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
