@@ -216,11 +216,9 @@ SILENT_TICKET_HOURS = 24                      # この時間注文がなけれ�
 SILENT_CHECK_INTERVAL = 600                   # 無言チケットを確認する間隔（秒）
 SILENT_TOPIC_FLAG = ":silent"                 # 無言で自動クローズ済みの印（チャンネルトピック）
 
-# ---- 実績 ----
-JISSEKI_CHANNEL_ID = 1569067475725713609     # 完了した注文の実績を載せるチャンネル
-REVIEW_DEADLINE_HOURS = 24                   # この時間コメントがなければ、コメントなし・名前ありで載せる
-REVIEW_REMIND_SECONDS = 3600                 # コメントを催促する間隔
-REVIEW_CHECK_INTERVAL = 300                  # 催促・自動掲載を確認する間隔
+# ---- 実績（!実績 コマンド） ----
+JISSEKI_CHANNEL_ID = 1569067475725713609     # お客様に実績を書いてもらうチャンネル
+JISSEKI_ROLE_ID = 1571024474927800362        # !実績 でチケットを開いた人に付けるロール
 
 # ---- コマンドを使える人 ----
 # !setup_ticket・!order_panel・!ai_memory・!ai_forget・/nuke対策 はこのユーザーだけが使える
@@ -254,8 +252,6 @@ class SupportBot(commands.Bot):
 
         # 無言チケットの巡回（24時間注文がないチケットを自動で閉じて罰ロールを付ける）
         self.loop.create_task(silent_ticket_loop())
-        # 実績コメントの催促と、24時間後の自動掲載
-        self.loop.create_task(review_reminder_loop())
         self.loop.create_task(no_order_notice_loop())
 
         # Nuke対策（/nuke対策）。バックアップと通知は NUKE_BACKUP_USER_ID のDMに送る。
@@ -1530,7 +1526,6 @@ def render_status(state):
         )
 
     if status == "done":
-        review = state.get("meta", {}).get("review", {})
         amount = order_amount(state)
         summary = [f"内容　**{order_title(state)}**" + (f"　{range_text}" if range_text else "")]
         if amount:
@@ -1546,17 +1541,7 @@ def render_status(state):
             _text("\n".join(summary)),
             _sep(),
         ]
-        if review.get("status") == "posted":
-            items.append(_text("-# ✅ 実績に掲載しました。ありがとうございました！"))
-            buttons = []
-        else:
-            items.append(_text(
-                "**実績へのコメントをお願いします**\n"
-                "-# いただいたコメントは実績チャンネルに載せます。名前を伏せることもできます。\n"
-                f"-# {REVIEW_DEADLINE_HOURS}時間以内にコメントがない場合は、コメントなし・お名前ありで載せます。"
-            ))
-            buttons = [_btn("実績にコメントする", "ord:open:review:n", style=discord.ButtonStyle.primary, emoji="✍️")]
-        buttons += [
+        buttons = [
             _btn("新しく注文する", "ord:restart", emoji="✨"),
             _btn("チケットを削除", "ord:delete", style=discord.ButtonStyle.danger, emoji="🗑️"),
         ]
@@ -2179,15 +2164,13 @@ async def handle_customer_action(interaction, parts):
         return await handle_account_action(interaction, state, parts[2] if len(parts) > 2 else "", action == "acctm")
     if action == "guide":               # チートの導入の案内
         return await handle_guide_action(interaction, state, parts[2] if len(parts) > 2 else "")
-    is_review = action in ("open", "modal") and len(parts) > 2 and parts[2] == "review"
-
-    if not is_review and _ticket_closed_for(channel, owner_id):
+    if _ticket_closed_for(channel, owner_id):
         await _ephemeral(interaction, "このチケットはクローズされています。")
         return
 
     # ---- 入力中のみ許可する操作 ----
     draft_actions = {"set", "sel", "open", "modal", "back", "next", "edit", "submit"}
-    if action in draft_actions and not is_review and state["status"] != "draft":
+    if action in draft_actions and state["status"] != "draft":
         await _ephemeral(interaction, "この注文はすでに確定しています。")
         return
 
@@ -2234,13 +2217,8 @@ async def handle_customer_action(interaction, parts):
         # 現在と目標は同じ画面で選ぶので、その場で書き換える
         return await _show(interaction, state, "start", ret)
 
-    if action == "open":           # ord:open:<info|detail|partner|review>:<ret>
+    if action == "open":           # ord:open:<info|detail|partner>:<ret>
         key, ret = parts[2], parts[3]
-        if key == "review":
-            if state["status"] != "done" or state.get("meta", {}).get("review", {}).get("status") == "posted":
-                return await _ephemeral(interaction, "この注文の実績はすでに掲載済みです。")
-            await interaction.response.send_modal(build_review_modal())
-            return
         if key == "info":
             modal = build_info_modal(state, ret)
         elif key == "partner":
@@ -2250,11 +2228,9 @@ async def handle_customer_action(interaction, parts):
         await interaction.response.send_modal(modal)
         return
 
-    if action == "modal":          # ord:modal:<info|detail|partner|review>:<ret>
+    if action == "modal":          # ord:modal:<info|detail|partner>:<ret>
         key, ret = parts[2], parts[3]
         values = modal_values(interaction.data)
-        if key == "review":
-            return await submit_review(interaction, state, values)
         if key == "info":
             if state["answers"].get("service") == "trophy":
                 tag = normalize_tag(values.get("tag"))
@@ -2866,10 +2842,8 @@ async def apply_status_change(channel, panel, state, new_status):
     owner = f"<@{state['owner_id']}>" if state.get("owner_id") else ""
     is_boost = state["answers"].get("category") == "boost"
     if new_status == "done":
-        # 進み具合の画面を消して、完了の画面を出す（実績へのコメント待ちを始める）
-        now = time.time()
-        state.setdefault("meta", {})["done_at"] = now
-        state["meta"]["review"] = {"status": "pending", "last_remind": now}
+        # 進み具合の画面を消して、完了の画面を出す
+        state.setdefault("meta", {})["done_at"] = time.time()
         return await repost_panel(channel, panel, state)
 
     panel = await edit_panel(panel, state)
@@ -3364,7 +3338,6 @@ class ClosedTicketView(discord.ui.View):
             return
 
         await interaction.response.send_message("チケットを削除します。")
-        await finalize_reviews_for_channel(interaction.channel.id)
         await interaction.channel.delete()
 
 
@@ -3505,180 +3478,8 @@ async def silent_ticket_loop():
 
 
 # ==========================================
-# 15-3. 実績（完了した注文の掲載・コメントの催促）
+# 15-3. 完了したチケットの削除
 # ==========================================
-
-def build_review_modal():
-    modal = discord.ui.Modal(title="実績へのコメント", custom_id="ord:modal:review:n", timeout=900)
-    modal.add_item(discord.ui.Label(
-        text="コメント",
-        description="ご利用の感想をお聞かせください。実績チャンネルに載ります。",
-        component=discord.ui.TextInput(
-            custom_id="comment",
-            style=discord.TextStyle.paragraph,
-            placeholder="例：早く丁寧に対応してもらえました！",
-            required=True,
-            max_length=300,
-        ),
-    ))
-    modal.add_item(discord.ui.Label(
-        text="名前を伏せますか？",
-        component=discord.ui.Select(
-            custom_id="anon",
-            placeholder="選んでください",
-            options=[
-                discord.SelectOption(label="はい（名前を伏せる）", value="yes", emoji="🙈"),
-                discord.SelectOption(label="いいえ（名前を出して大丈夫）", value="no", emoji="🙆"),
-            ],
-        ),
-    ))
-    return modal
-
-
-def _format_duration(seconds):
-    if seconds is None or seconds < 0:
-        return "―"
-    hours = max(1, round(seconds / 3600))
-    if hours < 48:
-        return f"約{hours}時間"
-    return f"約{round(seconds / 86400)}日"
-
-
-def build_jisseki_view(state, comment=None, anonymous=False):
-    meta = state.get("meta", {})
-    amount = order_amount(state)
-    submitted_at, done_at = meta.get("submitted_at"), meta.get("done_at")
-    duration = done_at - submitted_at if (submitted_at and done_at) else None
-    answers = state["answers"]
-    if answers.get("category") == "middle":
-        detail = "お取引の仲介"
-    else:
-        detail = _range_text(state)
-    name = "匿名のお客様" if anonymous else f"<@{state['owner_id']}>"
-    if comment:
-        comment_text = "\n".join(f"> {line}" for line in comment.splitlines() if line.strip())
-    else:
-        comment_text = "-# コメントなし"
-    done_date = datetime.fromtimestamp(done_at or time.time(), timezone.utc).astimezone()
-    return _layout(
-        _head("-# RSGY　/　実績", f"## {order_title(state)}", detail or None),
-        _sep(),
-        _text(
-            f"金額　**{f'¥{amount:,}' if amount else '―'}**\n"
-            f"期間　**{_format_duration(duration)}**\n"
-            f"お客様　**{name}**"
-        ),
-        _sep(),
-        _text(comment_text),
-        _text(f"-# {done_date:%Y/%m/%d} 完了"),
-    )
-
-
-async def post_jisseki(state, comment=None, anonymous=False):
-    channel = bot.get_channel(JISSEKI_CHANNEL_ID)
-    if channel is None:
-        try:
-            channel = await bot.fetch_channel(JISSEKI_CHANNEL_ID)
-        except discord.HTTPException as error:
-            log_http_error("実績チャンネルの取得", error)
-            return False
-    try:
-        await channel.send(
-            view=build_jisseki_view(state, comment, anonymous),
-            allowed_mentions=discord.AllowedMentions(users=not anonymous, roles=False, everyone=False),
-        )
-    except discord.HTTPException as error:
-        log_http_error("実績の投稿", error)
-        return False
-    logger.info("実績を掲載: #%s（匿名=%s・コメント=%s）", state["order_id"], anonymous, bool(comment))
-    return True
-
-
-async def finalize_review(order_id, comment=None, anonymous=False):
-    """実績を掲載して、注文を「掲載済み」にする。完了画面が残っていれば書き換える。"""
-    entry = load_order(order_id)
-    if entry is None:
-        return False
-    state = copy.deepcopy(entry["state"])
-    review = state.setdefault("meta", {}).setdefault("review", {})
-    if state["status"] != "done" or review.get("status") == "posted":
-        return False
-    if not await post_jisseki(state, comment, anonymous):
-        return False
-    review.update({"status": "posted", "posted_at": time.time(), "anonymous": anonymous, "comment": bool(comment)})
-    save_order(state, entry["channel_id"], entry["message_id"])
-    channel = bot.get_channel(entry["channel_id"])
-    if channel is not None:
-        try:
-            message = await channel.fetch_message(entry["message_id"])
-            await edit_panel(message, state)
-        except discord.HTTPException:
-            pass  # 完了画面がなくても掲載はできている
-    return True
-
-
-async def submit_review(interaction, state, values):
-    comment = clean_text(values.get("comment"), 300)
-    anon = values.get("anon")
-    if not comment:
-        return await _ephemeral(interaction, "コメントを入力してください。")
-    if anon not in ("yes", "no"):
-        return await _ephemeral(interaction, "名前を伏せるかどうかを選んでください。")
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    if await finalize_review(state["order_id"], comment, anonymous=anon == "yes"):
-        await interaction.followup.send("実績に掲載しました。ありがとうございました！", ephemeral=True)
-    else:
-        await interaction.followup.send("実績に掲載できませんでした。時間をおいてもう一度お試しください。", ephemeral=True)
-
-
-async def finalize_reviews_for_channel(channel_id):
-    """チケットを消す前に、コメント待ちの実績を（コメントなし・名前ありで）掲載する。"""
-    for order_id, entry in list(_load_order_store().items()):
-        state = entry.get("state", {})
-        if (entry.get("channel_id") == channel_id and state.get("status") == "done"
-                and state.get("meta", {}).get("review", {}).get("status") == "pending"):
-            await finalize_review(order_id)
-
-
-async def check_pending_reviews():
-    now = time.time()
-    for order_id, entry in list(_load_order_store().items()):
-        state = copy.deepcopy(entry.get("state", {}))
-        review = state.get("meta", {}).get("review", {})
-        if state.get("status") != "done" or review.get("status") != "pending":
-            continue
-        done_at = state["meta"].get("done_at", now)
-        if now - done_at >= REVIEW_DEADLINE_HOURS * 3600:
-            await finalize_review(order_id)
-            continue
-        if now - review.get("last_remind", done_at) < REVIEW_REMIND_SECONDS:
-            continue
-        channel = bot.get_channel(entry["channel_id"])
-        if channel is None:
-            # チケットが消えている場合は、その場で掲載する
-            await finalize_review(order_id)
-            continue
-        remaining = max(1, round((done_at + REVIEW_DEADLINE_HOURS * 3600 - now) / 3600))
-        await safe_send(
-            channel,
-            f"<@{state['owner_id']}> 実績へのコメントをお願いします！\n"
-            "完了画面の「✍️ 実績にコメントする」から書けます（名前を伏せることもできます）。\n"
-            f"-# あと約{remaining}時間で、コメントなし・お名前ありで実績に載ります。",
-            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
-        )
-        review["last_remind"] = now
-        save_order(state, entry["channel_id"], entry["message_id"])
-
-
-async def review_reminder_loop():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
-        try:
-            await check_pending_reviews()
-        except Exception as error:
-            log_unexpected_error("実績コメントの催促", error)
-        await asyncio.sleep(REVIEW_CHECK_INTERVAL)
-
 
 async def handle_order_delete(interaction):
     """完了画面の「チケットを削除」。注文したお客様本人とスタッフが押せる。"""
@@ -3691,7 +3492,6 @@ async def handle_order_delete(interaction):
     if not (is_staff(interaction.user) or (is_owner and state["status"] == "done")):
         return await _ephemeral(interaction, "このチケットを削除する権限がありません。")
     await interaction.response.send_message("チケットを削除します。")
-    await finalize_reviews_for_channel(channel.id)
     await asyncio.sleep(2)
     await channel.delete(reason=f"完了したチケットを削除（{interaction.user}）")
 
@@ -3858,7 +3658,7 @@ def build_ai_system_prompt(state, question=""):
 - トロ上げ代行・ガチバ代行：料金は自動計算。お支払いのあと「対応中」になったら、メールアドレスを入力し、スタッフがログインしたら届いた認証コードを入力してもらう。
 - チート（bs・bsクラック・tale）：料金（証明書を含む）はスタッフが個別に案内。お支払いのあとスタッフが証明書を用意し、チート本体はお客様が自分で購入して、署名サイトでアプリ化する。
 - 仲介：手数料 ¥{MIDDLE_FEE:,}（PayPayのみ）。お支払い後、取引相手がチケットに入り、スタッフが対応する。
-- 注文の流れ：チケットで内容を選ぶ → 最終確認 → お支払い（PayPay か LTC）→ 入金確認 → 対応中 → 完了 → 実績へのコメント。
+- 注文の流れ：チケットで内容を選ぶ → 最終確認 → お支払い（PayPay か LTC）→ 入金確認 → 対応中 → 完了。
 
 # 料金表
 {price_table_text()}
@@ -4019,6 +3819,40 @@ async def ai_forget(ctx, entry_id: int):
         return
     _save_knowledge()
     await ctx.send(f"#{entry_id} を消しました。")
+
+
+@bot.command(name="実績")
+async def jisseki(ctx):
+    """チケット内で、お客様に実績の記入をお願いする（スタッフ用）。"""
+    channel = ctx.channel
+    owner_id = get_ticket_owner(channel)
+    if owner_id is None or not is_staff(ctx.author):
+        return
+
+    # 「!実績」の書き込みは消す
+    try:
+        await ctx.message.delete()
+    except discord.HTTPException as error:
+        log_http_error("!実績 の削除", error)
+
+    # チケットを開いた人にロールを付ける
+    member = await fetch_ticket_owner_member(ctx.guild, owner_id)
+    role = ctx.guild.get_role(JISSEKI_ROLE_ID)
+    if role is None:
+        logger.warning("実績ロール(%s)が見つかりません。", JISSEKI_ROLE_ID)
+    elif member is not None and role not in member.roles:
+        try:
+            await member.add_roles(role, reason=f"!実績（{ctx.author}）")
+        except discord.HTTPException as error:
+            log_http_error("実績ロールの付与", error)
+
+    await safe_send(
+        channel,
+        f"# 依頼が終わりました。<#{JISSEKI_CHANNEL_ID}>ここに実績を記入してください。\n"
+        "内容例 ＠対応者 ◯◯を買いました。りなさんイケメンでした！\n"
+        f"<@{owner_id}>",
+        allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+    )
 
 
 @bot.command()
