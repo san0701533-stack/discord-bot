@@ -21,6 +21,7 @@ from waitress import serve
 from anti_nuke import setup_anti_nuke
 import cheat_guide
 import ai_support
+import data_backup
 
 
 # ==========================================
@@ -244,6 +245,12 @@ intents.members = True
 
 class SupportBot(commands.Bot):
     async def setup_hook(self):
+        # 再起動でファイルが消えていたら、DMのバックアップから注文・AIの学習データを戻す
+        global _order_store, _ai_knowledge
+        await data_store.restore()
+        _order_store = None
+        _ai_knowledge = None
+
         self.add_view(TicketPanel())
         self.add_view(OpenTicketView())
         self.add_view(ClosedTicketView())
@@ -1059,6 +1066,8 @@ def _write_order_store():
         os.replace(tmp, ORDER_STORE_PATH)
     except OSError as error:
         logger.error("注文データの保存に失敗しました: %s", error)
+        return
+    data_store.schedule()
 
 
 def save_order(state, channel_id, message_id):
@@ -3357,6 +3366,9 @@ async def ticket_has_order(channel):
         state = parse_order_message(message)
         if state and state["status"] in ORDERED_STATUSES:
             return True
+        if state is None and order_id_in_message(message):
+            # 注文の画面はあるのにデータが読めない（消えた）ときは、注文済みかもしれないので警告しない
+            return True
     return False
 
 
@@ -3454,7 +3466,7 @@ async def warn_silent_ticket(channel, owner_id, age_seconds):
         channel,
         f"{SILENT_WARN_HEADER}\n"
         f"あなたは今{step * SILENT_WARN_HOURS}時間チケットを放置しています!\n"
-        "この警告が出続けるとチケットを閉じられ場合によってはロールを付けるので早めに頼んでください。\n"
+        "この警告が出続けるとチケットを閉じられ、場合によってはロールを付けるので早めに頼んでください。\n"
         f"<@{owner_id}>",
         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
     )
@@ -3551,6 +3563,16 @@ def _save_knowledge():
         os.replace(tmp, AI_KNOWLEDGE_PATH)
     except OSError as error:
         logger.error("AIの学習データの保存に失敗しました: %s", error)
+        return
+    data_store.schedule()
+
+
+# 注文・AIの学習データは、再起動で消えないようDMにもバックアップする
+data_store = data_backup.DataBackup(
+    bot,
+    NUKE_BACKUP_USER_ID,
+    {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH},
+)
 
 
 def record_escalation(channel_id, question):
@@ -3931,6 +3953,17 @@ async def on_message(message):
 # ==========================================
 # 18. Discordイベントエラー
 # ==========================================
+
+@bot.event
+async def on_command_error(ctx, error):
+    # 存在しないコマンド（!あいう など）はエラーにしない
+    if isinstance(error, commands.CommandNotFound):
+        return
+    if isinstance(error, commands.UserInputError):
+        logger.warning("コマンドの書き方が違います: %s（%s）", ctx.message.content, error)
+        return
+    logger.error("コマンドエラー: %s", ctx.command, exc_info=error)
+
 
 @bot.event
 async def on_error(event_method, *args, **kwargs):
