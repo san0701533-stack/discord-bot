@@ -300,49 +300,68 @@ ticket_create_locks = defaultdict(asyncio.Lock)
 
 RANK_NAMES = {
     0: "エリート1",
-    1: "レジェンド1",
-    2: "レジェンド2",
-    3: "レジェンド3",
-    4: "マスター1",
-    5: "マスター2",
-    6: "マスター3",
-    7: "プロ",
+    1: "エリート2",
+    2: "エリート3",
+    3: "レジェンド1",
+    4: "レジェンド2",
+    5: "レジェンド3",
+    6: "マスター1",
+    7: "マスター2",
+    8: "マスター3",
+    9: "プロ",
 }
+RANK_VERSION = 2   # ランクの番号の付け方（エリート2・3を足す前の注文は読み込み時に付け替える）
+OLD_RANK_TO_NEW = {0: 0, 1: 3, 2: 4, 3: 5, 4: 6, 5: 7, 6: 8, 7: 9}
 
 RANK_ALIASES = {
     0: ["エリート1", "エリート 1", "エリ1", "エリ 1", "elite1", "elite 1"],
-    1: ["レジェンド1", "レジェンド 1", "レジェ1", "レジェ 1", "legend1", "legend 1"],
-    2: ["レジェンド2", "レジェンド 2", "レジェ2", "レジェ 2", "legend2", "legend 2"],
-    3: ["レジェンド3", "レジェンド 3", "レジェ3", "レジェ 3", "legend3", "legend 3"],
-    4: ["マスター1", "マスター 1", "マス1", "マス 1", "master1", "master 1"],
-    5: ["マスター2", "マスター 2", "マス2", "マス 2", "master2", "master 2"],
-    6: ["マスター3", "マスター 3", "マス3", "マス 3", "master3", "master 3"],
-    7: ["プロ", "pro"],
+    1: ["エリート2", "エリート 2", "エリ2", "エリ 2", "elite2", "elite 2"],
+    2: ["エリート3", "エリート 3", "エリ3", "エリ 3", "elite3", "elite 3"],
+    3: ["レジェンド1", "レジェンド 1", "レジェ1", "レジェ 1", "legend1", "legend 1"],
+    4: ["レジェンド2", "レジェンド 2", "レジェ2", "レジェ 2", "legend2", "legend 2"],
+    5: ["レジェンド3", "レジェンド 3", "レジェ3", "レジェ 3", "legend3", "legend 3"],
+    6: ["マスター1", "マスター 1", "マス1", "マス 1", "master1", "master 1"],
+    7: ["マスター2", "マスター 2", "マス2", "マス 2", "master2", "master 2"],
+    8: ["マスター3", "マスター 3", "マス3", "マス 3", "master3", "master 3"],
+    9: ["プロ", "pro"],
 }
 
-# 料金表に直接記載された区間（rank_quote ではこちらを最優先で使う）
-RANK_PRICES = {
-    (0, 1): 900,      # エリート1〜レジェンド1
-    (1, 2): 1000,     # レジェンド1〜レジェンド2
-    (2, 3): 1200,     # レジェンド2〜レジェンド3
-    (1, 4): 4200,     # レジェンド1〜マスター1
-    (2, 4): 3200,     # レジェンド2〜マスター1
-    (3, 4): 2000,     # レジェンド3〜マスター1
-    (4, 5): 8000,     # マスター1〜マスター2
-    (5, 6): 20000,    # マスター2〜マスター3
-    (6, 7): 40000,    # マスター3〜プロ
-}
 
-# 連結して自動計算してよい区間（エリート〜レジェンド帯〜マスター1）。
-# 例：レジェンド1〜レジェンド3 = 1,000 + 1,200 = 2,200円。
-# マスター帯（マスター1以降）は連結しない。
-RANK_SEGMENTS = {
-    (0, 1): 900,
-    (1, 4): 4200,
-    (1, 2): 1000,
-    (2, 3): 1200,
-    (3, 4): 2000,
-}
+def _rank_table(rows):
+    """{"エリート1": {"エリート2": 300, ...}, ...} を {(0, 1): 300, ...} にする。"""
+    index = {name: rank for rank, name in RANK_NAMES.items()}
+    return {(index[a], index[b]): price for a, goals in rows.items() for b, price in goals.items()}
+
+
+# ガチバ代行（表にある区間だけ選べる）
+RANK_PRICES = _rank_table({
+    "エリート1": {"エリート2": 300, "エリート3": 600, "レジェンド1": 900, "レジェンド2": 1900, "レジェンド3": 3100,
+                 "マスター1": 5100, "マスター2": 13100, "マスター3": 33100, "プロ": 73100},
+    "エリート2": {"エリート3": 300, "レジェンド1": 600, "レジェンド2": 1600, "レジェンド3": 2800,
+                 "マスター1": 4800, "マスター2": 12800, "マスター3": 32800, "プロ": 72800},
+    "エリート3": {"レジェンド1": 300, "レジェンド2": 1300, "レジェンド3": 2500,
+                 "マスター1": 4500, "マスター2": 12500, "マスター3": 32500, "プロ": 72500},
+    "レジェンド1": {"レジェンド2": 1000, "レジェンド3": 2200, "マスター1": 4200, "マスター2": 12200,
+                  "マスター3": 32200, "プロ": 72200},
+    "レジェンド2": {"レジェンド3": 1200, "マスター1": 3200, "マスター2": 11200, "マスター3": 31200, "プロ": 71200},
+    "レジェンド3": {"マスター1": 2000, "マスター2": 10000, "マスター3": 30000, "プロ": 70000},
+    "マスター1": {"マスター2": 8000, "マスター3": 28000, "プロ": 68000},
+    "マスター2": {"マスター3": 20000, "プロ": 60000},
+    "マスター3": {"プロ": 40000},
+})
+
+# ガチバ同行（表にある区間だけ選べる）
+CARRY_PRICES = _rank_table({
+    "エリート2": {"エリート3": 300, "レジェンド1": 700, "レジェンド2": 1900, "レジェンド3": 3300, "マスター1": 6800},
+    "エリート3": {"レジェンド1": 400, "レジェンド2": 1600, "レジェンド3": 3000, "マスター1": 6500},
+    "レジェンド1": {"レジェンド2": 1200, "レジェンド3": 2600, "マスター1": 6100},
+    "レジェンド2": {"レジェンド3": 1400, "マスター1": 4900},
+    "レジェンド3": {"マスター1": 3500},
+})
+
+# ガチバ献上（ランクごとの1回の料金 × 回数）
+GIFT_PRICES = {5: 200, 6: 400, 7: 600, 8: 1000}   # レジェンド3・マスター1・マスター2・マスター3
+GIFT_MAX_COUNT = 25
 
 TROPHY_PRICES = {
     (0, 1000): 300,
@@ -481,7 +500,7 @@ def calculate_rank_price(text):
     if start >= goal:
         return None
 
-    # ボタン式受付と同じ計算（直接区間を優先し、レジェンド帯は連結して合計）
+    # ボタン式受付と同じ計算（料金表にある区間だけ）
     return rank_quote(start, goal)
 
 
@@ -504,26 +523,22 @@ def calculate_trophy_price(text):
 
 # ---- ボタン式受付用（区間を直接指定する版。料金表の外は計算しない） ----
 
-def rank_quote(start, goal):
-    """料金表の直接区間、またはRANK_SEGMENTSの連結だけで料金を出す。"""
+def rank_quote(start, goal, table=None):
+    """料金表にある区間だけ料金を出す（表にない区間は選べない）。"""
     if start is None or goal is None or start >= goal:
         return None
+    return (RANK_PRICES if table is None else table).get((start, goal))
 
-    direct = RANK_PRICES.get((start, goal))
-    if direct is not None:
-        return direct
 
-    def walk(current, total):
-        if current == goal:
-            return total
-        for (a, b), price in RANK_SEGMENTS.items():
-            if a == current and b <= goal:
-                result = walk(b, total + price)
-                if result is not None:
-                    return result
+def rank_table_for(service):
+    return CARRY_PRICES if service == "carry" else RANK_PRICES
+
+
+def gift_quote(rank, count):
+    price = GIFT_PRICES.get(rank)
+    if price is None or not isinstance(count, int) or not 1 <= count <= GIFT_MAX_COUNT:
         return None
-
-    return walk(start, 0)
+    return price * count
 
 
 def trophy_quote(start, goal):
@@ -532,12 +547,13 @@ def trophy_quote(start, goal):
     return TROPHY_PRICES.get((start, goal))
 
 
-def rank_goal_options(start):
-    return [g for g in sorted(RANK_NAMES) if rank_quote(start, g) is not None]
+def rank_goal_options(start, service="ranked"):
+    table = rank_table_for(service)
+    return [g for g in sorted(RANK_NAMES) if rank_quote(start, g, table) is not None]
 
 
-def rank_start_options():
-    return [r for r in sorted(RANK_NAMES) if rank_goal_options(r)]
+def rank_start_options(service="ranked"):
+    return [r for r in sorted(RANK_NAMES) if rank_goal_options(r, service)]
 
 
 def trophy_start_options():
@@ -598,7 +614,14 @@ DIVIDER = "━━━━━━━━━━━━━━━━━━━━━━"
 EMPTY = "―"
 
 CATEGORY_LABELS = {"boost": "代行", "cheat": "チート", "middle": "仲介"}
-SERVICE_LABELS = {"trophy": "トロ上げ代行", "ranked": "ガチバ代行"}
+SERVICE_LABELS = {"trophy": "トロ上げ代行", "ranked": "ガチバ代行", "carry": "ガチバ同行", "gift": "ガチバ献上"}
+GACHI_SERVICES = ("ranked", "carry", "gift")     # 「ガチバ依頼」で選べる3つ
+GACHI_SERVICE_INFO = {
+    "ranked": ("代行", "⚔️", f"¥{min(RANK_PRICES.values()):,}〜"),
+    "carry": ("同行", "👥", f"¥{min(CARRY_PRICES.values()):,}〜"),
+    "gift": ("献上", "🎁", f"1回 ¥{min(GIFT_PRICES.values()):,}〜"),
+}
+LOGIN_SERVICES = ("trophy", "ranked")            # 対応開始時にログイン情報をお願いするサービス
 PAYMENT_LABELS = {"paypay": "PayPay", "ltc": "LTC（仮想通貨）"}
 LTC_ADDRESS = "LbuHqe7Uy5NgqGYi2AT544aY41CcYiSMcs"
 # PayPay受け取りリンクのDM送信先（区分ごと）
@@ -698,6 +721,7 @@ FIELD_LABELS = {
     "service": "サービス",
     "start": "現在",
     "goal": "目標",
+    "count": "回数",
     "tag": "プレイヤータグ",
     "brawler": "対象キャラ",
     "payment": "お支払い方法",
@@ -752,7 +776,10 @@ def step_sequence(state):
     elif answers.get("category") == "middle":
         seq += ["partner"]
     elif answers.get("category") == "boost":
-        # トロ上げ・ガチバは入口のメニューで選ぶ。チケットでは現在と目標を1画面で選ぶ。
+        # トロ上げは入口のメニューで選ぶ。ガチバ依頼はチケットで代行・同行・献上から選ぶ。
+        # 現在と目標（献上はランクと回数）は1画面で選ぶ。
+        if answers.get("gachi"):
+            seq += ["service"]
         seq += ["start"]
         if answers.get("service") == "trophy":
             seq += ["info"]
@@ -767,10 +794,13 @@ def order_quote(state):
     if answers.get("category") != "boost":
         return None
     start, goal = answers.get("start"), answers.get("goal")
-    if answers.get("service") == "trophy":
+    service = answers.get("service")
+    if service == "trophy":
         return trophy_quote(start, goal)
-    if answers.get("service") == "ranked":
-        return rank_quote(start, goal)
+    if service in ("ranked", "carry"):
+        return rank_quote(start, goal, rank_table_for(service))
+    if service == "gift":
+        return gift_quote(start, answers.get("count"))
     return None
 
 
@@ -779,14 +809,16 @@ def step_done(state, step):
     if step == "category":
         category = answers.get("category")
         if category == "boost":
-            return answers.get("service") in SERVICE_LABELS
+            return answers.get("service") in SERVICE_LABELS or bool(answers.get("gachi"))
         return category in CATEGORY_LABELS
     if step == "service":
+        if answers.get("gachi"):
+            return answers.get("service") in GACHI_SERVICES
         return answers.get("service") in SERVICE_LABELS
     if step in ("start", "goal"):
         return order_quote(state) is not None
     if step == "info":
-        if answers.get("service") == "ranked":
+        if answers.get("service") != "trophy":
             return True
         return bool(answers.get("tag"))
     if step == "device":
@@ -834,13 +866,13 @@ def apply_answer(state, key, value):
 
     if key == "service":
         if answers.get("service") != value:
-            kept = {k: answers[k] for k in ("category", "tag", "note") if k in answers}
+            kept = {k: answers[k] for k in ("category", "gachi", "tag", "note") if k in answers}
             kept["service"] = value
             state["answers"] = kept
         return
 
     answers[key] = value
-    if key == "start" and answers.get("goal") is not None:
+    if key == "start" and answers.get("goal") is not None and answers.get("service") != "gift":
         if order_quote(state) is None:
             answers.pop("goal", None)
 
@@ -848,7 +880,8 @@ def apply_answer(state, key, value):
 # 入口・チケットのメニューの値 → （区分, サービス）
 MENU_CHOICES = {
     "trophy": ("boost", "trophy"),
-    "ranked": ("boost", "ranked"),
+    "gachi": ("boost", None),    # ガチバ依頼（チケットで代行・同行・献上から選ぶ）
+    "ranked": ("boost", None),   # 以前の入口パネルの「ガチバ代行」も、ガチバ依頼として扱う
     "cheat": ("cheat", None),
     "middle": ("middle", None),
     "boost": ("boost", None),  # 以前の入口パネル（代行をまとめて選ぶ形）
@@ -857,14 +890,21 @@ MENU_CHOICES = {
 
 def apply_menu_choice(state, value):
     category, service = MENU_CHOICES[value]
+    if value in ("gachi", "ranked"):
+        if order_menu_value(state) != "gachi":
+            state["answers"] = {"category": "boost", "gachi": True}
+        return
     apply_answer(state, "category", category)
     if service:
         apply_answer(state, "service", service)
+    state["answers"].pop("gachi", None)
 
 
 def order_menu_value(state):
     answers = state["answers"]
     if answers.get("category") == "boost":
+        if answers.get("gachi") or answers.get("service") in GACHI_SERVICES:
+            return "gachi"
         return answers.get("service")
     return answers.get("category")
 
@@ -889,6 +929,8 @@ def display_value(state, key):
         if answers.get("service") == "trophy":
             return f"{value:,} トロ"
         return RANK_NAMES.get(value)
+    if key == "count":
+        return f"{value}回"
     return str(value)
 
 
@@ -922,7 +964,7 @@ def summary_keys(state):
         keys = ["category", "service"]
         service = answers.get("service")
         if service:
-            keys += ["start", "goal"]
+            keys += ["start", "count"] if service == "gift" else ["start", "goal"]
             if service == "trophy":
                 keys += ["tag", "brawler"]
             keys += ["note", "payment"]
@@ -1050,7 +1092,22 @@ def _load_order_store():
         except (OSError, ValueError) as error:
             logger.error("注文データの読み込みに失敗しました: %s", error)
             _order_store = {}
+        for entry in _order_store.values():
+            _upgrade_rank_numbers(entry.get("state") or {})
     return _order_store
+
+
+def _upgrade_rank_numbers(state):
+    """エリート2・3を足す前に保存したガチバ代行の注文は、ランクの番号を付け替える。"""
+    meta = state.setdefault("meta", {})
+    if meta.get("rank_v") == RANK_VERSION:
+        return
+    answers = state.get("answers") or {}
+    if answers.get("service") == "ranked":
+        for key in ("start", "goal"):
+            if answers.get(key) in OLD_RANK_TO_NEW:
+                answers[key] = OLD_RANK_TO_NEW[answers[key]]
+    meta["rank_v"] = RANK_VERSION
 
 
 def _write_order_store():
@@ -1078,8 +1135,10 @@ def save_order(state, channel_id, message_id):
     aliases = entry.setdefault("aliases", [])
     if old and old != message_id and old not in aliases:
         aliases.append(old)
+    saved = copy.deepcopy(state)
+    saved.setdefault("meta", {})["rank_v"] = RANK_VERSION   # 保存するのは新しい番号の注文だけ
     entry.update({
-        "state": copy.deepcopy(state),
+        "state": saved,
         "channel_id": channel_id,
         "message_id": message_id,
         "updated": time.time(),
@@ -1122,6 +1181,7 @@ def order_id_in_message(message):
 
 STEP_LABELS = {
     "category": "ご依頼の種類",
+    "service": "依頼の内容",
     "start": "現在と目標",
     "info": "アカウント情報",
     "device": "ご利用端末",
@@ -1185,7 +1245,8 @@ def _step_line(state, step):
         return None
     idx = steps.index(step) + 1
     dots = "◆" * idx + "◇" * (len(steps) - idx)
-    return f"**STEP {idx} / {len(steps)}**　{STEP_LABELS[step]}　{dots}"
+    label = "ランクと回数" if step == "start" and state["answers"].get("service") == "gift" else STEP_LABELS[step]
+    return f"**STEP {idx} / {len(steps)}**　{label}　{dots}"
 
 
 def _price_block(label, price):
@@ -1197,6 +1258,9 @@ def _range_text(state):
     answers = state["answers"]
     category = answers.get("category")
     if category == "boost":
+        if answers.get("service") == "gift":
+            start, count = display_value(state, "start"), display_value(state, "count")
+            return f"{start}・献上{count}" if start and count else None
         start, goal = display_value(state, "start"), display_value(state, "goal")
         if start and goal:
             return f"{start} → {goal}"
@@ -1236,7 +1300,8 @@ def _summary_lines(state):
         if key == "partner" and text:
             text = PARTNER_ID_RE.sub("", text)
         if text:
-            lines.append(f"{FIELD_LABELS[key]}　**{text}**")
+            label = "ランク" if key == "start" and state["answers"].get("service") == "gift" else FIELD_LABELS[key]
+            lines.append(f"{label}　**{text}**")
     return lines
 
 
@@ -1265,8 +1330,53 @@ def render_step(state, step, ret="n"):
             ],
         )))
 
+    elif step == "service":
+        items.append(_head(_kicker(state), _step_line(state, step), f"## {prefix}ガチバ依頼の内容を選んでください"))
+        items.append(_sep())
+        current = answers.get("service")
+        items.append(_text("\n".join(
+            f"{emoji} **{label}**　{price}" for label, emoji, price in GACHI_SERVICE_INFO.values()
+        )))
+        items.append(_row(*[
+            _btn(label, f"ord:set:service:{value}:{ret}", emoji=emoji,
+                 style=discord.ButtonStyle.primary if current == value else discord.ButtonStyle.secondary)
+            for value, (label, emoji, _price) in GACHI_SERVICE_INFO.items()
+        ]))
+        nav_next = step_done(state, step)
+
+    elif step == "start" and answers.get("service") == "gift":
+        items.append(_head(_kicker(state), _step_line(state, step), f"## {prefix}献上のランクと回数を選んでください"))
+        items.append(_sep())
+        rank = answers.get("start")
+        count = answers.get("count")
+        items.append(_row(discord.ui.Select(
+            custom_id=f"ord:sel:start:{ret}", placeholder="ランクを選択",
+            options=[discord.SelectOption(label=f"ランク：{RANK_NAMES[r]}", value=str(r),
+                                          description=f"1回 ¥{price:,}", default=rank == r)
+                     for r, price in sorted(GIFT_PRICES.items())],
+        )))
+        if rank is None:
+            count_select = discord.ui.Select(
+                custom_id=f"ord:sel:count:{ret}", placeholder="先にランクを選んでください",
+                options=[discord.SelectOption(label="―", value="none")], disabled=True,
+            )
+        else:
+            count_select = discord.ui.Select(
+                custom_id=f"ord:sel:count:{ret}", placeholder="回数を選択",
+                options=[discord.SelectOption(label=f"{n}回", value=str(n),
+                                              description=f"料金 ¥{gift_quote(rank, n):,}", default=count == n)
+                         for n in range(1, GIFT_MAX_COUNT + 1)],
+            )
+        items.append(_row(count_select))
+        price = order_quote(state)
+        if price is not None:
+            items.append(_sep())
+            items.append(_text(_price_block("お見積り", price) + "\n-# 料金表に基づいて自動で計算しています"))
+        nav_next = step_done(state, step)
+
     elif step == "start":
-        trophy = answers.get("service") == "trophy"
+        service = answers.get("service")
+        trophy = service == "trophy"
         unit = "トロフィー" if trophy else "ランク"
         items.append(_head(_kicker(state), _step_line(state, step), f"## {prefix}現在と目標の{unit}を選んでください"))
         items.append(_sep())
@@ -1277,7 +1387,7 @@ def render_step(state, step, ret="n"):
                           for s in trophy_start_options()]
         else:
             start_opts = [discord.SelectOption(label=f"現在：{RANK_NAMES[r]}", value=str(r), default=start == r)
-                          for r in rank_start_options()]
+                          for r in rank_start_options(service)]
         items.append(_row(discord.ui.Select(
             custom_id=f"ord:sel:start:{ret}", placeholder=f"現在の{unit}を選択", options=start_opts,
         )))
@@ -1293,8 +1403,9 @@ def render_step(state, step, ret="n"):
                              for g in trophy_goal_options(start)]
             else:
                 goal_opts = [discord.SelectOption(label=f"目標：{RANK_NAMES[g]}", value=str(g),
-                                                  description=f"料金 ¥{rank_quote(start, g):,}", default=goal == g)
-                             for g in rank_goal_options(start)]
+                                                  description=f"料金 ¥{rank_quote(start, g, rank_table_for(service)):,}",
+                                                  default=goal == g)
+                             for g in rank_goal_options(start, service)]
             goal_select = discord.ui.Select(
                 custom_id=f"ord:sel:goal:{ret}", placeholder=f"目標の{unit}を選択",
                 options=goal_opts or [discord.SelectOption(label="選べる目標がありません", value="none")],
@@ -2189,6 +2300,8 @@ async def handle_customer_action(interaction, parts):
         allowed = {"category": CATEGORY_LABELS, "service": SERVICE_LABELS, "device": DEVICE_LABELS, "payment": PAYMENT_LABELS}
         if key not in allowed or value not in allowed[key]:
             return await _ephemeral(interaction, "不正な選択です。")
+        if key == "service" and state["answers"].get("gachi") and value not in GACHI_SERVICES:
+            return await _ephemeral(interaction, "不正な選択です。")
         apply_answer(state, key, value)
         if key in ("category", "service"):
             return await _show(interaction, state, first_incomplete(state), "n", new_page=True)
@@ -2209,18 +2322,23 @@ async def handle_customer_action(interaction, parts):
                 return await _ephemeral(interaction, "不正な選択です。")
             state["answers"]["product"] = values[0]
             return await _show_after_answer(interaction, state, "product", ret)
-        if key not in ("start", "goal"):
+        if key not in ("start", "goal", "count"):
             return await _ephemeral(interaction, "不正な選択です。")
         try:
             value = int(values[0])
         except ValueError:
             return await _ephemeral(interaction, "不正な選択です。")
-        trophy = state["answers"].get("service") == "trophy"
-        if key == "start":
-            valid = trophy_start_options() if trophy else rank_start_options()
+        service = state["answers"].get("service")
+        trophy = service == "trophy"
+        if service == "gift":
+            valid = list(GIFT_PRICES) if key == "start" else list(range(1, GIFT_MAX_COUNT + 1)) if key == "count" else []
+        elif key == "count":
+            valid = []
+        elif key == "start":
+            valid = trophy_start_options() if trophy else rank_start_options(service)
         else:
             start = state["answers"].get("start")
-            valid = trophy_goal_options(start) if trophy else rank_goal_options(start)
+            valid = trophy_goal_options(start) if trophy else rank_goal_options(start, service)
         if value not in valid:
             return await _ephemeral(interaction, "料金表にない区間は選択できません。")
         apply_answer(state, key, value)
@@ -2850,7 +2968,8 @@ async def apply_status_change(channel, panel, state, new_status):
     """注文の状態を進め、画面とお知らせを更新する。更新後の画面（メッセージ）を返す。"""
     state["status"] = new_status
     owner = f"<@{state['owner_id']}>" if state.get("owner_id") else ""
-    is_boost = state["answers"].get("category") == "boost"
+    needs_login = (state["answers"].get("category") == "boost"
+                   and state["answers"].get("service") in LOGIN_SERVICES)
     if new_status == "done":
         # 進み具合の画面を消して、完了の画面を出す
         state.setdefault("meta", {})["done_at"] = time.time()
@@ -2858,8 +2977,8 @@ async def apply_status_change(channel, panel, state, new_status):
 
     panel = await edit_panel(panel, state)
     if new_status == "paid":
-        if is_boost:
-            # 代行はログインに必要なメールアドレスと認証コードをお願いする
+        if needs_login:
+            # 代行はログインに必要なメールアドレスと認証コードをお願いする（同行・献上はログインしない）
             await channel.send(view=render_account_request(state), allowed_mentions=PANEL_MENTIONS)
         elif state["answers"].get("category") == "cheat" and state["answers"].get("product") in cheat_guide.PRODUCTS:
             # チートは導入の案内を始める（最初はスタッフが証明書を送るのを待つ）
@@ -3138,7 +3257,7 @@ TICKET_BANNER_FILENAME = "ticket_banner.gif"
 
 TICKET_MENU_OPTIONS = [
     ("trophy", "トロ上げ代行", "🏆", f"¥{min(TROPHY_PRICES.values()):,}〜／料金は自動計算"),
-    ("ranked", "ガチバ代行", "⚔️", f"¥{min(RANK_PRICES.values()):,}〜／料金は自動計算"),
+    ("gachi", "ガチバ依頼", "⚔️", "代行・同行・献上／料金は自動計算"),
     ("cheat", "チート", "🗝️", "スタッフが個別にご案内します"),
     ("middle", "仲介", "🤝", f"お取引の仲介／手数料 ¥{MIDDLE_FEE:,}"),
 ]
@@ -3194,21 +3313,45 @@ def build_ticket_panel_layout():
     return view
 
 
+def _rank_price_lines(table):
+    """出発ランクごとに1行にまとめる（例：エリート1 → エリート2 ¥300 / エリート3 ¥600）。"""
+    lines = []
+    for start in sorted({s for s, _ in table}):
+        goals = " / ".join(f"{RANK_NAMES[g]} ¥{p:,}" for (s, g), p in sorted(table.items()) if s == start)
+        lines.append(f"・**{RANK_NAMES[start]}** → {goals}")
+    return lines
+
+
 def price_table_text():
     lines = ["## 📋 料金表", "### 🏆 トロ上げ代行"]
     for (start, goal), price in sorted(TROPHY_PRICES.items()):
         lines.append(f"・{start:,} → {goal:,} トロ　**¥{price:,}**")
     lines.append("### ⚔️ ガチバ代行")
-    for (start, goal), price in sorted(RANK_PRICES.items()):
-        lines.append(f"・{RANK_NAMES[start]} → {RANK_NAMES[goal]}　**¥{price:,}**")
+    lines += _rank_price_lines(RANK_PRICES)
+    lines.append("### 👥 ガチバ同行")
+    lines += _rank_price_lines(CARRY_PRICES)
+    lines.append("### 🎁 ガチバ献上（1回の料金）")
+    lines += [f"・{RANK_NAMES[r]}　**¥{p:,}**" for r, p in sorted(GIFT_PRICES.items())]
     lines += [
-        "-# 表にない区間は、つながる区間を合計して自動で計算します（マスター帯以降は除く）。",
         "### 🧩 チート",
         "・スタッフが個別にご案内します",
         "### 🤝 仲介",
         f"・手数料　**¥{MIDDLE_FEE:,}**",
     ]
     return "\n".join(lines)
+
+
+def split_message(text, limit=1900):
+    """Discordの文字数制限に収まるよう、行の区切りで分ける。"""
+    chunks, current = [], ""
+    for line in text.split("\n"):
+        if current and len(current) + len(line) + 1 > limit:
+            chunks.append(current)
+            current = ""
+        current = f"{current}\n{line}" if current else line
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 @bot.listen("on_interaction")
@@ -3220,7 +3363,10 @@ async def on_ticket_panel_interaction(interaction):
         return
     try:
         if custom_id == "tp:prices":
-            await interaction.response.send_message(price_table_text(), ephemeral=True)
+            chunks = split_message(price_table_text())
+            await interaction.response.send_message(chunks[0], ephemeral=True)
+            for chunk in chunks[1:]:
+                await interaction.followup.send(chunk, ephemeral=True)
             return
         if custom_id == "tp:menu":
             values = (interaction.data or {}).get("values") or []
@@ -3692,6 +3838,8 @@ def build_ai_system_prompt(state, question=""):
 
 # サービス
 - トロ上げ代行・ガチバ代行：料金は自動計算。お支払いのあと「対応中」になったら、メールアドレスを入力し、スタッフがログインしたら届いた認証コードを入力してもらう。
+- ガチバ同行・ガチバ献上：料金は自動計算（献上は1回の料金 × 回数）。ログイン情報は聞かない。お支払いのあとスタッフが対応する。
+- 入口のメニューの「ガチバ依頼」を選ぶと、チケットの中で代行・同行・献上から選べる。
 - チート（bs・bsクラック・tale）：料金（証明書を含む）はスタッフが個別に案内。お支払いのあとスタッフが証明書を用意し、チート本体はお客様が自分で購入して、署名サイトでアプリ化する。
 - 仲介：手数料 ¥{MIDDLE_FEE:,}（PayPayのみ）。お支払い後、取引相手がチケットに入り、スタッフが対応する。
 - 注文の流れ：チケットで内容を選ぶ → 最終確認 → お支払い（PayPay か LTC）→ 入金確認 → 対応中 → 完了。
