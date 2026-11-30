@@ -215,6 +215,8 @@ NO_ORDER_NOTICE_INTERVAL = 10                 # 警告メッセージの送信�
 SILENT_TICKET_HOURS = 24                      # この時間注文がなければ無言チケット
 SILENT_CHECK_INTERVAL = 600                   # 無言チケットを確認する間隔（秒）
 SILENT_TOPIC_FLAG = ":silent"                 # 無言で自動クローズ済みの印（チャンネルトピック）
+SILENT_WARN_HOURS = 5                         # 注文がないチケットに、この時間ごとに警告を出す
+SILENT_WARN_HEADER = "# ⚠️警告⚠️"              # 警告メッセージの1行目（送った回数を数えるのにも使う）
 
 # ---- 実績（!実績 コマンド） ----
 JISSEKI_CHANNEL_ID = 1569067475725713609     # お客様に実績を書いてもらうチャンネル
@@ -250,7 +252,7 @@ class SupportBot(commands.Bot):
         # 直接処理するため、再起動後も追加登録なしで動作する。
         logger.info("永続Viewの登録が完了しました。")
 
-        # 無言チケットの巡回（24時間注文がないチケットを自動で閉じて罰ロールを付ける）
+        # 無言チケットの巡回（5時間ごとに警告し、24時間注文がないチケットを自動で閉じて罰ロールを付ける）
         self.loop.create_task(silent_ticket_loop())
         self.loop.create_task(no_order_notice_loop())
 
@@ -3448,13 +3450,41 @@ async def close_silent_ticket(channel, owner_id):
     await punish_no_order(channel.guild, owner_id, f"{SILENT_TICKET_HOURS}時間注文なし（無言チケット）")
 
 
+async def count_silent_warnings(channel):
+    """このチケットに、botが放置の警告を何回出したか。"""
+    count = 0
+    async for message in channel.history(limit=500):
+        if message.author.id == bot.user.id and (message.content or "").startswith(SILENT_WARN_HEADER):
+            count += 1
+    return count
+
+
+async def warn_silent_ticket(channel, owner_id, age_seconds):
+    """5時間ごとに放置の警告を出す（1回目は5時間、2回目は10時間…）。"""
+    step = int(age_seconds // (SILENT_WARN_HOURS * 3600))
+    if step < 1:
+        return
+    if await count_silent_warnings(channel) >= step:
+        return
+    await safe_send(
+        channel,
+        f"{SILENT_WARN_HEADER}\n"
+        f"あなたは今{step * SILENT_WARN_HOURS}時間チケットを放置しています!\n"
+        "この警告が出続けるとチケットを閉じられ場合によってはロールを付けるので早めに頼んでください。\n"
+        f"<@{owner_id}>",
+        allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+    )
+    logger.info("放置チケットに警告: #%s（%s時間）", channel.name, step * SILENT_WARN_HOURS)
+
+
 async def check_silent_tickets():
     now = datetime.now(timezone.utc)
     for guild in bot.guilds:
         for channel in list(guild.text_channels):
             if not is_ticket(channel) or channel.topic.endswith(SILENT_TOPIC_FLAG):
                 continue
-            if (now - channel.created_at).total_seconds() < SILENT_TICKET_HOURS * 3600:
+            age = (now - channel.created_at).total_seconds()
+            if age < SILENT_WARN_HOURS * 3600:
                 continue
             owner_id = get_ticket_owner(channel)
             if not owner_id or not ticket_is_open(channel, owner_id):
@@ -3462,7 +3492,10 @@ async def check_silent_tickets():
             try:
                 if await ticket_has_order(channel):
                     continue
-                await close_silent_ticket(channel, owner_id)
+                if age >= SILENT_TICKET_HOURS * 3600:
+                    await close_silent_ticket(channel, owner_id)
+                else:
+                    await warn_silent_ticket(channel, owner_id, age)
             except discord.HTTPException as error:
                 log_http_error(f"無言チケットの処理 #{channel.name}", error)
 
