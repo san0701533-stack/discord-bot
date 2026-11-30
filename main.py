@@ -212,9 +212,8 @@ PAYPAY_LINKS = _parse_paypay_links()
 NO_ORDER_ROLE_ID = 1575153786266325062        # 付けるロール
 NO_ORDER_NOTICE_CHANNEL_ID = 1575153532619726908  # 警告を送るチャンネル
 NO_ORDER_NOTICE_INTERVAL = 10                 # 警告メッセージの送信間隔（秒）
-SILENT_TICKET_HOURS = 24                      # この時間注文がなければ無言チケット
 SILENT_CHECK_INTERVAL = 600                   # 無言チケットを確認する間隔（秒）
-SILENT_TOPIC_FLAG = ":silent"                 # 無言で自動クローズ済みの印（チャンネルトピック）
+SILENT_TOPIC_FLAG = ":silent"                 # スタッフが再開したチケットの印（チャンネルトピック）。警告を出さない
 SILENT_WARN_HOURS = 5                         # 注文がないチケットに、この時間ごとに警告を出す
 SILENT_WARN_HEADER = "# ⚠️警告⚠️"              # 警告メッセージの1行目（送った回数を数えるのにも使う）
 
@@ -252,7 +251,7 @@ class SupportBot(commands.Bot):
         # 直接処理するため、再起動後も追加登録なしで動作する。
         logger.info("永続Viewの登録が完了しました。")
 
-        # 無言チケットの巡回（5時間ごとに警告し、24時間注文がないチケットを自動で閉じて罰ロールを付ける）
+        # 無言チケットの巡回（注文がないチケットに5時間ごとに警告を出す）
         self.loop.create_task(silent_ticket_loop())
         self.loop.create_task(no_order_notice_loop())
 
@@ -3435,21 +3434,6 @@ def ticket_is_open(channel, owner_id):
     return channel.overwrites_for(discord.Object(id=owner_id)).send_messages is not False
 
 
-async def close_silent_ticket(channel, owner_id):
-    # 先に印を付けて、スタッフが再開した後に何度も閉じられないようにする
-    await channel.edit(topic=f"{channel.topic}{SILENT_TOPIC_FLAG}")
-    owner = await fetch_ticket_owner_member(channel.guild, owner_id)
-    if owner is not None:
-        await channel.set_permissions(owner, send_messages=False)
-    await safe_send(
-        channel,
-        f"{SILENT_TICKET_HOURS}時間ご注文がなかったため、チケットを閉じました。",
-        view=ClosedTicketView(),
-    )
-    logger.info("無言チケットを自動で閉じました: #%s", channel.name)
-    await punish_no_order(channel.guild, owner_id, f"{SILENT_TICKET_HOURS}時間注文なし（無言チケット）")
-
-
 async def count_silent_warnings(channel):
     """このチケットに、botが放置の警告を何回出したか。"""
     count = 0
@@ -3492,10 +3476,7 @@ async def check_silent_tickets():
             try:
                 if await ticket_has_order(channel):
                     continue
-                if age >= SILENT_TICKET_HOURS * 3600:
-                    await close_silent_ticket(channel, owner_id)
-                else:
-                    await warn_silent_ticket(channel, owner_id, age)
+                await warn_silent_ticket(channel, owner_id, age)
             except discord.HTTPException as error:
                 log_http_error(f"無言チケットの処理 #{channel.name}", error)
 
