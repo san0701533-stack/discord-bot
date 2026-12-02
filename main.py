@@ -212,7 +212,7 @@ PAYPAY_LINKS = _parse_paypay_links()
 # ---- 無言チケット・注文なしクローズの罰 ----
 NO_ORDER_ROLE_ID = 1575153786266325062        # 付けるロール
 NO_ORDER_NOTICE_CHANNEL_ID = 1575153532619726908  # 警告を送るチャンネル
-NO_ORDER_NOTICE_INTERVAL = 10                 # 警告メッセージの送信間隔（秒）
+NO_ORDER_NOTICE_INTERVAL = 60                 # 警告メッセージの送信間隔（秒）
 SILENT_CHECK_INTERVAL = 600                   # 無言チケットを確認する間隔（秒）
 SILENT_TOPIC_FLAG = ":silent"                 # スタッフが再開したチケットの印（チャンネルトピック）。警告を出さない
 SILENT_WARN_HOURS = 5                         # 注文がないチケットに、この時間ごとに警告を出す
