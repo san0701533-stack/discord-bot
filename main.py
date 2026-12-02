@@ -3161,10 +3161,12 @@ class TicketPanel(discord.ui.View):
         await open_ticket(interaction)
 
 
-async def open_ticket(interaction, order_category=None):
+async def open_ticket(interaction, order_category=None, other=None):
     """チケットを作成する（旧パネルのボタン・新パネルのメニュー共通）。
 
     order_category を指定すると、受付パネルは「ご依頼の種類」を選んだ状態から始まる。
+    other に (種類, 内容) を渡すと「その他」チケットになり、受付パネルの代わりに
+    内容を表示してオーナーをメンションする。
     """
     guild = interaction.guild
     user = interaction.user
@@ -3225,11 +3227,19 @@ async def open_ticket(interaction, order_category=None):
                 if target not in overwrites:
                     overwrites[target] = discord.PermissionOverwrite(**TICKET_EXTRA_ACCESS_PERMS)
 
+            topic = f"ticket_owner:{user.id}"
+            if other:
+                topic += OTHER_TOPIC_FLAG
+                # メンションしたオーナーが確実にチケットを見られるようにする
+                owner_member = await fetch_ticket_owner_member(guild, OTHER_MENTION_USER_ID)
+                if owner_member is not None and owner_member not in overwrites:
+                    overwrites[owner_member] = discord.PermissionOverwrite(**TICKET_EXTRA_ACCESS_PERMS)
+
             channel = await guild.create_text_channel(
                 name=f"ticket-{user.name}",
                 category=category,
                 overwrites=overwrites,
-                topic=f"ticket_owner:{user.id}",
+                topic=topic,
             )
 
             notified = True
@@ -3241,6 +3251,20 @@ async def open_ticket(interaction, order_category=None):
             except discord.HTTPException as error:
                 # 通知に失敗してもチケットの初期化（ウェルカム・受付パネル）は続ける
                 log_http_error("チケット作成の完了通知", error)
+
+            if other:
+                kind, content = other
+                await channel.send(
+                    view=render_other_ticket(user, kind, content),
+                    # 内容に書かれたメンションは鳴らさず、オーナーと本人だけをメンションする
+                    allowed_mentions=discord.AllowedMentions(
+                        users=[user, discord.Object(id=OTHER_MENTION_USER_ID)],
+                        roles=False,
+                        everyone=False,
+                    ),
+                )
+                logger.info("その他チケットを作成: #%s user=%s kind=%s", channel.name, user.id, kind)
+                return
 
             # 「ようこそ」はステップが進んでも消さずに残す
             await channel.send(view=render_welcome(user), allowed_mentions=PANEL_MENTIONS)
@@ -3270,7 +3294,67 @@ TICKET_MENU_OPTIONS = [
     ("gachi", "ガチバ依頼", "⚔️", "代行・同行・献上／料金は自動計算"),
     ("cheat", "チート", "🗝️", "スタッフが個別にご案内します"),
     ("middle", "仲介", "🤝", f"お取引の仲介／手数料 ¥{MIDDLE_FEE:,}"),
+    ("other", "その他", "💬", "垢の購入・ご質問など"),
 ]
+
+# ---- 「その他」チケット（垢の購入・質問など。注文パネルは出さない） ----
+OTHER_TOPIC_FLAG = ":other"                       # 「その他」チケットの印（チャンネルトピック）。無言・未注文の罰を出さない
+OTHER_MENTION_USER_ID = COMMAND_OWNER_ID          # 「その他」チケットを開いたときにメンションするオーナー
+OTHER_KINDS = {
+    "question": ("質問", "❓"),
+    "buy": ("垢を買いたい", "🛒"),
+}
+OTHER_CONTENT_MAX = 1000
+
+
+def is_other_ticket(channel):
+    return is_ticket(channel) and OTHER_TOPIC_FLAG in (channel.topic or "")
+
+
+def build_other_modal():
+    """「その他」を選んだときに、種類（質問／垢を買いたい）と内容を答えてもらう。"""
+    modal = discord.ui.Modal(title="その他のお問い合わせ", custom_id="tp:othm", timeout=600)
+    modal.add_item(discord.ui.Label(
+        text="ご用件の種類",
+        component=discord.ui.Select(
+            custom_id="tp:othm:kind",
+            placeholder="質問 / 垢を買いたい",
+            options=[
+                discord.SelectOption(label=label, value=value, emoji=emoji)
+                for value, (label, emoji) in OTHER_KINDS.items()
+            ],
+            required=True,
+        ),
+    ))
+    modal.add_item(discord.ui.Label(
+        text="内容",
+        description="聞きたいこと・欲しい垢の条件などを書いてください",
+        component=discord.ui.TextInput(
+            custom_id="tp:othm:content",
+            style=discord.TextStyle.paragraph,
+            max_length=OTHER_CONTENT_MAX,
+            required=True,
+        ),
+    ))
+    return modal
+
+
+def render_other_ticket(member, kind, content):
+    """「その他」チケットを開いたときの画面（オーナーをメンションする）。"""
+    label, emoji = OTHER_KINDS.get(kind, ("その他", "💬"))
+    body = content.strip() or EMPTY
+    return _layout(
+        _head(
+            "-# RSGY　/　ORDER DESK",
+            f"# {emoji} {label}",
+            f"{member.mention} さん、お問い合わせありがとうございます。オーナーが確認するまでお待ちください。",
+        ),
+        _sep(),
+        _text(f"**ご用件**　{label}\n**内容**\n>>> {body}"),
+        _sep(),
+        _row(_btn("チケットを閉じる", "ticket:close", style=discord.ButtonStyle.danger, emoji="🔒")),
+        outside=f"<@{OTHER_MENTION_USER_ID}> {member.mention}",
+    )
 
 
 def ticket_banner_media():
@@ -3366,12 +3450,27 @@ def split_message(text, limit=1900):
 
 @bot.listen("on_interaction")
 async def on_ticket_panel_interaction(interaction):
-    if interaction.type != discord.InteractionType.component:
+    if interaction.type not in (
+        discord.InteractionType.component,
+        discord.InteractionType.modal_submit,
+    ):
         return
     custom_id = (interaction.data or {}).get("custom_id", "")
     if not custom_id.startswith("tp:"):
         return
     try:
+        if custom_id == "tp:othm":
+            values = modal_values(interaction.data)
+            kind = values.get("tp:othm:kind")
+            content = (values.get("tp:othm:content") or "").strip()
+            if kind not in OTHER_KINDS:
+                await _ephemeral(interaction, "ご用件の種類を選んでください。")
+                return
+            if not content:
+                await _ephemeral(interaction, "内容を書いてください。")
+                return
+            await open_ticket(interaction, "other", other=(kind, content))
+            return
         if custom_id == "tp:prices":
             chunks = split_message(price_table_text())
             await interaction.response.send_message(chunks[0], ephemeral=True)
@@ -3381,6 +3480,14 @@ async def on_ticket_panel_interaction(interaction):
         if custom_id == "tp:menu":
             values = (interaction.data or {}).get("values") or []
             order_category = values[0] if values else None
+            if order_category == "other":
+                # 先に種類と内容を答えてもらい、送信されたらチケットを作る
+                await interaction.response.send_modal(build_other_modal())
+                try:
+                    await interaction.message.edit(view=build_ticket_panel_layout())
+                except discord.HTTPException as error:
+                    log_http_error("チケット作成メニューのリセット", error)
+                return
             if order_category not in MENU_CHOICES:
                 await _ephemeral(interaction, "不正な選択です。")
                 return
@@ -3590,7 +3697,7 @@ async def punish_no_order(guild, user_id, reason):
 
 
 async def punish_if_no_order(channel, owner_id, reason):
-    if channel.id in WARN_EXEMPT_IDS:
+    if channel.id in WARN_EXEMPT_IDS or is_other_ticket(channel):
         return
     try:
         if not await ticket_has_order(channel):
@@ -3639,7 +3746,8 @@ async def check_silent_tickets():
     now = datetime.now(timezone.utc)
     for guild in bot.guilds:
         for channel in list(guild.text_channels):
-            if not is_ticket(channel) or channel.topic.endswith(SILENT_TOPIC_FLAG):
+            if (not is_ticket(channel) or channel.topic.endswith(SILENT_TOPIC_FLAG)
+                    or is_other_ticket(channel)):
                 continue
             age = (now - channel.created_at).total_seconds()
             if age < SILENT_WARN_HOURS * 3600:
