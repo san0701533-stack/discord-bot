@@ -217,6 +217,13 @@ SILENT_CHECK_INTERVAL = 600                   # 無言チケットを確認す�
 SILENT_TOPIC_FLAG = ":silent"                 # スタッフが再開したチケットの印（チャンネルトピック）。警告を出さない
 SILENT_WARN_HOURS = 5                         # 注文がないチケットに、この時間ごとに警告を出す
 SILENT_WARN_HEADER = "# ⚠️警告⚠️"              # 警告メッセージの1行目（送った回数を数えるのにも使う）
+# 警告・罰ロールの対象から外すユーザー（botの不具合で誤って警告していた人）
+WARN_EXEMPT_USER_IDS = {1577276578088358002}
+# 上のユーザーへ1回だけ送るお知らせ（同じ文がすでにあれば再起動しても送らない）
+WARN_BUG_NOTICE = (
+    "これまでの警告は全てbotによる一時的なバグです。\n"
+    "運営の方で修正するのでお待ちください。"
+)
 
 # ---- 実績（!実績 コマンド） ----
 JISSEKI_CHANNEL_ID = 1569067475725713609     # お客様に実績を書いてもらうチャンネル
@@ -3562,6 +3569,8 @@ async def no_order_notice_loop():
 
 async def punish_no_order(guild, user_id, reason):
     """罰ロールを付ける。すでにロールがある人には何もしない。"""
+    if user_id in WARN_EXEMPT_USER_IDS:
+        return
     member = await fetch_ticket_owner_member(guild, user_id)
     if member is None or is_staff(member):
         return
@@ -3605,6 +3614,8 @@ async def count_silent_warnings(channel):
 
 async def warn_silent_ticket(channel, owner_id, age_seconds):
     """5時間ごとに放置の警告を出す（1回目は5時間、2回目は10時間…）。"""
+    if owner_id in WARN_EXEMPT_USER_IDS:
+        return
     step = int(age_seconds // (SILENT_WARN_HOURS * 3600))
     if step < 1:
         return
@@ -3639,6 +3650,53 @@ async def check_silent_tickets():
                 await warn_silent_ticket(channel, owner_id, age)
             except discord.HTTPException as error:
                 log_http_error(f"無言チケットの処理 #{channel.name}", error)
+
+
+async def _already_sent_bug_notice(channel):
+    async for message in channel.history(limit=200):
+        if message.author.id == bot.user.id and WARN_BUG_NOTICE in (message.content or ""):
+            return True
+    return False
+
+
+async def notify_warn_exempt_users():
+    """警告の対象外にした人から罰ロールを外し、誤警告だったことを1回だけ知らせる。"""
+    for user_id in WARN_EXEMPT_USER_IDS:
+        notified = False
+        for guild in bot.guilds:
+            role = guild.get_role(NO_ORDER_ROLE_ID)
+            member = guild.get_member(user_id)
+            if role is not None and member is not None and role in member.roles:
+                try:
+                    await member.remove_roles(role, reason="botの不具合による誤警告のため")
+                    logger.info("誤警告の罰ロールを外しました: %s (%s)", member, user_id)
+                except discord.HTTPException as error:
+                    log_http_error("誤警告の罰ロール解除", error)
+            for channel in list(guild.text_channels):
+                if get_ticket_owner(channel) != user_id or not ticket_is_open(channel, user_id):
+                    continue
+                try:
+                    if not await _already_sent_bug_notice(channel):
+                        await safe_send(
+                            channel,
+                            f"<@{user_id}>\n{WARN_BUG_NOTICE}",
+                            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                        )
+                        logger.info("誤警告のお知らせを送りました: #%s", channel.name)
+                    notified = True
+                except discord.HTTPException as error:
+                    log_http_error(f"誤警告のお知らせ #{channel.name}", error)
+        if notified:
+            continue
+        # 開いているチケットがなければDMで知らせる
+        try:
+            user = bot.get_user(user_id) or await bot.fetch_user(user_id)
+            dm = user.dm_channel or await user.create_dm()
+            if not await _already_sent_bug_notice(dm):
+                await dm.send(WARN_BUG_NOTICE)
+                logger.info("誤警告のお知らせをDMで送りました: %s", user_id)
+        except discord.HTTPException as error:
+            log_http_error("誤警告のお知らせ(DM)", error)
 
 
 async def silent_ticket_loop():
@@ -3960,6 +4018,12 @@ async def on_ready():
             await grant_extra_access_to_existing_tickets()
         except Exception as error:
             log_unexpected_error("既存チケットへの閲覧権限の追加", error)
+    if not getattr(bot, "_warn_bug_notice_sent", False):
+        bot._warn_bug_notice_sent = True
+        try:
+            await notify_warn_exempt_users()
+        except Exception as error:
+            log_unexpected_error("誤警告のお知らせ", error)
 
 
 # ==========================================
