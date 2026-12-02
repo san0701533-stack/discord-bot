@@ -217,8 +217,9 @@ SILENT_CHECK_INTERVAL = 600                   # 無言チケットを確認す�
 SILENT_TOPIC_FLAG = ":silent"                 # スタッフが再開したチケットの印（チャンネルトピック）。警告を出さない
 SILENT_WARN_HOURS = 5                         # 注文がないチケットに、この時間ごとに警告を出す
 SILENT_WARN_HEADER = "# ⚠️警告⚠️"              # 警告メッセージの1行目（送った回数を数えるのにも使う）
-# 警告・罰ロールの対象から外すユーザー（botの不具合で誤って警告していた人）
-WARN_EXEMPT_USER_IDS = {1577276578088358002}
+# 警告・罰ロールの対象から外すID（botの不具合で誤って警告していた相手）
+# ユーザーIDでもチケットのチャンネルIDでもよい
+WARN_EXEMPT_IDS = {1577276578088358002}
 # 上のユーザーへ1回だけ送るお知らせ（同じ文がすでにあれば再起動しても送らない）
 WARN_BUG_NOTICE = (
     "これまでの警告は全てbotによる一時的なバグです。\n"
@@ -3569,7 +3570,7 @@ async def no_order_notice_loop():
 
 async def punish_no_order(guild, user_id, reason):
     """罰ロールを付ける。すでにロールがある人には何もしない。"""
-    if user_id in WARN_EXEMPT_USER_IDS:
+    if user_id in WARN_EXEMPT_IDS:
         return
     member = await fetch_ticket_owner_member(guild, user_id)
     if member is None or is_staff(member):
@@ -3589,6 +3590,8 @@ async def punish_no_order(guild, user_id, reason):
 
 
 async def punish_if_no_order(channel, owner_id, reason):
+    if channel.id in WARN_EXEMPT_IDS:
+        return
     try:
         if not await ticket_has_order(channel):
             await punish_no_order(channel.guild, owner_id, reason)
@@ -3614,7 +3617,7 @@ async def count_silent_warnings(channel):
 
 async def warn_silent_ticket(channel, owner_id, age_seconds):
     """5時間ごとに放置の警告を出す（1回目は5時間、2回目は10時間…）。"""
-    if owner_id in WARN_EXEMPT_USER_IDS:
+    if owner_id in WARN_EXEMPT_IDS or channel.id in WARN_EXEMPT_IDS:
         return
     step = int(age_seconds // (SILENT_WARN_HOURS * 3600))
     if step < 1:
@@ -3659,44 +3662,83 @@ async def _already_sent_bug_notice(channel):
     return False
 
 
+async def _remove_punish_role(guild, user_id):
+    role = guild.get_role(NO_ORDER_ROLE_ID)
+    member = guild.get_member(user_id)
+    if role is None or member is None or role not in member.roles:
+        return
+    try:
+        await member.remove_roles(role, reason="botの不具合による誤警告のため")
+        logger.info("誤警告の罰ロールを外しました: %s (%s)", member, user_id)
+    except discord.HTTPException as error:
+        log_http_error("誤警告の罰ロール解除", error)
+
+
+async def _send_bug_notice(channel, owner_id):
+    """チケットにお知らせを送る（すでに送っていれば何もしない）。"""
+    try:
+        if await _already_sent_bug_notice(channel):
+            return
+        mention = f"<@{owner_id}>\n" if owner_id else ""
+        await safe_send(
+            channel,
+            f"{mention}{WARN_BUG_NOTICE}",
+            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+        )
+        logger.info("誤警告のお知らせを送りました: #%s", channel.name)
+    except discord.HTTPException as error:
+        log_http_error(f"誤警告のお知らせ #{channel.name}", error)
+
+
+async def _notify_exempt_channel(channel):
+    """IDがチケットのチャンネルだった場合: そのチケットに知らせ、持ち主の罰ロールを外す。"""
+    owner_id = get_ticket_owner(channel)
+    if owner_id:
+        await _remove_punish_role(channel.guild, owner_id)
+    await _send_bug_notice(channel, owner_id)
+
+
+async def _notify_exempt_user(user_id):
+    """IDがユーザーだった場合: 罰ロールを外し、開いているチケット（なければDM）に知らせる。"""
+    notified = False
+    for guild in bot.guilds:
+        await _remove_punish_role(guild, user_id)
+        for channel in list(guild.text_channels):
+            if get_ticket_owner(channel) == user_id and ticket_is_open(channel, user_id):
+                await _send_bug_notice(channel, user_id)
+                notified = True
+    if notified:
+        return
+    try:
+        user = bot.get_user(user_id) or await bot.fetch_user(user_id)
+    except discord.NotFound:
+        logger.warning("誤警告のお知らせ: ID %s はユーザーでもチャンネルでもありませんでした。", user_id)
+        return
+    try:
+        dm = user.dm_channel or await user.create_dm()
+        if not await _already_sent_bug_notice(dm):
+            await dm.send(WARN_BUG_NOTICE)
+            logger.info("誤警告のお知らせをDMで送りました: %s", user_id)
+    except discord.HTTPException as error:
+        log_http_error("誤警告のお知らせ(DM)", error)
+
+
 async def notify_warn_exempt_users():
-    """警告の対象外にした人から罰ロールを外し、誤警告だったことを1回だけ知らせる。"""
-    for user_id in WARN_EXEMPT_USER_IDS:
-        notified = False
-        for guild in bot.guilds:
-            role = guild.get_role(NO_ORDER_ROLE_ID)
-            member = guild.get_member(user_id)
-            if role is not None and member is not None and role in member.roles:
-                try:
-                    await member.remove_roles(role, reason="botの不具合による誤警告のため")
-                    logger.info("誤警告の罰ロールを外しました: %s (%s)", member, user_id)
-                except discord.HTTPException as error:
-                    log_http_error("誤警告の罰ロール解除", error)
-            for channel in list(guild.text_channels):
-                if get_ticket_owner(channel) != user_id or not ticket_is_open(channel, user_id):
-                    continue
-                try:
-                    if not await _already_sent_bug_notice(channel):
-                        await safe_send(
-                            channel,
-                            f"<@{user_id}>\n{WARN_BUG_NOTICE}",
-                            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
-                        )
-                        logger.info("誤警告のお知らせを送りました: #%s", channel.name)
-                    notified = True
-                except discord.HTTPException as error:
-                    log_http_error(f"誤警告のお知らせ #{channel.name}", error)
-        if notified:
-            continue
-        # 開いているチケットがなければDMで知らせる
-        try:
-            user = bot.get_user(user_id) or await bot.fetch_user(user_id)
-            dm = user.dm_channel or await user.create_dm()
-            if not await _already_sent_bug_notice(dm):
-                await dm.send(WARN_BUG_NOTICE)
-                logger.info("誤警告のお知らせをDMで送りました: %s", user_id)
-        except discord.HTTPException as error:
-            log_http_error("誤警告のお知らせ(DM)", error)
+    """警告の対象外にした相手に、誤警告だったことを1回だけ知らせる。"""
+    for target_id in WARN_EXEMPT_IDS:
+        channel = bot.get_channel(target_id)
+        if channel is None:
+            try:
+                channel = await bot.fetch_channel(target_id)
+            except (discord.NotFound, discord.Forbidden):
+                channel = None
+            except discord.HTTPException as error:
+                log_http_error("誤警告のお知らせ先チャンネルの取得", error)
+                continue
+        if isinstance(channel, discord.TextChannel):
+            await _notify_exempt_channel(channel)
+        else:
+            await _notify_exempt_user(target_id)
 
 
 async def silent_ticket_loop():
