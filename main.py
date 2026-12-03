@@ -1896,8 +1896,7 @@ async def handle_guide_action(interaction, state, action):
         return await _ephemeral(interaction, "不明な操作です。")
     update_order(state)
     # 前のステップの画面を消して、次のステップを出す
-    if not interaction.response.is_done():
-        await interaction.response.defer()
+    await _ack(interaction)
     try:
         await channel.send(view=render_guide(state), allowed_mentions=PANEL_MENTIONS)
     except discord.HTTPException as error:
@@ -2267,7 +2266,27 @@ async def send_order_panel(channel, owner_id, choice=None):
 # 14. ボタン式 注文受付 ─ 操作の処理
 # ==========================================
 
+def _expired(interaction):
+    """Discordの返事の期限（3秒）が切れて、もう返事できない操作か。"""
+    return bool(interaction.extras.get("expired"))
+
+
+async def _ack(interaction, **kwargs):
+    """先に「受け付けた」と返す。期限切れなら印を付けて、あとはメッセージの直接編集で続ける。"""
+    if interaction.response.is_done() or _expired(interaction):
+        return
+    try:
+        await interaction.response.defer(**kwargs)
+    except discord.NotFound:
+        interaction.extras["expired"] = True
+        logger.warning("Discordへの返事が期限（3秒）に間に合いませんでした（通信の遅れ %.1f秒）。処理は続けます。",
+                       bot.latency)
+
+
 async def _ephemeral(interaction, text):
+    if _expired(interaction):
+        logger.info("期限切れのため本人への案内を省略: %s", text[:80])
+        return
     try:
         if interaction.response.is_done():
             await interaction.followup.send(text, ephemeral=True)
@@ -2281,8 +2300,7 @@ async def _show_view(interaction, state, view, *, new_page=False):
     """新しいページにするときは前の画面を消して出し直し、それ以外はその場で書き換える。"""
     message = interaction.message
     if new_page or message is None or message.embeds:
-        if not interaction.response.is_done():
-            await interaction.response.defer()
+        await _ack(interaction)
         new_message = await repost_panel(interaction.channel, message, state, view)
         if new_message is None:
             await _ephemeral(interaction, "画面を更新できませんでした。もう一度お試しください。")
@@ -2321,7 +2339,7 @@ async def handle_customer_action(interaction, parts):
     # 「通信エラーが発生しました。もう一度お試しください。」を案内する。
     # 入力フォームを開くだけの操作は、読み直すと3秒の期限に間に合わないことがあるので押した時点の画面を使う
     # （フォームの送信時には読み直す）
-    if message is not None and channel is not None and interaction.response.is_done():
+    if message is not None and channel is not None and (interaction.response.is_done() or _expired(interaction)):
         message = await channel.fetch_message(message.id)
         interaction.message = message
     state = parse_order_message(message)
@@ -2559,8 +2577,7 @@ async def handle_customer_action(interaction, parts):
             return await _ephemeral(interaction, "現在の注文が進行中です。")
         if state["status"] == "done":
             # 完了した注文の記録は残し、新しいパネルを別メッセージで出す
-            if not interaction.response.is_done():
-                await interaction.response.defer()
+            await _ack(interaction)
             await send_order_panel(channel, owner_id)
             return
         return await _show(interaction, new_order_state(owner_id), new_page=True)
@@ -3174,7 +3191,9 @@ def _opens_modal(interaction, parts):
 
 async def _edit_panel(interaction, view):
     """押されたパネルをその場で書き換える（先に「受け付けた」と返していても使える）。"""
-    if interaction.response.is_done():
+    if _expired(interaction):
+        await interaction.message.edit(view=view, allowed_mentions=PANEL_MENTIONS)
+    elif interaction.response.is_done():
         await interaction.edit_original_response(view=view, allowed_mentions=PANEL_MENTIONS)
     else:
         await interaction.response.edit_message(view=view, allowed_mentions=PANEL_MENTIONS)
@@ -3210,8 +3229,8 @@ async def on_order_interaction(interaction):
 
         # Discordへの返事は3秒以内が必要。サーバーとDiscordの通信が遅いと、パネルの読み直しだけで
         # 間に合わなくなる（Unknown interaction）ので、入力フォームを開く操作以外は先に「受け付けた」と返す。
-        if not _opens_modal(interaction, parts) and not interaction.response.is_done():
-            await interaction.response.defer()
+        if not _opens_modal(interaction, parts):
+            await _ack(interaction)
         lock_key = interaction.message.id if interaction.message else interaction.channel_id
         async with order_locks[lock_key]:
             await handle_customer_action(interaction, parts)
@@ -3261,15 +3280,17 @@ async def open_ticket(interaction, order_category=None, other=None):
 
     # チャンネル作成は3秒の応答期限を超えることがあるため、先に本人だけに「考え中…」を出す。
     # 期限切れで応答に失敗すると、ウェルカムメッセージ・受付パネルが送られないチケットが残る。
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    # 通信が遅れて期限に間に合わなかったときも、チケットは作る（本人には中のメンションで知らせる）
+    await _ack(interaction, ephemeral=True, thinking=True)
 
     async with ticket_create_locks[(guild.id, user.id)]:
         for channel in guild.text_channels:
             if is_ticket(channel) and get_ticket_owner(channel) == user.id:
-                await interaction.followup.send(
-                    f"すでにチケットがあります：{channel.mention}",
-                    ephemeral=True,
-                )
+                if not _expired(interaction):
+                    await interaction.followup.send(
+                        f"すでにチケットがあります：{channel.mention}",
+                        ephemeral=True,
+                    )
                 return
 
         notified = False
@@ -3325,10 +3346,11 @@ async def open_ticket(interaction, order_category=None, other=None):
 
             notified = True
             try:
-                await interaction.followup.send(
-                    f"チケットを作成しました：{channel.mention}",
-                    ephemeral=True,
-                )
+                if not _expired(interaction):
+                    await interaction.followup.send(
+                        f"チケットを作成しました：{channel.mention}",
+                        ephemeral=True,
+                    )
             except discord.HTTPException as error:
                 # 通知に失敗してもチケットの初期化（ウェルカム・受付パネル）は続ける
                 log_http_error("チケット作成の完了通知", error)
@@ -3353,7 +3375,7 @@ async def open_ticket(interaction, order_category=None, other=None):
 
         except discord.HTTPException as error:
             log_http_error("チケット作成", error)
-            if notified:
+            if notified or _expired(interaction):
                 return  # 作成完了は通知済み（従来どおり失敗通知は重ねて出さない）
             try:
                 await interaction.followup.send(
