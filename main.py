@@ -4218,7 +4218,8 @@ async def answer_ticket_question(message):
     since = datetime.now(timezone.utc).timestamp() - AI_STAFF_QUIET_MINUTES * 60
     history = []
     async for past in channel.history(limit=AI_HISTORY_MESSAGES, before=message):
-        if past.created_at.timestamp() >= since and not past.author.bot and is_staff(past.author):
+        if (past.created_at.timestamp() >= since and not past.author.bot
+                and is_staff(past.author) and past.author.id != owner_id):
             return
         history.append(past)
 
@@ -4697,18 +4698,19 @@ async def on_message(message):
             log_http_error("PayPayリンクを含むメッセージの削除", error)
         return
 
-    # AIが分からなかった質問に、スタッフが返した答えを覚える
+    # AIが分からなかった質問に、スタッフが返した答えを覚える（自分で開いたチケットでの書き込みは質問なので覚えない）
     if (not message.author.bot
             and is_ticket(message.channel)
             and is_staff(message.author)
+            and message.author.id != get_ticket_owner(message.channel)
             and not (message.content or "").startswith("!")):
         learn_from_staff(message)
 
-    # チケットの中で、お客様本人の書き込みにはAIが答える
+    # チケットの中で、チケットを開いた本人の書き込みにはAIが答える
+    # （スタッフが自分で開いたチケットでも答えるので、お客様と同じように試せる）
     if (not message.author.bot
             and is_ticket(message.channel)
             and message.author.id == get_ticket_owner(message.channel)
-            and not is_staff(message.author)
             and ai_support.ai_enabled()):
         asyncio.create_task(answer_ticket_question(message))
 
