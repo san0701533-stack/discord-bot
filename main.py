@@ -230,6 +230,10 @@ WARN_BUG_NOTICE = (
 JISSEKI_CHANNEL_ID = 1569067475725713609     # お客様に実績を書いてもらうチャンネル
 JISSEKI_ROLE_ID = 1571024474927800362        # !実績 でチケットを開いた人に付けるロール
 
+# ---- チートの担当（りな） ----
+# チートの証明書の用意・LTCの入金確認・AIが答えられない質問・導入の完了確認で、この人をメンションする
+CHEAT_STAFF_USER_ID = 1462791798891090084
+
 # ---- コマンドを使える人 ----
 # !setup_ticket・!order_panel・!ai_memory・!ai_forget・/nuke対策 はこのユーザーだけが使える
 COMMAND_OWNER_ID = 1462791798891090084
@@ -388,7 +392,7 @@ TROPHY_PRICES = {
 def is_staff(member):
     if not isinstance(member, discord.Member):
         return False
-    if member.id in TICKET_EXTRA_ACCESS_IDS:
+    if member.id in TICKET_EXTRA_ACCESS_IDS or member.id == CHEAT_STAFF_USER_ID:
         return True
     return any(role.id in STAFF_ROLES or role.id in TICKET_EXTRA_ACCESS_IDS for role in member.roles)
 
@@ -471,6 +475,21 @@ async def fetch_ticket_owner_member(guild, owner_id):
     except discord.NotFound:
         # 所有者がサーバーを退出済みの場合、権限変更の対象は存在しない。
         return None
+
+
+def is_cheat_order(state):
+    return bool(state) and state.get("answers", {}).get("category") == "cheat"
+
+
+def order_staff_mentions(guild, state):
+    """通知で呼ぶ相手。チートはりな、それ以外はスタッフのロール。"""
+    if is_cheat_order(state):
+        return f"<@{CHEAT_STAFF_USER_ID}>"
+    return staff_mentions(guild)
+
+
+# スタッフ通知のメンション（ロールもりなも鳴らせる。お客様の書いた内容は通知に含めない）
+STAFF_NOTIFY_MENTIONS = discord.AllowedMentions(roles=True, users=True, everyone=False)
 
 
 def staff_mentions(guild):
@@ -1467,10 +1486,11 @@ def render_step(state, step, ret="n"):
                 for key, p in cheat_guide.PRODUCTS.items()
             ],
         )))
-        fixed = [f"{p['label']} は ¥{p['price']:,}" for p in cheat_guide.PRODUCTS.values() if p.get("price")]
+        unpriced = [p for p in cheat_guide.PRODUCTS.values() if not p.get("price")]
         items.append(_text(
-            f"-# {'・'.join(fixed)}（証明書込み）。ほかの商品の料金（証明書を含む）はスタッフが個別にご案内します。"
-            "チート本体はご自身で購入していただきます"
+            "-# 料金は証明書込みです。"
+            + ("ほかの商品の料金はスタッフが個別にご案内します。" if unpriced else "")
+            + "チート本体はご自身で購入していただきます（日数は自由に選べます）"
         ))
 
     elif step == "device":
@@ -1812,7 +1832,7 @@ def update_order(state):
 def render_guide(state, *, mention=False):
     """チートの導入の案内（1ステップ分）。"""
     guide = state.get("meta", {}).get("guide", {})
-    steps = cheat_guide.guide_steps(state["answers"].get("product"))
+    steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
     idx = min(guide.get("step", 0), len(steps) - 1)
     step = steps[idx]
     dots = "◆" * (idx + 1) + "◇" * (len(steps) - idx - 1)
@@ -1844,7 +1864,7 @@ async def handle_guide_action(interaction, state, action):
     guide = state.get("meta", {}).get("guide")
     if state["status"] != "paid" or guide is None:
         return await _ephemeral(interaction, "現在、導入の案内は行っていません。")
-    steps = cheat_guide.guide_steps(state["answers"].get("product"))
+    steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
     idx = guide.get("step", 0)
     channel = interaction.channel
     if action == "help":
@@ -1854,8 +1874,8 @@ async def handle_guide_action(interaction, state, action):
         await safe_send(
             channel,
             f"🆘 <@{state['owner_id']}> さんが「{steps[min(idx, len(steps) - 1)]['title']}」でつまずいています。"
-            f"　{staff_mentions(channel.guild)}",
-            allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False),
+            f"　{order_staff_mentions(channel.guild, state)}",
+            allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
         return
     if action == "back":
@@ -1883,8 +1903,8 @@ async def handle_guide_action(interaction, state, action):
         await safe_send(
             channel,
             f"✅ <@{state['owner_id']}> さんの導入が終わりました。確認して「完了」を押してください。"
-            f"　{staff_mentions(channel.guild)}",
-            allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False),
+            f"　{order_staff_mentions(channel.guild, state)}",
+            allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
 
 
@@ -2223,8 +2243,8 @@ async def notify_staff(guild, ticket_channel, panel_message, state, title):
     link = f"　[▸ 画面を開く]({panel_message.jump_url})" if target is not ticket_channel else ""
     await safe_send(
         target,
-        f"{title}　{staff_mentions(guild)}".strip() + link,
-        allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False),
+        f"{title}　{order_staff_mentions(guild, state)}".strip() + link,
+        allowed_mentions=STAFF_NOTIFY_MENTIONS,
     )
 
 
@@ -2449,8 +2469,8 @@ async def handle_customer_action(interaction, parts):
         payment_message = await _show(interaction, state, new_page=True)
         if payment_message is None:
             return
-        if is_cheat:
-            # チートは料金が個別案内のため、相談内容はこの時点でスタッフへ通知する
+        if is_cheat and not cheat_fixed_price(state):
+            # 料金が個別案内のチートは、相談内容をこの時点でスタッフへ通知する
             await notify_staff(interaction.guild, channel, payment_message, state, "🧩 新しいご相談")
         logger.info("注文確定: #%s owner=%s", state["order_id"], owner_id)
         return
@@ -2512,7 +2532,7 @@ async def handle_customer_action(interaction, parts):
         state["status"] = "cancelled"
         await _show(interaction, state)
         # チートは相談送信時点でスタッフへ通知済みのため、支払い前の取消も知らせる。
-        if state["answers"].get("category") == "cheat":
+        if state["answers"].get("category") == "cheat" and not cheat_fixed_price(state):
             staff_knows = previous in ("payment_select", "submitted")
         else:
             staff_knows = previous == "submitted" and state["answers"].get("payment") != "paypay"
@@ -3013,12 +3033,16 @@ async def apply_status_change(channel, panel, state, new_status):
             # 代行はログインに必要なメールアドレスと認証コードをお願いする（同行・献上はログインしない）
             await channel.send(view=render_account_request(state), allowed_mentions=PANEL_MENTIONS)
         elif state["answers"].get("category") == "cheat" and state["answers"].get("product") in cheat_guide.PRODUCTS:
-            # チートは導入の案内を始める（最初はスタッフが証明書を送るのを待つ）
+            # チートは導入の案内を始める（iPhone は最初にりなが証明書を送るのを待つ）
             state.setdefault("meta", {})["guide"] = {"step": 0, "finished": False}
             update_order(state)
             await channel.send(view=render_guide(state, mention=True), allowed_mentions=PANEL_MENTIONS)
-            await notify_staff(channel.guild, channel, panel, state,
-                               "🗝️ 入金を確認しました。証明書を用意して、このチケットに送ってください。")
+            if cheat_guide.is_android(state["answers"].get("device")):
+                await notify_staff(channel.guild, channel, panel, state,
+                                   "🤖 入金を確認しました（Android・証明書なし）。導入の案内を始めています。")
+            else:
+                await notify_staff(channel.guild, channel, panel, state,
+                                   "🗝️ 入金を確認しました。証明書待ちです。対応をお願いします。")
         else:
             await safe_send(channel, f"{owner} 入金を確認しました。対応を開始します！")
             await notify_staff(channel.guild, channel, panel, state, "✅ 入金を確認しました。対応をお願いします。")
@@ -3314,7 +3338,7 @@ TICKET_BANNER_FILENAME = "ticket_banner.gif"
 TICKET_MENU_OPTIONS = [
     ("trophy", "トロ上げ代行", "🏆", f"¥{min(TROPHY_PRICES.values()):,}〜／料金は自動計算"),
     ("gachi", "ガチバ依頼", "⚔️", "代行・同行・献上／料金は自動計算"),
-    ("cheat", "チート", "🗝️", "bsre ¥5,000（証明書込み）／ほかは個別にご案内"),
+    ("cheat", "チート", "🗝️", f"¥{min(p['price'] for p in cheat_guide.PRODUCTS.values() if p.get('price')):,}〜（証明書込み）／料金は自動計算"),
     ("middle", "仲介", "🤝", f"お取引の仲介／手数料 ¥{MIDDLE_FEE:,}"),
     ("other", "その他", "💬", "垢の購入・ご質問など"),
 ]
@@ -3451,7 +3475,8 @@ def price_table_text():
     lines += [
         "### 🧩 チート",
         *[f"・{p['label']}　**¥{p['price']:,}**（証明書込み）" for p in cheat_guide.PRODUCTS.values() if p.get("price")],
-        "・そのほかはスタッフが個別にご案内します",
+        *(["・そのほかはスタッフが個別にご案内します"]
+          if any(not p.get("price") for p in cheat_guide.PRODUCTS.values()) else []),
         "### 🤝 仲介",
         f"・手数料　**¥{MIDDLE_FEE:,}**",
     ]
@@ -4049,7 +4074,7 @@ def build_ai_system_prompt(state, question=""):
             f"金額：{f'¥{amount:,}' if amount else 'スタッフが案内'}",
         ]
         if guide:
-            steps = cheat_guide.guide_steps(state["answers"].get("product"))
+            steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
             idx = min(guide.get("step", 0), len(steps) - 1)
             order_lines.append(f"チートの導入：{idx + 1}/{len(steps)}「{steps[idx]['title']}」" + ("（完了）" if guide.get("finished") else ""))
         order_text = "\n".join(order_lines)
@@ -4063,7 +4088,7 @@ def build_ai_system_prompt(state, question=""):
 
 # 守ること
 - このサーバーのサービスと、下に書かれた情報だけで答える。書かれていないことは推測で答えない。
-- 料金は下の料金表のとおり。チートは bsre が ¥5,000（証明書込み）、それ以外の料金（証明書を含む）はスタッフが個別に案内する。値引き・返金・完了日の約束はしない。
+- 料金は下の料金表のとおり。チートの料金も料金表のとおり（証明書込み）。値引き・返金・完了日の約束はしない。
 - 返金、トラブル、クレーム、料金の交渉、下の情報にない質問、何度説明しても解決しないときは「スタッフをお呼びしますね」と伝え、返事の最後に {AI_STAFF_MARK} と書く。
 - パスワードは絶対に聞かない。メールアドレスと認証コードは、チャットに書かずに画面の専用ボタンから入力するよう案内する。
 - PayPayリンクはチャットに貼らず、お支払い画面のフォームから送るよう案内する。
@@ -4073,9 +4098,23 @@ def build_ai_system_prompt(state, question=""):
 - トロ上げ代行・ガチバ代行：料金は自動計算。お支払いのあと「対応中」になったら、メールアドレスを入力し、スタッフがログインしたら届いた認証コードを入力してもらう。
 - ガチバ同行・ガチバ献上：料金は自動計算（献上は1回の料金 × 回数）。ログイン情報は聞かない。お支払いのあとスタッフが対応する。
 - 入口のメニューの「ガチバ依頼」を選ぶと、チケットの中で代行・同行・献上から選べる。
-- チート（bsre・bsクラック・tale）：bsre は ¥5,000（証明書込み）、ほかの料金（証明書を含む）はスタッフが個別に案内。お支払いのあとスタッフが証明書を用意し、チート本体はお客様が自分で購入して、署名サイトでアプリ化する。
+- チート（bsre・bsクラック・tale）：料金は料金表のとおり（証明書込み）。チケットで商品と端末を選ぶと金額が自動で出る。詳しくは下の「チートについて」。
 - 仲介：手数料 ¥{MIDDLE_FEE:,}（PayPayのみ）。お支払い後、取引相手がチケットに入り、スタッフが対応する。
 - 注文の流れ：チケットで内容を選ぶ → 最終確認 → お支払い（PayPay か LTC）→ 入金確認 → 対応中 → 完了。
+
+# チートについて（質問にはこれに沿って答える）
+- 商品
+  - bsre：最近強化された、今いちばん安定して強いチート。¥5,000（証明書込み）。
+  - bsクラック：1つのチートに別の種類のチート（bs（old）と Switchgear+（new））が入っていて、メニューで切り替えて使える。まだ出回っていない。転売用に使いたい方や、ガチでレートを上げたい方におすすめ。新バージョンにも対応。¥5,000（証明書込み）。本体は ¥1,600 もしない。
+  - tale：¥3,000（証明書込み）。
+- 料金は「導入のお手伝い＋証明書」の料金。チート本体はお客様がショップ（REGeared・TalePay）で自分で購入する。本体の日数はお客様が自由に選べる。本体の代金はこちらでは出さない。
+- iPhone：お支払いのあと、担当が証明書を用意してチケットに送る（届くまで少し待ってもらう）。そのあと署名サイトで証明書を入れ、本体を買い、アプリ化する。
+- Android：証明書と署名サイトはいらない。Telegram の手順から始めて、本体を買って届いたファイルを入れる。
+- ゲームのアップデートでチートが使えなくなったときは、チート側が直るまで待ってもらう。
+- 証明書が使えなくなった（失効した）ときは、もう一度購入してもらう。
+- BANが怖いと言われたら：BANされる理由の多くは、試合に公認の人がいるときに、バレバレにチートを使ってしまうことだと伝える。「絶対にBANされない」とは約束しない。
+- お支払いのあとの流れ：入金が確認されると自動で導入の案内が始まる。導入が終わったら、担当が確認して完了にする。
+- 返金の相談、証明書が届かない、何度説明しても解決しないなど、上で分からないことは担当を呼ぶ（返事の最後に {AI_STAFF_MARK}）。
 
 # 料金表
 {price_table_text()}
@@ -4136,11 +4175,12 @@ async def answer_ticket_question(message):
     while merged and merged[0][0] != "user":
         merged.pop(0)
 
+    latest_state = _latest_order_in_channel(channel.id)
     ai_busy_channels.add(channel.id)
     try:
         async with channel.typing():
             answer = await ai_support.ask_ai(
-                build_ai_system_prompt(_latest_order_in_channel(channel.id), merged[-1][1] if merged else content),
+                build_ai_system_prompt(latest_state, merged[-1][1] if merged else content),
                 merged,
             )
     except Exception as error:
@@ -4158,12 +4198,16 @@ async def answer_ticket_question(message):
     answer = answer.replace(AI_STAFF_MARK, "").strip()[:1700]
     footer = "\n-# 🤖 AIの自動返信です"
     if call_staff:
-        footer = f"\n{staff_mentions(channel.guild)}" + footer
+        footer = f"\n{order_staff_mentions(channel.guild, latest_state)}" + footer
     try:
         await message.reply(
             answer + footer,
             mention_author=False,
-            allowed_mentions=discord.AllowedMentions(roles=call_staff, users=False, everyone=False),
+            # 呼び出すのはスタッフ（チートはりな）だけ。AIの文に混ざったメンションは鳴らさない
+            allowed_mentions=(
+                discord.AllowedMentions(roles=True, users=[discord.Object(id=CHEAT_STAFF_USER_ID)], everyone=False)
+                if call_staff else discord.AllowedMentions.none()
+            ),
         )
     except discord.HTTPException as error:
         log_http_error("AIの返答の送信", error)

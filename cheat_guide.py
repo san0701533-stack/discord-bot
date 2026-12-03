@@ -3,7 +3,8 @@
 文を直したいときは、このファイルだけ書き換えればよい。
 - PRODUCTS     : チケットのメニューに出す商品
 - 各ステップは {"title": 見出し, "body": 本文, "links": [(ボタンの文字, URL), ...]}
-- 本文の中の {bundle_id} {password} {search} は自動で置き換わる
+- 本文の中の {bundle_id} {password} {search} {file} は自動で置き換わる
+- Android は証明書と署名サイトがいらないので、Telegram の手順から始まる
 """
 
 SIGN_SITE_URL = "https://sign.ipasign.cc"
@@ -26,16 +27,18 @@ PRODUCTS = {
     "bscrack": {
         "label": "bsクラック",
         "emoji": "💥",
-        "description": "REGeared で購入",
+        "description": "¥5,000（証明書込み）／REGeared で購入",
         "shop": "regear",
         "search": "bsre",  # 未定：bsクラックの商品名が違う場合はここを直す
+        "price": 5000,
     },
     "tale": {
         "label": "tale",
         "emoji": "📘",
-        "description": "TalePay で購入",
+        "description": "¥3,000（証明書込み）／TalePay で購入",
         "shop": "tale",
         "search": "",
+        "price": 3000,
     },
 }
 
@@ -105,7 +108,7 @@ SHOP_STEPS = {
             "body": (
                 "**{search}** に戻って **今すぐ購入** をタップし、何日分買うか決めて **購入** をタップします。\n"
                 "**アドオンなし** を2回タップしたら、**残高から支払う** をタップして購入完了です。\n"
-                "購入すると **ipa** という名前の入ったファイルが届くので、スマホに保存してください。"
+                "購入すると{file}が届くので、スマホに保存してください。"
             ),
             "links": [],
         },
@@ -128,7 +131,7 @@ SHOP_STEPS = {
         },
         {
             "title": "ファイルを保存する",
-            "body": "購入すると **ios** または **ipa** とついたファイルが届くので、スマホにダウンロードしてください。",
+            "body": "購入すると{file}が届くので、スマホにダウンロードしてください。",
             "links": [],
         },
     ],
@@ -145,10 +148,37 @@ FINAL_STEP = {
 }
 
 
-def guide_steps(product_key):
-    """商品に合わせた手順の一覧を返す。"""
+# iPhone で届くファイルの呼び方（ショップごと）。Android はただの「ファイル」
+IOS_FILE_TEXT = {
+    "regear": "**ipa** という名前の入ったファイル",
+    "tale": "**ios** または **ipa** とついたファイル",
+}
+
+# Android の最後. 届いたファイルを入れる（証明書・署名サイトはいらない）
+ANDROID_FINAL_STEP = {
+    "title": "アプリを入れる",
+    "body": (
+        "保存したファイルを開いて、画面の案内に従ってインストールしてください。\n"
+        "分からないところがあれば、このチャンネルに書き込んでください。"
+    ),
+    "links": [],
+}
+
+
+def is_android(device):
+    return device == "android"
+
+
+def guide_steps(product_key, device=None):
+    """商品と端末に合わせた手順の一覧を返す。"""
     product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
-    steps = [CERT_STEP, *SIGN_SETUP_STEPS, *SHOP_STEPS[product["shop"]], FINAL_STEP]
+    shop = SHOP_STEPS[product["shop"]]
+    if is_android(device):
+        steps = [*shop, ANDROID_FINAL_STEP]
+        file_text = "ファイル"
+    else:
+        steps = [CERT_STEP, *SIGN_SETUP_STEPS, *shop, FINAL_STEP]
+        file_text = IOS_FILE_TEXT.get(product["shop"], "ファイル")
     filled = []
     for step in steps:
         filled.append({
@@ -157,6 +187,7 @@ def guide_steps(product_key):
                 bundle_id=BUNDLE_ID,
                 password=CERT_PASSWORD,
                 search=product.get("search") or "商品",
+                file=file_text,
             ),
             "links": list(step["links"]),
         })
@@ -167,10 +198,11 @@ def guide_text_for_ai():
     """AIに渡す手順書（すべての商品の手順をまとめた文）。"""
     parts = []
     for key, product in PRODUCTS.items():
-        lines = [f"### {product['label']} の導入手順"]
-        for i, step in enumerate(guide_steps(key), 1):
-            body = step["body"].replace("**", "")
-            links = "".join(f"\n（{label}：{url}）" for label, url in step["links"])
-            lines.append(f"{i}. {step['title']}\n{body}{links}")
-        parts.append("\n".join(lines))
+        for device, device_label in (("ios", "iPhone"), ("android", "Android")):
+            lines = [f"### {product['label']} の導入手順（{device_label}）"]
+            for i, step in enumerate(guide_steps(key, device), 1):
+                body = step["body"].replace("**", "")
+                links = "".join(f"\n（{label}：{url}）" for label, url in step["links"])
+                lines.append(f"{i}. {step['title']}\n{body}{links}")
+            parts.append("\n".join(lines))
     return "\n\n".join(parts)
