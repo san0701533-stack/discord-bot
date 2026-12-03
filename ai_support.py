@@ -1,11 +1,11 @@
 """チケットの中で、お客様の質問にAIが答える。
 
-無料枠のあるAIを Gemini → Groq → OpenRouter の順に試し、上限などで失敗したら次に切り替える。
+無料枠のあるAIを Gemini → Groq → Mistral → OpenRouter の順に試し、上限などで失敗したら次に切り替える。
 使うのは、環境変数にキーが入っているものだけ。
 
 環境変数
-  GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY : 各サービスのキー（ないものは使わない）
-  GEMINI_MODEL / GROQ_MODEL / OPENROUTER_MODEL      : 使うモデル（サービス側で名前が変わったときに差し替える）
+  GEMINI_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / OPENROUTER_API_KEY : 各サービスのキー（ないものは使わない）
+  GEMINI_MODEL / GROQ_MODEL / MISTRAL_MODEL / OPENROUTER_MODEL         : 使うモデル（サービス側で名前が変わったときに差し替える）
 """
 
 import logging
@@ -25,6 +25,8 @@ def _providers():
         providers.append(("Gemini", _ask_gemini))
     if os.getenv("GROQ_API_KEY"):
         providers.append(("Groq", _ask_groq))
+    if os.getenv("MISTRAL_API_KEY"):
+        providers.append(("Mistral", _ask_mistral))
     if os.getenv("OPENROUTER_API_KEY"):
         providers.append(("OpenRouter", _ask_openrouter))
     return providers
@@ -74,6 +76,14 @@ async def _ask_groq(session, system, history):
     return await _ask_openai_style(
         session, "https://api.groq.com/openai/v1/chat/completions",
         os.environ["GROQ_API_KEY"], os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        system, history,
+    )
+
+
+async def _ask_mistral(session, system, history):
+    return await _ask_openai_style(
+        session, "https://api.mistral.ai/v1/chat/completions",
+        os.environ["MISTRAL_API_KEY"], os.getenv("MISTRAL_MODEL", "mistral-small-latest"),
         system, history,
     )
 
