@@ -377,7 +377,7 @@ TROPHY_PRICES = {
     (0, 1000): 300,
     (1000, 2000): 700,
     (2000, 3000): 15000,
-    (2500, 3000): 8499,
+    (2500, 3000): 8500,
 }
 
 
@@ -4369,6 +4369,7 @@ PRICE_BOARD_TROPHY = [
     (0, 1000, False),
     (1000, 2000, False),
     (2000, 3000, True),
+    (2500, 3000, False),
 ]
 
 
@@ -4388,7 +4389,7 @@ def render_trophy_board(guild_id):
         "> そのままチケットのチャットでお伝えください",
     ]
     if any(rough for _, _, rough in PRICE_BOARD_TROPHY):
-        lines.append("-# `目安` の区間は、トロ数によって料金が変わることがあります")
+        lines.append("-# `目安` の区間は、キャラによっては料金が変わることがあります")
     return _board_view(
         _board_header("🏆 トロ上げ代行 料金表", "トロフィー帯ごとの代行料金です。"),
         _container(_text("\n".join(lines)), accent=PRICE_BOARD_COLOR_TROPHY),
