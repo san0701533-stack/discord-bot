@@ -19,7 +19,7 @@ PRODUCTS = {
     "bs": {   # 以前の「bs」。キーは前の注文を読めるように残す
         "label": "bsre",
         "emoji": "⭐",
-        "description": "¥5,000（証明書込み）／REGeared で購入",
+        "description": "¥5,000（証明書込み）／オーナーいちおし・一番強い",
         "shop": "regear",
         "search": "bsre",
         "price": 5000,
@@ -27,7 +27,7 @@ PRODUCTS = {
     "bscrack": {
         "label": "bsクラック",
         "emoji": "💥",
-        "description": "¥5,000（証明書込み）／REGeared で購入",
+        "description": "¥5,000（証明書込み）／3つのチートが1つに",
         "shop": "regear",
         "search": "bsre",  # 未定：bsクラックの商品名が違う場合はここを直す
         "price": 5000,
@@ -35,7 +35,7 @@ PRODUCTS = {
     "tale": {
         "label": "tale",
         "emoji": "📘",
-        "description": "¥3,000（証明書込み）／TalePay で購入",
+        "description": "¥3,000（証明書込み）／コスパ◎・楽しむ専用",
         "shop": "tale",
         "search": "",
         "price": 3000,
@@ -192,6 +192,31 @@ def guide_steps(product_key, device=None):
             "links": list(step["links"]),
         })
     return filled
+
+
+# 購入前のお客様に出してはいけない言葉（購入先・署名サイト・設定値）。AIの返事にこれが入っていたら止める
+PAID_ONLY_TERMS = [
+    "regear", "talepay", "ipasign", BUNDLE_ID,
+    *{url.split("/")[2] for steps in (SIGN_SETUP_STEPS, *SHOP_STEPS.values(), [FINAL_STEP])
+      for step in steps for _, url in step["links"]},
+]
+
+
+def contains_paid_only_info(text):
+    text = (text or "").lower()
+    return any(term.lower() in text for term in PAID_ONLY_TERMS)
+
+
+def guide_text_for_order(product_key, device):
+    """購入した商品・端末の手順だけを、AIに渡す文にする。"""
+    product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
+    device_label = "Android" if is_android(device) else "iPhone"
+    lines = [f"### {product['label']} の導入手順（{device_label}）"]
+    for i, step in enumerate(guide_steps(product_key, device), 1):
+        body = step["body"].replace("**", "")
+        links = "".join(f"\n（{label}：{url}）" for label, url in step["links"])
+        lines.append(f"{i}. {step['title']}\n{body}{links}")
+    return "\n".join(lines)
 
 
 def guide_text_for_ai():
