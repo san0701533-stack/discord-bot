@@ -4324,19 +4324,33 @@ def render_price_board(guild_id):
     )
 
 
-@bot.command(name="料金表", aliases=["price_board"])
-async def price_board(ctx):
-    """ガチバ（代行・同行）の料金表をこのチャンネルに貼る。"""
+# ---- !貼る <名前> でチャンネルに貼るもの ----
+# 新しく貼るものを増やすときは、ここに「名前: 作る関数（サーバーIDを受け取る）」を足す
+POST_BOARDS = {
+    "ガチバ": render_price_board,     # ガチバ（代行・同行）の料金表
+}
+
+
+@bot.command(name="貼る", aliases=["post"])
+async def post_board(ctx, *, name: str = ""):
+    """!貼る <名前> で、決まった案内をこのチャンネルに貼る（オーナー用）。"""
     if not is_command_owner(ctx.author) or ctx.guild is None:
         return
     try:
         await ctx.message.delete()
     except discord.HTTPException as error:
-        log_http_error("!料金表 の削除", error)
+        log_http_error("!貼る の削除", error)
+
+    builder = POST_BOARDS.get(name.strip())
+    if builder is None:
+        names = "\n".join(f"・`!貼る {key}`" for key in POST_BOARDS)
+        head = f"「{name.strip()}」は見つかりません。\n" if name.strip() else ""
+        await safe_send(ctx.channel, f"{head}貼れるもの：\n{names}\n-# このメッセージは15秒後に消えます", delete_after=15)
+        return
     try:
-        await ctx.send(view=render_price_board(ctx.guild.id))
+        await ctx.send(view=builder(ctx.guild.id))
     except discord.HTTPException as error:
-        log_http_error("料金表の送信", error)
+        log_http_error(f"!貼る {name} の送信", error)
 
 
 @bot.command()
