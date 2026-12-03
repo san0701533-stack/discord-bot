@@ -4314,9 +4314,9 @@ def _container(*items, accent):
     return container
 
 
-def _board_header(title, subtitle):
-    """一番上の枠（チケットのパネルと同じ動画＋見出し）。"""
-    banner = ticket_banner_media()
+def _board_header(title, subtitle, *, banner=True):
+    """一番上の枠（チケットのパネルと同じ動画＋見出し）。banner=False なら動画なし。"""
+    banner = ticket_banner_media() if banner else None
     return _container(
         discord.ui.MediaGallery(discord.MediaGalleryItem(banner)) if banner else None,
         _text(f"-# R S G Y　　/　　P R I C E　L I S T\n# {title}\n{subtitle}"),
@@ -4409,6 +4409,7 @@ def render_bsre_board(guild_id):
         _board_header(
             "💥 bsre",
             f"最近強化された、チート界で今いちばん安定して強いチートです。{status}",
+            banner=False,   # 動画はオーナーがチャンネルに別で貼る
         ),
         _container(
             _text(
@@ -4429,7 +4430,7 @@ def render_bsre_board(guild_id):
 POST_BOARDS = {
     "ガチバ": (render_price_board, ticket_banner_files),     # ガチバ（代行・同行）の料金表（上に動画）
     "トロ": (render_trophy_board, ticket_banner_files),      # トロ上げ代行の料金表（上に動画）
-    "bsre": (render_bsre_board, ticket_banner_files),       # チート bsre の案内（上に動画）
+    "bsre": (render_bsre_board, None),                      # チート bsre の案内（文だけ。動画は別で貼る）
 }
 
 
