@@ -13,13 +13,15 @@ BUNDLE_ID = "com.rsgy.app"
 # チケットのメニューに出す商品
 # shop      : どの手順で買うか（SHOP_STEPS のキー）
 # search    : ショップの中で探す商品名
+# price     : 決まった料金（証明書込み）。ないものはスタッフが個別に案内する
 PRODUCTS = {
-    "bs": {
-        "label": "bs",
+    "bs": {   # 以前の「bs」。キーは前の注文を読めるように残す
+        "label": "bsre",
         "emoji": "⭐",
-        "description": "REGeared で購入",
+        "description": "¥5,000（証明書込み）／REGeared で購入",
         "shop": "regear",
         "search": "bsre",
+        "price": 5000,
     },
     "bscrack": {
         "label": "bsクラック",

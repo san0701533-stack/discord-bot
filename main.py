@@ -1295,9 +1295,18 @@ def order_title(state):
     return CATEGORY_LABELS.get(answers.get("category"), "ご注文")
 
 
+def cheat_fixed_price(state):
+    """決まった料金のあるチート（bsre など）なら、その金額。なければ None（スタッフが個別に案内）。"""
+    answers = state["answers"]
+    if answers.get("category") != "cheat":
+        return None
+    product = cheat_guide.PRODUCTS.get(answers.get("product")) or {}
+    return product.get("price")
+
+
 def order_amount(state):
     if state["answers"].get("category") == "cheat":
-        return state["answers"].get("amount")
+        return state["answers"].get("amount") or cheat_fixed_price(state)
     return order_quote(state)
 
 
@@ -1458,7 +1467,11 @@ def render_step(state, step, ret="n"):
                 for key, p in cheat_guide.PRODUCTS.items()
             ],
         )))
-        items.append(_text("-# 料金（証明書を含む）はスタッフが個別にご案内します。チート本体はご自身で購入していただきます"))
+        fixed = [f"{p['label']} は ¥{p['price']:,}" for p in cheat_guide.PRODUCTS.values() if p.get("price")]
+        items.append(_text(
+            f"-# {'・'.join(fixed)}（証明書込み）。ほかの商品の料金（証明書を含む）はスタッフが個別にご案内します。"
+            "チート本体はご自身で購入していただきます"
+        ))
 
     elif step == "device":
         items.append(_head(_kicker(state), _step_line(state, step), f"## {prefix}ご利用の端末を選んでください"))
@@ -1515,13 +1528,16 @@ def render_step(state, step, ret="n"):
 
 def render_confirm(state):
     is_cheat = state["answers"].get("category") == "cheat"
+    fixed_price = cheat_fixed_price(state)
     items = [
         _head(_kicker(state), _step_line(state, "confirm"), "## この内容でよろしいですか？"),
         _sep(),
         _text("\n".join([f"区分　**{order_title(state)}**"] + _summary_lines(state))),
         _sep(),
     ]
-    if is_cheat:
+    if fixed_price:
+        items.append(_text(_price_block("合計", fixed_price) + "\n-# 証明書込み　·　チート本体はご自身で購入していただきます"))
+    elif is_cheat:
         items.append(_text("-# 料金\n### スタッフが個別にご案内します\n-# 送信後、このチケットで金額をご案内します"))
     else:
         items.append(_text(_price_block("合計", order_quote(state))))
@@ -1543,7 +1559,7 @@ def render_confirm(state):
         ))
     items.append(_row(discord.ui.Select(custom_id="ord:edit", placeholder="✏️ 内容を変更する項目を選択", options=options)))
     items.append(_row(
-        _btn("スタッフへ送信" if is_cheat else "注文を確定", "ord:submit", style=discord.ButtonStyle.success, emoji="✅"),
+        _btn("スタッフへ送信" if is_cheat and not fixed_price else "注文を確定", "ord:submit", style=discord.ButtonStyle.success, emoji="✅"),
         _btn("キャンセル", "ord:cancel:confirm", emoji="✖️"),
     ))
     items.append(_footer(state))
@@ -1587,6 +1603,8 @@ def render_status(state):
     range_text = _range_text(state)
 
     def price_text():
+        if cheat_fixed_price(state):
+            return _price_block("お支払い金額", cheat_fixed_price(state))
         if is_cheat:
             return "-# お支払い金額\n### スタッフがご案内した金額\n-# 金額の案内を受けてからお支払いください"
         return _price_block("お支払い金額", order_quote(state))
@@ -2448,7 +2466,7 @@ async def handle_customer_action(interaction, parts):
             # 状態の更新・スタッフ通知はリンク送信後の段階で行う（ここでは通知しない）。
             await interaction.response.send_modal(PayPayLinkModal(
                 channel.id, message.id,
-                ask_amount=state["answers"].get("category") == "cheat",
+                ask_amount=state["answers"].get("category") == "cheat" and not cheat_fixed_price(state),
             ))
             return
         state["answers"]["payment"] = payment
@@ -2684,7 +2702,7 @@ async def handle_customer_paypay_action(interaction, parts):
             return await _ephemeral(interaction, "このチケットはクローズされています。")
         await interaction.response.send_modal(PayPayLinkModal(
             interaction.channel.id, message.id,
-            ask_amount=state["answers"].get("category") == "cheat",
+            ask_amount=state["answers"].get("category") == "cheat" and not cheat_fixed_price(state),
         ))
         return
 
@@ -2726,7 +2744,11 @@ async def handle_customer_paypay_action(interaction, parts):
 
             # 金額：代行は見積りから自動計算、チートはお客様がフォームに入力した送金額
             is_cheat = state["answers"].get("category") == "cheat"
-            if is_cheat:
+            fixed_price = cheat_fixed_price(state)
+            if fixed_price:
+                price = fixed_price
+                state["answers"]["amount"] = price  # 実績に載せる金額として記録
+            elif is_cheat:
                 price = parse_yen_amount(submitted_values.get("paypay_amount"))
                 if price is None:
                     return await _ephemeral(
@@ -2761,7 +2783,7 @@ async def handle_customer_paypay_action(interaction, parts):
                     f"区分：{category_label}\n"
                 )
                 if price is not None:
-                    dm_text += f"金額：¥{price:,}" + ("（お客様の申告額）\n" if is_cheat else "\n")
+                    dm_text += f"金額：¥{price:,}" + ("（お客様の申告額）\n" if is_cheat and not fixed_price else "\n")
                     if state["answers"].get("category") == "boost":
                         dm_text += f"2割：¥{boost_share(price):,}\n"
                 if partner_id:
@@ -3292,7 +3314,7 @@ TICKET_BANNER_FILENAME = "ticket_banner.gif"
 TICKET_MENU_OPTIONS = [
     ("trophy", "トロ上げ代行", "🏆", f"¥{min(TROPHY_PRICES.values()):,}〜／料金は自動計算"),
     ("gachi", "ガチバ依頼", "⚔️", "代行・同行・献上／料金は自動計算"),
-    ("cheat", "チート", "🗝️", "スタッフが個別にご案内します"),
+    ("cheat", "チート", "🗝️", "bsre ¥5,000（証明書込み）／ほかは個別にご案内"),
     ("middle", "仲介", "🤝", f"お取引の仲介／手数料 ¥{MIDDLE_FEE:,}"),
     ("other", "その他", "💬", "垢の購入・ご質問など"),
 ]
@@ -3428,7 +3450,8 @@ def price_table_text():
     lines += [f"・{RANK_NAMES[r]}　**¥{p:,}**" for r, p in sorted(GIFT_PRICES.items())]
     lines += [
         "### 🧩 チート",
-        "・スタッフが個別にご案内します",
+        *[f"・{p['label']}　**¥{p['price']:,}**（証明書込み）" for p in cheat_guide.PRODUCTS.values() if p.get("price")],
+        "・そのほかはスタッフが個別にご案内します",
         "### 🤝 仲介",
         f"・手数料　**¥{MIDDLE_FEE:,}**",
     ]
@@ -4040,7 +4063,7 @@ def build_ai_system_prompt(state, question=""):
 
 # 守ること
 - このサーバーのサービスと、下に書かれた情報だけで答える。書かれていないことは推測で答えない。
-- 料金は下の料金表のとおり。チートの料金（証明書を含む）はスタッフが個別に案内する。値引き・返金・完了日の約束はしない。
+- 料金は下の料金表のとおり。チートは bsre が ¥5,000（証明書込み）、それ以外の料金（証明書を含む）はスタッフが個別に案内する。値引き・返金・完了日の約束はしない。
 - 返金、トラブル、クレーム、料金の交渉、下の情報にない質問、何度説明しても解決しないときは「スタッフをお呼びしますね」と伝え、返事の最後に {AI_STAFF_MARK} と書く。
 - パスワードは絶対に聞かない。メールアドレスと認証コードは、チャットに書かずに画面の専用ボタンから入力するよう案内する。
 - PayPayリンクはチャットに貼らず、お支払い画面のフォームから送るよう案内する。
@@ -4050,7 +4073,7 @@ def build_ai_system_prompt(state, question=""):
 - トロ上げ代行・ガチバ代行：料金は自動計算。お支払いのあと「対応中」になったら、メールアドレスを入力し、スタッフがログインしたら届いた認証コードを入力してもらう。
 - ガチバ同行・ガチバ献上：料金は自動計算（献上は1回の料金 × 回数）。ログイン情報は聞かない。お支払いのあとスタッフが対応する。
 - 入口のメニューの「ガチバ依頼」を選ぶと、チケットの中で代行・同行・献上から選べる。
-- チート（bs・bsクラック・tale）：料金（証明書を含む）はスタッフが個別に案内。お支払いのあとスタッフが証明書を用意し、チート本体はお客様が自分で購入して、署名サイトでアプリ化する。
+- チート（bsre・bsクラック・tale）：bsre は ¥5,000（証明書込み）、ほかの料金（証明書を含む）はスタッフが個別に案内。お支払いのあとスタッフが証明書を用意し、チート本体はお客様が自分で購入して、署名サイトでアプリ化する。
 - 仲介：手数料 ¥{MIDDLE_FEE:,}（PayPayのみ）。お支払い後、取引相手がチケットに入り、スタッフが対応する。
 - 注文の流れ：チケットで内容を選ぶ → 最終確認 → お支払い（PayPay か LTC）→ 入金確認 → 対応中 → 完了。
 
@@ -4398,7 +4421,7 @@ def render_trophy_board(guild_id):
 
 
 # ---- チート bsre の案内（!貼る bsre） ----
-BSRE_PRICE = 5000                     # 導入に必要な物も込みの料金
+BSRE_PRICE = cheat_guide.PRODUCTS["bs"]["price"]   # 証明書込みの料金（チケットと同じ）
 BSRE_STATUS = "現在アップデート中"       # 状態の表示（空にすると出さない）
 PRICE_BOARD_COLOR_CHEAT = 0x7C3AED    # チートの枠（バイオレット）
 
@@ -4415,7 +4438,7 @@ def render_bsre_board(guild_id):
             _text(
                 "## 💰 料金\n"
                 f"# ¥{BSRE_PRICE:,}\n"
-                "-# 導入に必要な物もすべて込みの料金です\n\n"
+                "-# 導入に必要な証明書込みの料金です（チート本体はご自身で購入していただきます）\n\n"
                 "> 📲 導入はチケットの中で、1ステップずつ案内します\n"
                 "> 🗝️ チケットのメニューで **チート** を選んでください"
             ),
