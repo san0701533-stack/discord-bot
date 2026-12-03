@@ -4302,32 +4302,57 @@ def _price_board_section(title, subtitle, groups, table):
     return _text("\n".join(lines))
 
 
+PRICE_BOARD_COLOR_RANKED = 0xD4AF37   # 代行の枠（ゴールド）
+PRICE_BOARD_COLOR_CARRY = 0xA8B5C4    # 同行の枠（シルバー）
+
+
+def _container(*items, accent):
+    container = discord.ui.Container(accent_colour=accent)
+    for item in items:
+        if item is not None:
+            container.add_item(item)
+    return container
+
+
 def render_price_board(guild_id):
+    """代行と同行を色違いの枠に分け、上にチケットのパネルと同じ動画を付ける。"""
     ticket_url = f"https://discord.com/channels/{guild_id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
-    return _layout(
-        _head(
-            "-# R S G Y　　/　　P R I C E　L I S T",
-            "# ⚔️ ガチバ 料金表",
-            "ランク帯ごとの代行・同行の料金です。",
+    banner = ticket_banner_media()
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(_container(
+        discord.ui.MediaGallery(discord.MediaGalleryItem(banner)) if banner else None,
+        _text(
+            "-# R S G Y　　/　　P R I C E　L I S T\n"
+            "# ⚔️ ガチバ 料金表\n"
+            "ランク帯ごとの代行・同行の料金です。"
         ),
-        _sep(),
+        accent=COLOR_CHAMPAGNE,
+    ))
+    view.add_item(_container(
         _price_board_section("🎮 代行", "アカウントをお預かりして、スタッフがランクを上げます", PRICE_BOARD_RANKED, RANK_PRICES),
-        _sep(),
+        accent=PRICE_BOARD_COLOR_RANKED,
+    ))
+    view.add_item(_container(
         _price_board_section("👥 同行", "スタッフと一緒にプレイしてランクを上げます", PRICE_BOARD_CARRY, CARRY_PRICES),
-        _sep(),
+        accent=PRICE_BOARD_COLOR_CARRY,
+    ))
+    view.add_item(_container(
         _text(
             f"### 📩 ご依頼・ご質問\n"
             f"頼みたいとき・聞きたいことがあるときは <#{PRICE_BOARD_TICKET_CHANNEL_ID}> からどうぞ。\n"
             "-# ✦　お支払いは PayPay / LTC　·　表にない区間もチケットで自動計算できます"
         ),
         _row(discord.ui.Button(label="依頼する・質問する", emoji="🎫", style=discord.ButtonStyle.link, url=ticket_url)),
-    )
+        accent=COLOR_CHAMPAGNE,
+    ))
+    view.stop()
+    return view
 
 
 # ---- !貼る <名前> でチャンネルに貼るもの ----
-# 新しく貼るものを増やすときは、ここに「名前: 作る関数（サーバーIDを受け取る）」を足す
+# 新しく貼るものを増やすときは、ここに「名前: (作る関数（サーバーIDを受け取る）, 添付ファイルを返す関数)」を足す
 POST_BOARDS = {
-    "ガチバ": render_price_board,     # ガチバ（代行・同行）の料金表
+    "ガチバ": (render_price_board, ticket_banner_files),     # ガチバ（代行・同行）の料金表（上に動画）
 }
 
 
@@ -4341,14 +4366,15 @@ async def post_board(ctx, *, name: str = ""):
     except discord.HTTPException as error:
         log_http_error("!貼る の削除", error)
 
-    builder = POST_BOARDS.get(name.strip())
-    if builder is None:
+    board = POST_BOARDS.get(name.strip())
+    if board is None:
         names = "\n".join(f"・`!貼る {key}`" for key in POST_BOARDS)
         head = f"「{name.strip()}」は見つかりません。\n" if name.strip() else ""
         await safe_send(ctx.channel, f"{head}貼れるもの：\n{names}\n-# このメッセージは15秒後に消えます", delete_after=15)
         return
     try:
-        await ctx.send(view=builder(ctx.guild.id))
+        builder, files = board
+        await ctx.send(view=builder(ctx.guild.id), files=files() if files else [])
     except discord.HTTPException as error:
         log_http_error(f"!貼る {name} の送信", error)
 
