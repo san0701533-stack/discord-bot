@@ -4256,6 +4256,89 @@ async def jisseki(ctx):
     )
 
 
+# ---- ガチバの料金表（!料金表 でチャンネルに貼る） ----
+# 金額は自動見積もりと同じ表（RANK_PRICES / CARRY_PRICES）から取るので、表を変えればここも変わる
+PRICE_BOARD_TICKET_CHANNEL_ID = 1569638551321313342   # 「頼む・聞きたいときはここ」の案内先
+PRICE_BOARD_RANKED = [
+    ("エリート", [("エリート1", "レジェンド1", "1ランクごと ¥300")]),
+    ("レジェンド", [
+        ("レジェンド1", "レジェンド2", None),
+        ("レジェンド2", "レジェンド3", None),
+        ("レジェンド1", "マスター1", None),
+        ("レジェンド2", "マスター1", None),
+        ("レジェンド3", "マスター1", None),
+    ]),
+    ("マスター", [
+        ("マスター1", "マスター2", None),
+        ("マスター2", "マスター3", None),
+        ("マスター3", "プロ", None),
+    ]),
+]
+PRICE_BOARD_CARRY = [
+    ("エリート", [("エリート1", "レジェンド1", None)]),
+    ("レジェンド", [
+        ("レジェンド1", "レジェンド2", None),
+        ("レジェンド2", "レジェンド3", None),
+        ("レジェンド1", "マスター1", None),
+        ("レジェンド2", "マスター1", None),
+        ("レジェンド3", "マスター1", None),
+    ]),
+]
+
+
+def _price_board_section(title, subtitle, groups, table):
+    index = {name: rank for rank, name in RANK_NAMES.items()}
+    lines = [f"## {title}", f"-# {subtitle}"]
+    for group, rows in groups:
+        lines.append(f"\n**◆ {group}**")
+        for start, goal, note in rows:
+            price = table.get((index[start], index[goal]))
+            if price is None:
+                logger.warning("料金表にない区間です: %s → %s", start, goal)
+                continue
+            lines.append(f"▸ {start}　→　{goal}　**¥{price:,}**")
+            if note:
+                lines.append(f"-# 　 {note}")
+    return _text("\n".join(lines))
+
+
+def render_price_board(guild_id):
+    ticket_url = f"https://discord.com/channels/{guild_id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
+    return _layout(
+        _head(
+            "-# R S G Y　　/　　P R I C E　L I S T",
+            "# ⚔️ ガチバ 料金表",
+            "ランク帯ごとの代行・同行の料金です。",
+        ),
+        _sep(),
+        _price_board_section("🎮 代行", "アカウントをお預かりして、スタッフがランクを上げます", PRICE_BOARD_RANKED, RANK_PRICES),
+        _sep(),
+        _price_board_section("👥 同行", "スタッフと一緒にプレイしてランクを上げます", PRICE_BOARD_CARRY, CARRY_PRICES),
+        _sep(),
+        _text(
+            f"### 📩 ご依頼・ご質問\n"
+            f"頼みたいとき・聞きたいことがあるときは <#{PRICE_BOARD_TICKET_CHANNEL_ID}> からどうぞ。\n"
+            "-# ✦　お支払いは PayPay / LTC　·　表にない区間もチケットで自動計算できます"
+        ),
+        _row(discord.ui.Button(label="依頼する・質問する", emoji="🎫", style=discord.ButtonStyle.link, url=ticket_url)),
+    )
+
+
+@bot.command(name="料金表", aliases=["price_board"])
+async def price_board(ctx):
+    """ガチバ（代行・同行）の料金表をこのチャンネルに貼る。"""
+    if not is_command_owner(ctx.author) or ctx.guild is None:
+        return
+    try:
+        await ctx.message.delete()
+    except discord.HTTPException as error:
+        log_http_error("!料金表 の削除", error)
+    try:
+        await ctx.send(view=render_price_board(ctx.guild.id))
+    except discord.HTTPException as error:
+        log_http_error("料金表の送信", error)
+
+
 @bot.command()
 async def order_panel(ctx):
     """チケット内に受付パネルを出し直す（スタッフ用）。"""
