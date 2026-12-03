@@ -4314,45 +4314,93 @@ def _container(*items, accent):
     return container
 
 
-def render_price_board(guild_id):
-    """代行と同行を色違いの枠に分け、上にチケットのパネルと同じ動画を付ける。"""
-    ticket_url = f"https://discord.com/channels/{guild_id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
+def _board_header(title, subtitle):
+    """一番上の枠（チケットのパネルと同じ動画＋見出し）。"""
     banner = ticket_banner_media()
-    view = discord.ui.LayoutView(timeout=None)
-    view.add_item(_container(
+    return _container(
         discord.ui.MediaGallery(discord.MediaGalleryItem(banner)) if banner else None,
-        _text(
-            "-# R S G Y　　/　　P R I C E　L I S T\n"
-            "# ⚔️ ガチバ 料金表\n"
-            "ランク帯ごとの代行・同行の料金です。"
-        ),
+        _text(f"-# R S G Y　　/　　P R I C E　L I S T\n# {title}\n{subtitle}"),
         accent=COLOR_CHAMPAGNE,
-    ))
-    view.add_item(_container(
-        _price_board_section("🎮 代行", "アカウントをお預かりして、スタッフがランクを上げます", PRICE_BOARD_RANKED, RANK_PRICES),
-        accent=PRICE_BOARD_COLOR_RANKED,
-    ))
-    view.add_item(_container(
-        _price_board_section("👥 同行", "スタッフと一緒にプレイしてランクを上げます", PRICE_BOARD_CARRY, CARRY_PRICES),
-        accent=PRICE_BOARD_COLOR_CARRY,
-    ))
-    view.add_item(_container(
+    )
+
+
+def _board_footer(guild_id, note):
+    """一番下の枠（依頼・質問の案内とボタン）。"""
+    ticket_url = f"https://discord.com/channels/{guild_id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
+    return _container(
         _text(
             f"### 📩 ご依頼・ご質問\n"
             f"頼みたいとき・聞きたいことがあるときは <#{PRICE_BOARD_TICKET_CHANNEL_ID}> からどうぞ。\n"
-            "-# ✦　お支払いは PayPay / LTC　·　表にない区間もチケットで自動計算できます"
+            f"-# ✦　{note}"
         ),
         _row(discord.ui.Button(label="依頼する・質問する", emoji="🎫", style=discord.ButtonStyle.link, url=ticket_url)),
         accent=COLOR_CHAMPAGNE,
-    ))
+    )
+
+
+def _board_view(*containers):
+    view = discord.ui.LayoutView(timeout=None)
+    for container in containers:
+        view.add_item(container)
     view.stop()
     return view
+
+
+def render_price_board(guild_id):
+    """代行と同行を色違いの枠に分け、上にチケットのパネルと同じ動画を付ける。"""
+    return _board_view(
+        _board_header("⚔️ ガチバ 料金表", "ランク帯ごとの代行・同行の料金です。"),
+        _container(
+            _price_board_section("🎮 代行", "アカウントをお預かりして、スタッフがランクを上げます", PRICE_BOARD_RANKED, RANK_PRICES),
+            accent=PRICE_BOARD_COLOR_RANKED,
+        ),
+        _container(
+            _price_board_section("👥 同行", "スタッフと一緒にプレイしてランクを上げます", PRICE_BOARD_CARRY, CARRY_PRICES),
+            accent=PRICE_BOARD_COLOR_CARRY,
+        ),
+        _board_footer(guild_id, "お支払いは PayPay / LTC　·　表にない区間もチケットで自動計算できます"),
+    )
+
+
+# ---- トロ上げ代行の料金表（!貼る トロ） ----
+PRICE_BOARD_COLOR_TROPHY = 0xCD7F32   # トロ上げの枠（ブロンズ）
+# (開始, 目標, 目安の料金か)。金額は TROPHY_PRICES から取る
+PRICE_BOARD_TROPHY = [
+    (0, 1000, False),
+    (1000, 2000, False),
+    (2000, 3000, True),
+]
+
+
+def render_trophy_board(guild_id):
+    lines = ["## 🏆 トロ上げ代行", "-# アカウントをお預かりして、スタッフがトロフィーを上げます", ""]
+    for start, goal, rough in PRICE_BOARD_TROPHY:
+        price = TROPHY_PRICES.get((start, goal))
+        if price is None:
+            logger.warning("トロ上げの料金表にない区間です: %s → %s", start, goal)
+            continue
+        lines.append(f"▸ {start:,}　→　{goal:,} トロ　**¥{price:,}**" + ("　`目安`" if rough else ""))
+    lines += [
+        "",
+        "> 💡 **中途半端なトロ数からでも頼めます**",
+        "> 例：1,500 → 2,000 トロ など",
+        "> 💬 チケットの中に頼みたいトロ数がないときは、",
+        "> そのままチケットのチャットでお伝えください",
+    ]
+    if any(rough for _, _, rough in PRICE_BOARD_TROPHY):
+        lines.append("-# `目安` の区間は、トロ数によって料金が変わることがあります")
+    return _board_view(
+        _board_header("🏆 トロ上げ代行 料金表", "トロフィー帯ごとの代行料金です。"),
+        _container(_text("\n".join(lines)), accent=PRICE_BOARD_COLOR_TROPHY),
+        _board_footer(guild_id, "お支払いは PayPay / LTC"),
+    )
 
 
 # ---- !貼る <名前> でチャンネルに貼るもの ----
 # 新しく貼るものを増やすときは、ここに「名前: (作る関数（サーバーIDを受け取る）, 添付ファイルを返す関数)」を足す
 POST_BOARDS = {
     "ガチバ": (render_price_board, ticket_banner_files),     # ガチバ（代行・同行）の料金表（上に動画）
+    "トロ": (render_trophy_board, ticket_banner_files),      # トロ上げ代行の料金表（上に動画）
 }
 
 
