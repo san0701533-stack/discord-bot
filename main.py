@@ -1808,7 +1808,7 @@ async def handle_account_action(interaction, state, kind, submitted):
         entry = load_order(state["order_id"])
         if entry:
             save_order(state, entry["channel_id"], entry["message_id"])
-        await interaction.response.edit_message(view=render_account_request(state), allowed_mentions=PANEL_MENTIONS)
+        await _edit_panel(interaction, render_account_request(state))
         await safe_send(
             channel,
             f"📧 **メールアドレスを受け付けました**　`{email}`\n"
@@ -1820,7 +1820,7 @@ async def handle_account_action(interaction, state, kind, submitted):
     code = re.sub(r"\s", "", unicodedata.normalize("NFKC", values.get("code") or ""))
     if not re.fullmatch(r"[A-Za-z0-9-]{4,12}", code):
         return await _ephemeral(interaction, "認証コードの形式が正しくありません。届いたコードをそのまま入力してください。")
-    await interaction.response.send_message("認証コードをスタッフに伝えました。ありがとうございます。", ephemeral=True)
+    await _ephemeral(interaction, "認証コードをスタッフに伝えました。ありがとうございます。")
     await safe_send(
         channel,
         f"🔑 **認証コードが届きました**　`{code}`　{mentions}",
@@ -1875,7 +1875,7 @@ async def handle_guide_action(interaction, state, action):
     idx = guide.get("step", 0)
     channel = interaction.channel
     if action == "help":
-        await interaction.response.send_message("スタッフを呼びました。少しお待ちください。", ephemeral=True)
+        await _ephemeral(interaction, "スタッフを呼びました。少しお待ちください。")
         product = display_value(state, "product") or "チート"
         record_escalation(channel.id, f"{product}の導入の「{steps[min(idx, len(steps) - 1)]['title']}」のステップでうまくいかない")
         await safe_send(
@@ -1896,7 +1896,8 @@ async def handle_guide_action(interaction, state, action):
         return await _ephemeral(interaction, "不明な操作です。")
     update_order(state)
     # 前のステップの画面を消して、次のステップを出す
-    await interaction.response.defer()
+    if not interaction.response.is_done():
+        await interaction.response.defer()
     try:
         await channel.send(view=render_guide(state), allowed_mentions=PANEL_MENTIONS)
     except discord.HTTPException as error:
@@ -2286,7 +2287,7 @@ async def _show_view(interaction, state, view, *, new_page=False):
         if new_message is None:
             await _ephemeral(interaction, "画面を更新できませんでした。もう一度お試しください。")
         return new_message
-    await interaction.response.edit_message(view=view, allowed_mentions=PANEL_MENTIONS)
+    await _edit_panel(interaction, view)
     save_order(state, interaction.channel.id, message.id)
     return message
 
@@ -2318,7 +2319,9 @@ async def handle_customer_action(interaction, parts):
     # 古い状態で処理しないよう、ロック取得後（呼び出し元）に最新のパネルを取り直す。
     # 取得に失敗した場合は古い状態で続行せず、呼び出し元の例外処理で
     # 「通信エラーが発生しました。もう一度お試しください。」を案内する。
-    if message is not None and channel is not None:
+    # 入力フォームを開くだけの操作は、読み直すと3秒の期限に間に合わないことがあるので押した時点の画面を使う
+    # （フォームの送信時には読み直す）
+    if message is not None and channel is not None and interaction.response.is_done():
         message = await channel.fetch_message(message.id)
         interaction.message = message
     state = parse_order_message(message)
@@ -2556,7 +2559,8 @@ async def handle_customer_action(interaction, parts):
             return await _ephemeral(interaction, "現在の注文が進行中です。")
         if state["status"] == "done":
             # 完了した注文の記録は残し、新しいパネルを別メッセージで出す
-            await interaction.response.defer()
+            if not interaction.response.is_done():
+                await interaction.response.defer()
             await send_order_panel(channel, owner_id)
             return
         return await _show(interaction, new_order_state(owner_id), new_page=True)
@@ -3160,6 +3164,22 @@ async def handle_staff_action(interaction, parts):
         )
 
 
+def _opens_modal(interaction, parts):
+    """この操作が入力フォーム（モーダル）を開くか。開く操作は、最初の返事がフォームでないといけない。"""
+    if interaction.type != discord.InteractionType.component:
+        return False
+    action = parts[1] if len(parts) > 1 else ""
+    return action in ("open", "acct") or (action == "pay" and len(parts) > 2 and parts[2] == "paypay")
+
+
+async def _edit_panel(interaction, view):
+    """押されたパネルをその場で書き換える（先に「受け付けた」と返していても使える）。"""
+    if interaction.response.is_done():
+        await interaction.edit_original_response(view=view, allowed_mentions=PANEL_MENTIONS)
+    else:
+        await interaction.response.edit_message(view=view, allowed_mentions=PANEL_MENTIONS)
+
+
 @bot.listen("on_interaction")
 async def on_order_interaction(interaction):
     if interaction.type not in (
@@ -3188,6 +3208,10 @@ async def on_order_interaction(interaction):
                 await handle_panel_staff_action(interaction, parts[2] if len(parts) > 2 else "")
             return
 
+        # Discordへの返事は3秒以内が必要。サーバーとDiscordの通信が遅いと、パネルの読み直しだけで
+        # 間に合わなくなる（Unknown interaction）ので、入力フォームを開く操作以外は先に「受け付けた」と返す。
+        if not _opens_modal(interaction, parts) and not interaction.response.is_done():
+            await interaction.response.defer()
         lock_key = interaction.message.id if interaction.message else interaction.channel_id
         async with order_locks[lock_key]:
             await handle_customer_action(interaction, parts)
