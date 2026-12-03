@@ -4448,12 +4448,53 @@ def render_bsre_board(guild_id):
     )
 
 
+# ---- チート bsクラックの案内（!貼る bsクラック） ----
+BSCRACK_PRICE = 5000                  # 証明書込みの料金
+BSCRACK_BODY_PRICE_NOTE = "本体は ¥1,600 もしません"
+
+
+def render_bscrack_board(guild_id):
+    return _board_view(
+        _board_header(
+            "🔀 bsクラック",
+            "1つのチートに、別の種類のチートが入っています。\n-# ✨ **新バージョン対応・もう使えます**",
+            banner=False,   # 動画・画像はオーナーがチャンネルに別で貼る
+        ),
+        _container(
+            _text(
+                "## 🧩 入っているチート\n"
+                "▸ **bs（old）**\n"
+                "▸ **Switchgear+（new）**\n"
+                "-# メニューから切り替えて使えます\n\n"
+                "## 👍 こんな方におすすめ\n"
+                "▸ 転売用に使いたい方\n"
+                "▸ ガチでレートを上げたい方\n"
+                "-# まだ出回っていないチートです"
+            ),
+            accent=COLOR_GLOW,
+        ),
+        _container(
+            _text(
+                "## 💰 料金\n"
+                f"# ¥{BSCRACK_PRICE:,}\n"
+                "-# 導入に必要な証明書込みの料金です\n"
+                f"-# チート本体はご自身で購入していただきます（{BSCRACK_BODY_PRICE_NOTE}）\n\n"
+                "> 📲 導入はチケットの中で、1ステップずつ案内します\n"
+                "> 🗝️ チケットのメニューで **チート** → **bsクラック** を選んでください"
+            ),
+            accent=PRICE_BOARD_COLOR_CHEAT,
+        ),
+        _board_footer(guild_id, "お支払いは PayPay / LTC"),
+    )
+
+
 # ---- !貼る <名前> でチャンネルに貼るもの ----
 # 新しく貼るものを増やすときは、ここに「名前: (作る関数（サーバーIDを受け取る）, 添付ファイルを返す関数)」を足す
 POST_BOARDS = {
     "ガチバ": (render_price_board, ticket_banner_files),     # ガチバ（代行・同行）の料金表（上に動画）
     "トロ": (render_trophy_board, ticket_banner_files),      # トロ上げ代行の料金表（上に動画）
     "bsre": (render_bsre_board, None),                      # チート bsre の案内（文だけ。動画は別で貼る）
+    "bsクラック": (render_bscrack_board, None),              # チート bsクラックの案内（文だけ。動画は別で貼る）
 }
 
 
