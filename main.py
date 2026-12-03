@@ -4397,11 +4397,39 @@ def render_trophy_board(guild_id):
     )
 
 
+# ---- チート bsre の案内（!貼る bsre） ----
+BSRE_PRICE = 5000                     # 導入に必要な物も込みの料金
+BSRE_STATUS = "現在アップデート中"       # 状態の表示（空にすると出さない）
+PRICE_BOARD_COLOR_CHEAT = 0x7C3AED    # チートの枠（バイオレット）
+
+
+def render_bsre_board(guild_id):
+    status = f"\n-# 🔧 **{BSRE_STATUS}**" if BSRE_STATUS else ""
+    return _board_view(
+        _board_header(
+            "💥 bsre",
+            f"最近強化された、チート界で今いちばん安定して強いチートです。{status}",
+        ),
+        _container(
+            _text(
+                "## 💰 料金\n"
+                f"# ¥{BSRE_PRICE:,}\n"
+                "-# 導入に必要な物もすべて込みの料金です\n\n"
+                "> 📲 導入はチケットの中で、1ステップずつ案内します\n"
+                "> 🗝️ チケットのメニューで **チート** を選んでください"
+            ),
+            accent=PRICE_BOARD_COLOR_CHEAT,
+        ),
+        _board_footer(guild_id, "お支払いは PayPay / LTC"),
+    )
+
+
 # ---- !貼る <名前> でチャンネルに貼るもの ----
 # 新しく貼るものを増やすときは、ここに「名前: (作る関数（サーバーIDを受け取る）, 添付ファイルを返す関数)」を足す
 POST_BOARDS = {
     "ガチバ": (render_price_board, ticket_banner_files),     # ガチバ（代行・同行）の料金表（上に動画）
     "トロ": (render_trophy_board, ticket_banner_files),      # トロ上げ代行の料金表（上に動画）
+    "bsre": (render_bsre_board, ticket_banner_files),       # チート bsre の案内（上に動画）
 }
 
 
