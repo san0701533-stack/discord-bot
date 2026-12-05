@@ -2942,7 +2942,10 @@ async def handle_customer_paypay_action(interaction, parts):
                         recipient = await bot.fetch_user(recipient_id)
                     await recipient.send(
                         dm_text,
-                        view=_paypay_dm_view(channel.id, panel.id, order_id=state["order_id"]),
+                        # 代行の受け取り先（たまごっち）には、りなと同じ「保留」ボタンも付ける
+                        view=(_paypay_owner_view(channel.id, panel.id, state["order_id"])
+                              if recipient_id == PAYPAY_BOOST_USER_ID
+                              else _paypay_dm_view(channel.id, panel.id, order_id=state["order_id"])),
                         allowed_mentions=discord.AllowedMentions(users=True),
                     )
                     sent_to.append(recipient_id)
@@ -3093,9 +3096,9 @@ async def handle_customer_paypay_action(interaction, parts):
         )
         return
 
-    # ---- 通知先DM：「保留」ボタン ----
+    # ---- 通知先・代行の受け取り先DM：「保留」ボタン ----
     if action == "paypay_hold":
-        if interaction.user.id != PAYPAY_NOTIFY_USER_ID:
+        if interaction.user.id not in (PAYPAY_NOTIFY_USER_ID, PAYPAY_BOOST_USER_ID):
             return await _ephemeral(interaction, "このボタンは操作できません。")
         try:
             channel_id, message_id, order_id = int(parts[3]), int(parts[4]), parts[5]
