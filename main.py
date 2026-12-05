@@ -303,6 +303,7 @@ bot = SupportBot(
 # ==========================================
 
 order_locks = defaultdict(asyncio.Lock)
+ticket_button_locks = defaultdict(asyncio.Lock)   # チケットを閉じる・再開するの連打で、処理が重ならないようにする
 # チケット作成の連打・同時押しで同じ利用者のチケットが複数作られないよう、
 # (サーバーID, ユーザーID) ごとに作成処理を直列化する。
 ticket_create_locks = defaultdict(asyncio.Lock)
@@ -2390,6 +2391,25 @@ async def _ack(interaction, **kwargs):
         interaction.extras["expired"] = True
         logger.warning("Discordへの返事が期限（3秒）に間に合いませんでした（通信の遅れ %.1f秒）。処理は続けます。",
                        bot.latency)
+    except discord.HTTPException as error:
+        # Discord側の一時的な不調（503など）。返事はできないが、処理は続ける
+        interaction.extras["expired"] = True
+        logger.warning("Discordへの返事に失敗しました（HTTP %s）。処理は続けます。", getattr(error, "status", "?"))
+
+
+async def send_with_retry(channel, content=None, *, where, attempts=3, **kwargs):
+    """Discord側の一時的な不調（5xx）なら、少し待って送り直す。送れたメッセージ（失敗なら None）を返す。"""
+    for attempt in range(attempts):
+        try:
+            return await channel.send(content, **kwargs)
+        except discord.DiscordServerError as error:
+            if attempt == attempts - 1:
+                log_http_error(where, error)
+                return None
+            await asyncio.sleep(1 + attempt * 2)
+        except discord.HTTPException as error:
+            log_http_error(where, error)
+            return None
 
 
 async def _ephemeral(interaction, text):
@@ -2449,7 +2469,13 @@ async def handle_customer_action(interaction, parts):
     # 入力フォームを開くだけの操作は、読み直すと3秒の期限に間に合わないことがあるので押した時点の画面を使う
     # （フォームの送信時には読み直す）
     if message is not None and channel is not None and (interaction.response.is_done() or _expired(interaction)):
-        message = await channel.fetch_message(message.id)
+        try:
+            message = await channel.fetch_message(message.id)
+        except discord.NotFound:
+            # 押した画面が、もう新しい画面に置き換わっている（連打したときなど）
+            logger.info("押された画面はもうありません: #%s message=%s", getattr(channel, "name", "?"), message.id)
+            await _ephemeral(interaction, "画面が新しくなりました。いちばん下の新しい画面から操作してください。")
+            return
         interaction.message = message
     state = parse_order_message(message)
 
@@ -3724,24 +3750,24 @@ class OpenTicketView(discord.ui.View):
         owner_id = get_ticket_owner(channel)
 
         if not is_staff(interaction.user) and interaction.user.id != owner_id:
-            await interaction.response.send_message(
-                "この操作は許可されていません。",
-                ephemeral=True,
-            )
+            await _ephemeral(interaction, "この操作は許可されていません。")
             return
 
-        if owner_id:
-            owner = await fetch_ticket_owner_member(channel.guild, owner_id)
-            if owner is not None:
-                await channel.set_permissions(
-                    owner,
-                    send_messages=False,
-                )
+        # 権限の変更は3秒を超えることがあるので、先に「受け付けた」と返す。
+        # 返事が間に合わなくても（Discordの不調でも）、閉じる処理は最後まで続ける
+        await _ack(interaction)
+        async with ticket_button_locks[channel.id]:
+            if owner_id:
+                owner = await fetch_ticket_owner_member(channel.guild, owner_id)
+                if owner is not None:
+                    try:
+                        await channel.set_permissions(owner, send_messages=False)
+                    except discord.HTTPException as error:
+                        log_http_error("チケットを閉じる（書き込みを止める）", error)
 
-        await interaction.response.send_message(
-            "チケットを閉じました。",
-            view=ClosedTicketView(),
-        )
+            await send_with_retry(
+                channel, "チケットを閉じました。", view=ClosedTicketView(), where="チケットを閉じたお知らせ",
+            )
 
         # 本人が注文せずに閉じた場合は罰ロールを付ける（スタッフが閉じた場合は対象外）
         if owner_id and interaction.user.id == owner_id and not is_staff(interaction.user):
@@ -3762,32 +3788,33 @@ class ClosedTicketView(discord.ui.View):
     )
     async def reopen_ticket(self, interaction, button):
         if not is_staff(interaction.user):
-            await interaction.response.send_message(
-                "スタッフのみ操作できます。",
-                ephemeral=True,
-            )
+            await _ephemeral(interaction, "スタッフのみ操作できます。")
             return
 
         channel = interaction.channel
         owner_id = get_ticket_owner(channel)
 
-        if owner_id:
-            owner = await fetch_ticket_owner_member(channel.guild, owner_id)
-            if owner is not None:
-                # クローズ時の set_permissions で閲覧権限なども消えているため、
-                # 作成時と同じ権限をまとめて戻す（送信だけ戻すと顧客が閲覧できない）。
-                await channel.set_permissions(
-                    owner,
-                    view_channel=True,
-                    send_messages=True,
-                    read_message_history=True,
-                    attach_files=True,
-                )
+        await _ack(interaction)
+        async with ticket_button_locks[channel.id]:
+            if owner_id:
+                owner = await fetch_ticket_owner_member(channel.guild, owner_id)
+                if owner is not None:
+                    # クローズ時の set_permissions で閲覧権限なども消えているため、
+                    # 作成時と同じ権限をまとめて戻す（送信だけ戻すと顧客が閲覧できない）。
+                    try:
+                        await channel.set_permissions(
+                            owner,
+                            view_channel=True,
+                            send_messages=True,
+                            read_message_history=True,
+                            attach_files=True,
+                        )
+                    except discord.HTTPException as error:
+                        log_http_error("チケットの再開（権限を戻す）", error)
 
-        await interaction.response.send_message(
-            "チケットを再開しました。",
-            view=OpenTicketView(),
-        )
+            await send_with_retry(
+                channel, "チケットを再開しました。", view=OpenTicketView(), where="チケットを再開したお知らせ",
+            )
 
         # スタッフが再開したチケットは、無言チケットとして自動で閉じない
         if channel.topic and not channel.topic.endswith(SILENT_TOPIC_FLAG):
@@ -3804,14 +3831,29 @@ class ClosedTicketView(discord.ui.View):
     )
     async def delete_ticket(self, interaction, button):
         if not is_staff(interaction.user):
-            await interaction.response.send_message(
-                "スタッフのみ操作できます。",
-                ephemeral=True,
-            )
+            await _ephemeral(interaction, "スタッフのみ操作できます。")
             return
 
-        await interaction.response.send_message("チケットを削除します。")
-        await interaction.channel.delete()
+        channel = interaction.channel
+        await _ack(interaction)
+        await send_with_retry(channel, "チケットを削除します。", where="チケット削除のお知らせ", attempts=1)
+        # Discordの一時的な不調なら、少し待って消し直す
+        for attempt in range(3):
+            try:
+                await channel.delete(reason=f"チケットを削除（{interaction.user}）")
+                return
+            except discord.NotFound:
+                return  # もう消えている（2回押したときなど）
+            except discord.DiscordServerError as error:
+                if attempt == 2:
+                    log_http_error("チケットの削除", error)
+                    await _ephemeral(interaction, "Discordの調子が悪く、削除できませんでした。少し待ってからもう一度押してください。")
+                    return
+                await asyncio.sleep(1 + attempt * 2)
+            except discord.HTTPException as error:
+                log_http_error("チケットの削除", error)
+                await _ephemeral(interaction, "チケットを削除できませんでした。")
+                return
 
 
 # ==========================================
