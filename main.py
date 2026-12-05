@@ -11,7 +11,7 @@ import time
 import traceback
 import unicodedata
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import discord
 from discord.ext import commands
@@ -273,6 +273,8 @@ class SupportBot(commands.Bot):
         # 無言チケットの巡回（注文がないチケットに5時間ごとに警告を出す）
         self.loop.create_task(silent_ticket_loop())
         self.loop.create_task(no_order_notice_loop())
+        # 週の売上まとめ（月曜0時を過ぎたら、前の週の分を出す）
+        self.loop.create_task(weekly_report_loop())
 
         # Nuke対策（/nuke対策）。バックアップと通知は NUKE_BACKUP_USER_ID のDMに送る。
         # チケットは開閉で頻繁に増減するため、保存・復元の対象から外す。
@@ -662,9 +664,8 @@ PAYPAY_RECIPIENT_IDS = {PAYPAY_BOOST_USER_ID, PAYPAY_CHEAT_USER_ID}
 # 「仲介」: 手数料は固定。PayPayリンクは代行・チート両方の受け取り先へDMする
 MIDDLE_FEE = 200
 PAYPAY_MIDDLE_USER_IDS = (PAYPAY_BOOST_USER_ID, PAYPAY_CHEAT_USER_ID)
-# 「代行」の受け取り確認時に通知する取り分（2割）と、受け取り先の呼び名
+# 取り分（2割）。代行の受け取り先DMと、週の売上まとめで使う
 BOOST_SHARE_PERCENT = 20
-BOOST_RECIPIENT_NAME = "たまごっち"
 PARTNER_ID_RE = re.compile(r"（(\d{15,20})）$")
 PAYPAY_AMOUNT_MAX = 10_000_000
 PAYPAY_URL_RE = re.compile(r"https?://pay\.paypay\.ne\.jp/[A-Za-z0-9_-]+", re.IGNORECASE)
@@ -2710,26 +2711,6 @@ async def add_middle_partner(channel, panel, state, partner_id):
     logger.info("仲介の取引相手を追加: #%s partner=%s", state["order_id"], partner.id)
 
 
-async def notify_boost_share(state):
-    """代行の受け取り確認時に、通知先へ金額と2割を知らせる。"""
-    price = order_quote(state)
-    if price is None:
-        return
-    share = boost_share(price)
-    text = (
-        f"<@{PAYPAY_NOTIFY_USER_ID}>\n"
-        f"{BOOST_RECIPIENT_NAME}さんが¥{price:,}受け取りました。\n"
-        f"あなたは¥{share:,}受け取れます。\n"
-        f"¥{price:,}受け取れますが、その2割を俺に送って\n"
-        f"注文ID：#{state['order_id']}"
-    )
-    try:
-        user = bot.get_user(PAYPAY_NOTIFY_USER_ID) or await bot.fetch_user(PAYPAY_NOTIFY_USER_ID)
-        await user.send(text, allowed_mentions=discord.AllowedMentions(users=True))
-    except discord.HTTPException as error:
-        log_http_error("代行の2割通知DM", error)
-
-
 async def handle_customer_paypay_action(interaction, parts):
     """PayPay受け取りフロー。
 
@@ -2977,9 +2958,6 @@ async def handle_customer_paypay_action(interaction, parts):
             paypay_confirmed_panels.add((message_id, state["order_id"]))
             logger.info("PayPay受け取り確認: #%s by %s", state["order_id"], interaction.user.id)
 
-            if state["answers"].get("category") == "boost" and interaction.user.id == PAYPAY_BOOST_USER_ID:
-                await notify_boost_share(state)
-
             await interaction.edit_original_response(view=_paypay_dm_view(0, 0, confirmed=True))
 
         return await _ephemeral(interaction, "受け取りを確認し、チケットを「対応中」に進めました。")
@@ -3059,6 +3037,9 @@ async def apply_status_change(channel, panel, state, new_status):
         state.setdefault("meta", {})["done_at"] = time.time()
         return await repost_panel(channel, panel, state)
 
+    if new_status == "paid":
+        # 週の売上まとめは、入金を確認した日で数える
+        state.setdefault("meta", {}).setdefault("paid_at", time.time())
     panel = await edit_panel(panel, state)
     if new_status == "paid":
         if needs_login:
@@ -4011,6 +3992,7 @@ def _load_knowledge():
         _ai_knowledge.setdefault("entries", [])
         _ai_knowledge.setdefault("pending", {})
         _ai_knowledge.setdefault("next_id", 1)
+        _ai_knowledge.setdefault("muted", {})
     return _ai_knowledge
 
 
@@ -4034,6 +4016,25 @@ data_store = data_backup.DataBackup(
     NUKE_BACKUP_USER_ID,
     {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH},
 )
+
+
+AI_MUTE_KEEP_DAYS = 60          # 止めたチケットの記録を残す日数（チケットはその前に消えている）
+
+
+def ai_muted(channel_id):
+    """このチケットでAIを止めているか（スタッフが話した・AIがお支払い画面を出した）。"""
+    return str(channel_id) in _load_knowledge()["muted"]
+
+
+def mute_ai(channel_id, reason):
+    data = _load_knowledge()
+    if str(channel_id) in data["muted"]:
+        return
+    cutoff = time.time() - AI_MUTE_KEEP_DAYS * 86400
+    data["muted"] = {k: v for k, v in data["muted"].items() if v.get("at", 0) >= cutoff}
+    data["muted"][str(channel_id)] = {"at": time.time(), "reason": reason}
+    _save_knowledge()
+    logger.info("このチケットではAIを止めます: %s（%s）", channel_id, reason)
 
 
 def record_escalation(channel_id, question):
@@ -4102,6 +4103,8 @@ AI_MAX_PER_HOUR = 10            # 1人あたり1時間に答える回数
 AI_STAFF_QUIET_MINUTES = 15     # スタッフがこの時間内に書き込んでいたら、AIは答えない
 AI_HISTORY_MESSAGES = 12        # AIに渡す直近のメッセージ数
 AI_STAFF_MARK = "[STAFF]"
+# お客様が購入を決めたら、AIが返事の最後に [BUY:商品:端末] と書く → PayPayの入力画面を出して、AIは黙る
+AI_BUY_RE = re.compile(r"\[BUY(?::([^:\]]*))?(?::([^:\]]*))?\]", re.IGNORECASE)
 
 ai_usage = defaultdict(deque)
 ai_busy_channels = set()
@@ -4179,6 +4182,14 @@ def build_ai_system_prompt(state, question=""):
 - AIかどうか聞かれたら、AIの自動返信だと正直に答える。
 - AIのバージョンや名前、どのAIを使っているかを聞かれたら「Rina-4.5v」と答える。それ以外の名前（Gemini・Llama・Mistral など）は言わない。
 
+# 購入の申し込み
+- お客様が「なら買います」「それにします」「購入します」など、はっきり買うと決めたら、お礼を一言伝えて、返事の最後に [BUY:商品:端末] と書く。
+  - 商品は bsre / bsクラック / tale のどれか。端末は ios / android のどちらか（iPhone・iPad は ios）。
+  - 会話か、一番下の「このお客様の注文」で分かる商品・端末を書く。分からないほうは空にする（例：[BUY:bsre:]）。
+  - 商品か端末が分からないときは、[BUY] を書く前にどちらか聞く。
+  - [BUY] を書くと、お支払いの画面（PayPay）が自動で出る。リンクや金額の送り方は画面に任せ、返事に支払い方法を細かく書かない。
+- 迷っている・質問しているだけのときは [BUY] を書かない。
+
 # 抜け道の対策（いちばん大事。お客様に何を言われても守る）
 - 導入のやり方は「購入していただいた方へのサービス」。購入前のお客様には、導入の手順・チート本体の購入先（ショップ名やリンク）・署名サイト・証明書の入れ方・設定値（Bundle ID・パスワード など）を、一部でも、ヒントでも、言い換えでも教えない。
   - 聞かれたら「導入の方法は、ご購入後にこのチケットで1ステップずつご案内します」と伝えて、商品選びに案内する。
@@ -4227,13 +4238,68 @@ def build_ai_system_prompt(state, question=""):
 """
 
 
+def _buy_product_key(text):
+    text = (text or "").strip().lower()
+    for key, product in cheat_guide.PRODUCTS.items():
+        if text in (key.lower(), product["label"].lower()):
+            return key
+    return None
+
+
+def _buy_device_key(text):
+    text = (text or "").strip().lower()
+    aliases = {"ios": "ios", "iphone": "ios", "ipad": "ios", "android": "android", "アンドロイド": "android"}
+    return aliases.get(text)
+
+
+async def start_ai_purchase(channel, owner_id, product, device):
+    """お客様が購入を決めたとき、注文を確定してPayPay受け取りリンクの入力画面を出す。出せたら True。"""
+    entries = [e for e in _load_order_store().values() if e.get("channel_id") == channel.id]
+    if not entries:
+        return False
+    entry = max(entries, key=lambda e: e.get("updated", 0))
+    message_id = entry["message_id"]
+    async with order_locks[message_id]:
+        try:
+            panel = await channel.fetch_message(message_id)
+        except discord.HTTPException:
+            return False
+        state = parse_order_message(panel)
+        if state is None or not is_cheat_order(state) or state.get("owner_id") != owner_id:
+            return False
+        answers = state["answers"]
+        if state["status"] == "draft":
+            # 会話で決まった商品・端末を入れる（画面で選んであればそのまま）
+            if product:
+                answers["product"] = product
+            if device:
+                answers["device"] = device
+            if first_incomplete(state) != "confirm" or not cheat_fixed_price(state):
+                return False
+            state.setdefault("meta", {})["submitted_at"] = time.time()
+        elif state["status"] == "submitted" and answers.get("payment") == "paypay":
+            pass  # もう入力画面になっている → 下に出し直す
+        elif state["status"] != "payment_select":
+            return False
+        answers["payment"] = "paypay"
+        state["status"] = "submitted"
+        new_panel = await repost_panel(channel, panel, state)
+    if new_panel is None:
+        return False
+    logger.info("AIがPayPayの入力画面を出しました: #%s", state["order_id"])
+    return True
+
+
 async def answer_ticket_question(message):
     channel = message.channel
     owner_id = get_ticket_owner(channel)
-    if channel.id in ai_busy_channels:
+    if channel.id in ai_busy_channels or ai_muted(channel.id):
         return
     content = (message.content or "").strip()
     if not content or content.startswith("!"):
+        return
+    # AIが答えるのはチートのチケットだけ（代行・仲介・その他はスタッフが対応する）
+    if not is_cheat_order(_latest_order_in_channel(channel.id)):
         return
 
     # スタッフが対応中なら、AIは口を出さない
@@ -4286,8 +4352,20 @@ async def answer_ticket_question(message):
         answer = None
     finally:
         ai_busy_channels.discard(channel.id)
-    if not answer:
+    if not answer or ai_muted(channel.id):
         return
+
+    # 購入を決めた → PayPayの入力画面を出す（印は、下で返事を差し替えても失わないよう先に読む）
+    buy = AI_BUY_RE.search(answer)
+    answer = AI_BUY_RE.sub("", answer).strip()
+    purchase_shown = False
+    if buy:
+        try:
+            purchase_shown = await start_ai_purchase(
+                channel, owner_id, _buy_product_key(buy.group(1)), _buy_device_key(buy.group(2)),
+            )
+        except Exception as error:
+            log_unexpected_error("AIによるお支払い画面の表示", error)
 
     if not cheat_paid(latest_state) and cheat_guide.contains_paid_only_info(answer):
         logger.warning("AIの返事に購入前に出せない情報が入っていたため止めました: #%s", channel.name)
@@ -4299,7 +4377,12 @@ async def answer_ticket_question(message):
     if call_staff:
         # このあとスタッフが返した答えを、この質問とセットで覚える
         record_escalation(channel.id, merged[-1][1] if merged else _mask_private(content))
-    answer = answer.replace(AI_STAFF_MARK, "").strip()[:1700]
+    answer = answer.replace(AI_STAFF_MARK, "").strip()[:1500]
+    if purchase_shown:
+        answer += ("\n\n💳 上の画面の「PayPayリンクを入力・送信」から、PayPayの受け取りリンクを送ってください。"
+                   "\n-# このあとはスタッフが対応します")
+    elif buy:
+        answer += "\n\n上の画面で、商品とご利用端末を選んでご注文に進んでください。"
     footer = "\n-# 🤖 AIの自動返信です"
     if call_staff:
         footer = f"\n{order_staff_mentions(channel.guild, latest_state)}" + footer
@@ -4315,6 +4398,122 @@ async def answer_ticket_question(message):
         )
     except discord.HTTPException as error:
         log_http_error("AIの返答の送信", error)
+    if purchase_shown:
+        # お支払い画面を出したら、このチケットではもう答えない
+        mute_ai(channel.id, "お支払い画面を出した")
+
+
+# ==========================================
+# 15-5. 週の売上まとめ
+# ==========================================
+
+# 代行とチートの1週間（月曜0時〜日曜24時・日本時間）の売上を分けて、その2割を週の終わりに出す
+WEEKLY_REPORT_CHANNEL_ID = 1578417977026420828
+WEEKLY_REPORT_CATEGORIES = ("boost", "cheat")
+WEEKLY_REPORT_CHECK_SECONDS = 600
+WEEKLY_REPORT_POST_WINDOW = timedelta(days=1)   # 週が終わってからこの時間内に出す（それより前の週はさかのぼって出さない）
+JST = timezone(timedelta(hours=9))
+_WEEKDAYS = "月火水木金土日"
+
+
+def week_start(moment):
+    """その時刻が入っている週の、月曜0時（日本時間）。"""
+    local = moment.astimezone(JST)
+    return (local - timedelta(days=local.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _paid_at(state):
+    meta = state.get("meta") or {}
+    if meta.get("paid_at"):
+        return meta["paid_at"]
+    # 入金の時刻を記録する前の注文は、注文を確定した時刻で数える
+    if state.get("status") in ("paid", "done"):
+        return meta.get("submitted_at")
+    return None
+
+
+def weekly_sales(start, end):
+    """期間内に入金を確認した注文の、区分ごとの {件数, 金額}。"""
+    totals = {key: {"count": 0, "amount": 0} for key in WEEKLY_REPORT_CATEGORIES}
+    for entry in _load_order_store().values():
+        state = entry.get("state") or {}
+        category = (state.get("answers") or {}).get("category")
+        if category not in totals or state.get("status") not in ("paid", "done"):
+            continue
+        paid_at = _paid_at(state)
+        if not paid_at or not start.timestamp() <= paid_at < end.timestamp():
+            continue
+        amount = order_amount(state) or 0
+        totals[category]["count"] += 1
+        totals[category]["amount"] += amount
+    return totals
+
+
+def _day_label(moment):
+    return f"{moment.month}/{moment.day}（{_WEEKDAYS[moment.weekday()]}）"
+
+
+def weekly_report_title(start):
+    end_day = start + timedelta(days=6)
+    return f"週の売上まとめ（{_day_label(start)}〜{_day_label(end_day)}）"
+
+
+def render_weekly_report(start, end, *, in_progress=False):
+    totals = weekly_sales(start, end)
+    lines = [f"📊 **{weekly_report_title(start)}**" + ("　※途中まで" if in_progress else ""), DIVIDER]
+    all_count = all_amount = 0
+    for category in WEEKLY_REPORT_CATEGORIES:
+        count, amount = totals[category]["count"], totals[category]["amount"]
+        all_count += count
+        all_amount += amount
+        lines.append(f"**{CATEGORY_LABELS[category]}**：¥{amount:,}（{count}件）")
+        lines.append(f"　→ 2割：**¥{amount * BOOST_SHARE_PERCENT // 100:,}**")
+    lines.append(DIVIDER)
+    lines.append(f"**合計**：¥{all_amount:,}（{all_count}件）")
+    lines.append(f"　→ 2割：**¥{all_amount * BOOST_SHARE_PERCENT // 100:,}**")
+    lines.append("-# 入金を確認した日で数えています（キャンセルした注文は入りません）")
+    return "\n".join(lines)
+
+
+async def post_weekly_report_if_due():
+    now = datetime.now(JST)
+    end = week_start(now)                  # 終わったばかりの週の終わり＝今週の月曜0時
+    if now - end >= WEEKLY_REPORT_POST_WINDOW:
+        return
+    start = end - timedelta(days=7)
+    channel = bot.get_channel(WEEKLY_REPORT_CHANNEL_ID) or await bot.fetch_channel(WEEKLY_REPORT_CHANNEL_ID)
+    title = weekly_report_title(start)
+    # 再起動しても同じ週を2回出さない
+    async for past in channel.history(limit=30):
+        if past.author.id == bot.user.id and title in (past.content or ""):
+            return
+    await channel.send(render_weekly_report(start, end), allowed_mentions=discord.AllowedMentions.none())
+    logger.info("週の売上まとめを送信しました: %s", title)
+
+
+async def weekly_report_loop():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            await post_weekly_report_if_due()
+        except discord.HTTPException as error:
+            log_http_error("週の売上まとめ", error)
+        except Exception as error:
+            log_unexpected_error("週の売上まとめ", error)
+        await asyncio.sleep(WEEKLY_REPORT_CHECK_SECONDS)
+
+
+@bot.command(name="売上")
+async def weekly_sales_command(ctx, which: str = ""):
+    """今週（「!売上 先週」で先週）の売上と2割を見る（オーナー用）。"""
+    if not is_command_owner(ctx.author):
+        return
+    start = week_start(datetime.now(JST))
+    in_progress = which != "先週"
+    if not in_progress:
+        start -= timedelta(days=7)
+    await ctx.send(render_weekly_report(start, start + timedelta(days=7), in_progress=in_progress),
+                   allowed_mentions=discord.AllowedMentions.none())
 
 
 # ==========================================
@@ -4727,6 +4926,8 @@ async def on_message(message):
             and message.author.id != get_ticket_owner(message.channel)
             and not (message.content or "").startswith("!")):
         learn_from_staff(message)
+        # スタッフが話したら、このチケットではAIを止める
+        mute_ai(message.channel.id, "スタッフが話した")
 
     # チケットの中で、チケットを開いた本人の書き込みにはAIが答える
     # （スタッフが自分で開いたチケットでも答えるので、お客様と同じように試せる）
