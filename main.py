@@ -1788,6 +1788,111 @@ def build_account_modal(kind):
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+# ---- 代行のログイン（たまごっちのDMで、認証を促す → 対応を確認する） ----
+BOOST_LOGIN_USER_ID = PAYPAY_BOOST_USER_ID      # 代行でお客様のアカウントに入る担当（たまごっち）
+BOOST_LOGIN_DM_MENTIONS = discord.AllowedMentions(users=[discord.Object(id=BOOST_LOGIN_USER_ID)], roles=False, everyone=False)
+
+
+def render_code_request(state):
+    """たまごっちが「認証を促す」を押したときに、お客様のチケットに出す画面。"""
+    return _layout(
+        _text("# 認証コードを送りました\n-# 出来るだけ早めにコードをお送りください"),
+        _row(_btn("認証コードを入力", "ord:acct:code", style=discord.ButtonStyle.primary, emoji="🔑")),
+        _footer(state),
+        outside=f"<@{state['owner_id']}>",
+    )
+
+
+def _boost_login_dm_view(action, channel_id, order_id, *, done=False):
+    if action == "prompt":
+        # 認証コードは期限が切れることがあるので、何度でも押せる
+        return _view([_button(
+            "もう一度促す" if done else "認証を促す",
+            f"ord:bl:prompt:{channel_id}:{order_id}",
+            style=discord.ButtonStyle.secondary if done else discord.ButtonStyle.primary,
+            emoji="🔑", row=0,
+        )])
+    return _view([_button(
+        "対応を確認済み" if done else "対応を確認する",
+        f"ord:bl:start:{channel_id}:{order_id}",
+        style=discord.ButtonStyle.success,
+        emoji="✅", row=0, disabled=done,
+    )])
+
+
+async def send_boost_login_dm(channel, state, text, action):
+    """たまごっちのDMに、ログインの情報とボタンを送る。失敗してもお客様の操作は止めない。"""
+    try:
+        user = bot.get_user(BOOST_LOGIN_USER_ID) or await bot.fetch_user(BOOST_LOGIN_USER_ID)
+        await user.send(
+            f"{text}\n{channel.jump_url}\n<@{BOOST_LOGIN_USER_ID}>",
+            view=_boost_login_dm_view(action, channel.id, state["order_id"]),
+            allowed_mentions=BOOST_LOGIN_DM_MENTIONS,
+        )
+    except discord.HTTPException as error:
+        log_http_error("代行のログイン情報のDM", error)
+
+
+async def _edit_boost_login_dm(interaction, view):
+    """DMのボタンを押したあとの見た目に変える（返事の期限が切れていたら、そのままにする）。"""
+    if _expired(interaction):
+        return
+    try:
+        await interaction.edit_original_response(view=view)
+    except discord.HTTPException as error:
+        log_http_error("代行のログインDMのボタン更新", error)
+
+
+async def handle_boost_login_action(interaction, parts):
+    """たまごっちのDMのボタン（ord:bl:<prompt|start>:<channel_id>:<order_id>）。"""
+    if interaction.user.id != BOOST_LOGIN_USER_ID:
+        return await _ephemeral(interaction, "このボタンは操作できません。")
+    try:
+        action, channel_id, order_id = parts[2], int(parts[3]), parts[4]
+    except (IndexError, ValueError):
+        return await _ephemeral(interaction, "注文情報を読み込めませんでした。")
+    if action not in ("prompt", "start"):
+        return await _ephemeral(interaction, "不明な操作です。")
+    await _ack(interaction)
+    async with order_locks[f"bl:{order_id}"]:
+        entry = load_order(order_id)
+        state = copy.deepcopy(entry["state"]) if entry and entry.get("channel_id") == channel_id else None
+        if state is None:
+            return await _ephemeral(interaction, "この注文が見つかりませんでした。")
+        if state["answers"].get("category") != "boost" or state["status"] != "paid":
+            return await _ephemeral(interaction, f"この注文は対応中ではありません（{STATUS_TEXT.get(state['status'], state['status'])}）。")
+        try:
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+        except discord.HTTPException:
+            return await _ephemeral(interaction, "お客様のチケットが見つかりませんでした（削除された可能性があります）。")
+        meta = state.setdefault("meta", {})
+
+        if action == "prompt":
+            await channel.send(view=render_code_request(state), allowed_mentions=PANEL_MENTIONS)
+            meta["code_requested_at"] = time.time()
+            update_order(state)
+            logger.info("認証コードをお願いしました: #%s", order_id)
+            await _edit_boost_login_dm(interaction, _boost_login_dm_view("prompt", channel_id, order_id, done=True))
+            return await _ephemeral(interaction, "お客様のチケットに、認証コードの入力をお願いしました。")
+
+        if meta.get("login_started_at"):
+            await _edit_boost_login_dm(interaction, _boost_login_dm_view("start", channel_id, order_id, done=True))
+            return await _ephemeral(interaction, "この注文は、もう対応を確認済みです。")
+        sent = await safe_send(
+            channel,
+            "垢に入れたので代行を開始します。\n"
+            "スタッフから報告があるまでお待ちください\n"
+            f"<@{state['owner_id']}>",
+            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+        )
+        if sent is None:
+            return await _ephemeral(interaction, "チケットに送れませんでした。もう一度押してください。")
+        meta["login_started_at"] = time.time()
+        update_order(state)
+        logger.info("代行を開始しました: #%s", order_id)
+        await _edit_boost_login_dm(interaction, _boost_login_dm_view("start", channel_id, order_id, done=True))
+        return await _ephemeral(interaction, "お客様のチケットに、代行を開始したことを伝えました。")
+
 
 async def handle_account_action(interaction, state, kind, submitted):
     """ログイン情報（メールアドレス・認証コード）の受け付け。"""
@@ -1817,6 +1922,8 @@ async def handle_account_action(interaction, state, kind, submitted):
             allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False),
         )
         logger.info("メールアドレスを受付: #%s", state["order_id"])
+        rate = f"{display_value(state, 'start') or '?'}から{display_value(state, 'goal') or '?'}"
+        await send_boost_login_dm(channel, state, f"{email}\n{rate}\n", "prompt")
         return
     code = re.sub(r"\s", "", unicodedata.normalize("NFKC", values.get("code") or ""))
     if not re.fullmatch(r"[A-Za-z0-9-]{4,12}", code):
@@ -1828,6 +1935,7 @@ async def handle_account_action(interaction, state, kind, submitted):
         allowed_mentions=discord.AllowedMentions(roles=True, users=False, everyone=False),
     )
     logger.info("認証コードを受付: #%s", state["order_id"])
+    await send_boost_login_dm(channel, state, code, "start")
 
 
 def update_order(state):
@@ -3199,6 +3307,9 @@ async def on_order_interaction(interaction):
             return
         if parts[1] == "s":
             await handle_staff_action(interaction, parts)
+            return
+        if parts[1] == "bl":
+            await handle_boost_login_action(interaction, parts)
             return
         if parts[1] == "delete":
             await handle_order_delete(interaction)
