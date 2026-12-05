@@ -1902,7 +1902,7 @@ async def handle_account_action(interaction, state, kind, submitted):
     if kind == "code" and not state.get("meta", {}).get("email"):
         return await _ephemeral(interaction, "先にメールアドレスを入力してください。")
     if not submitted:
-        await interaction.response.send_modal(build_account_modal(kind))
+        await open_modal(interaction, build_account_modal(kind))
         return
     values = modal_values(interaction.data)
     channel = interaction.channel
@@ -2412,6 +2412,40 @@ async def send_with_retry(channel, content=None, *, where, attempts=3, **kwargs)
             return None
 
 
+async def open_modal(interaction, modal):
+    """入力フォームを開く。Discord側の一時的な不調（5xx）なら、返事の期限（3秒）の中でやり直す。開けたら True。
+
+    フォームは最初の返事でしか開けないので、開けなかったときはチケットに直接書いて、もう一度押してもらう。
+    """
+    started = time.monotonic()
+    for attempt in range(4):
+        try:
+            await interaction.response.send_modal(modal)
+            return True
+        except discord.DiscordServerError as error:
+            logger.warning("入力フォームを開けませんでした（HTTP %s・%s回目）。", getattr(error, "status", "?"), attempt + 1)
+            if time.monotonic() - started > 2.0:
+                break
+            await asyncio.sleep(0.4)
+        except discord.NotFound:
+            break   # 返事の期限（3秒）が切れた
+        except discord.HTTPException as error:
+            if getattr(error, "code", None) == 40060:
+                return True   # やり直す前の分が、実は届いていた
+            log_http_error("入力フォームを開く", error)
+            break
+    interaction.extras["expired"] = True
+    channel = interaction.channel
+    if is_ticket(channel):
+        await safe_send(
+            channel,
+            f"{interaction.user.mention} Discordの調子が悪く、入力画面を開けませんでした。"
+            "少し待ってから、もう一度ボタンを押してください。",
+            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+        )
+    return False
+
+
 async def _ephemeral(interaction, text):
     if _expired(interaction):
         logger.info("期限切れのため本人への案内を省略: %s", text[:80])
@@ -2568,7 +2602,7 @@ async def handle_customer_action(interaction, parts):
             modal = build_partner_modal(state, ret)
         else:
             modal = build_detail_modal(state, ret)
-        await interaction.response.send_modal(modal)
+        await open_modal(interaction, modal)
         return
 
     if action == "modal":          # ord:modal:<info|detail|partner>:<ret>
@@ -2651,7 +2685,7 @@ async def handle_customer_action(interaction, parts):
         if payment == "paypay":
             # PayPay選択だけでは処理を完了させず、すぐに受け取りリンクの入力画面を開く。
             # 状態の更新・スタッフ通知はリンク送信後の段階で行う（ここでは通知しない）。
-            await interaction.response.send_modal(PayPayLinkModal(
+            await open_modal(interaction, PayPayLinkModal(
                 channel.id, message.id,
                 ask_amount=state["answers"].get("category") == "cheat" and not cheat_fixed_price(state),
             ))
@@ -2867,7 +2901,7 @@ async def handle_customer_paypay_action(interaction, parts):
             return await _ephemeral(interaction, "この注文ではPayPayリンクを入力できません。")
         if _ticket_closed_for(interaction.channel, state["owner_id"]):
             return await _ephemeral(interaction, "このチケットはクローズされています。")
-        await interaction.response.send_modal(PayPayLinkModal(
+        await open_modal(interaction, PayPayLinkModal(
             interaction.channel.id, message.id,
             ask_amount=state["answers"].get("category") == "cheat" and not cheat_fixed_price(state),
         ))
@@ -3708,7 +3742,7 @@ async def on_ticket_panel_interaction(interaction):
             order_category = values[0] if values else None
             if order_category == "other":
                 # 先に種類と内容を答えてもらい、送信されたらチケットを作る
-                await interaction.response.send_modal(build_other_modal())
+                await open_modal(interaction, build_other_modal())
                 try:
                     await interaction.message.edit(view=build_ticket_panel_layout())
                 except discord.HTTPException as error:
