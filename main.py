@@ -3665,6 +3665,96 @@ def build_ticket_panel_layout():
     return view
 
 
+# ---- チケット操作方法のチュートリアル動画 ----
+
+TUTORIAL_CHANNEL_ID = 1579135877580328980
+TUTORIAL_VIDEO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "ticket_tutorial.mp4")
+TUTORIAL_VIDEO_FILENAME = "ticket_tutorial.mp4"
+TUTORIAL_TITLE = "チケット操作方法のチュートリアルです"
+TUTORIAL_STEPS = [
+    ("チケットを作る", None),
+    ("依頼内容を選ぶ", None),
+    ("ランクを選ぶ", None),
+    ("注文を確定する", None),
+    ("お支払い", None),
+    ("ログイン情報を送る", "代行など、ログインが必要な依頼のみ"),
+    ("認証コードを送る", "代行など、ログインが必要な依頼のみ"),
+]
+
+
+def build_tutorial_layout():
+    """チュートリアル動画の画面（動画は attachment:// で添付したものを出す）。"""
+    steps = "\n".join(
+        f"`{i:02d}`　**{title}**" + ("　＊" if note else "")
+        for i, (title, note) in enumerate(TUTORIAL_STEPS, 1)
+    )
+    notes = sorted({note for _, note in TUTORIAL_STEPS if note})
+    if notes:
+        steps += "\n-# ＊ " + "　".join(notes)
+    container = discord.ui.Container(accent_colour=COLOR_MAIN)
+    container.add_item(discord.ui.TextDisplay(
+        "-# R S G Y　　/　　T U T O R I A L\n"
+        f"# {TUTORIAL_TITLE}\n"
+        "⚠️必ず見なくてはいけない物ではなくDiscord初心者向けの動画になっています。"
+    ))
+    container.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{TUTORIAL_VIDEO_FILENAME}")))
+    container.add_item(discord.ui.Separator())
+    container.add_item(discord.ui.TextDisplay(f"### 📖 動画の流れ\n{steps}"))
+    container.add_item(discord.ui.Separator(visible=False))
+    container.add_item(discord.ui.TextDisplay(
+        "-# ✦　例：ガチバ代行の場合　·　依頼の種類によって手順や画面は異なります\n"
+        "-# ✦　分からないことは、チケット内にそのまま書き込んでください"
+    ))
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(container)
+    view.stop()
+    return view
+
+
+def _is_tutorial_message(message):
+    return message.author.id == bot.user.id and any(
+        TUTORIAL_TITLE in (getattr(c, "content", None) or "")
+        for c in _walk_components(getattr(message, "components", None))
+    )
+
+
+async def post_tutorial(*, replace=False):
+    """チュートリアルのチャンネルに動画を出す。すでに出ていれば何もしない（replace なら出し直す）。"""
+    if not os.path.exists(TUTORIAL_VIDEO_PATH):
+        logger.warning("チュートリアル動画が見つかりません: %s", TUTORIAL_VIDEO_PATH)
+        return None
+    channel = bot.get_channel(TUTORIAL_CHANNEL_ID) or await bot.fetch_channel(TUTORIAL_CHANNEL_ID)
+    old = [m async for m in channel.history(limit=50) if _is_tutorial_message(m)]
+    if old and not replace:
+        return None
+    message = await channel.send(
+        view=build_tutorial_layout(),
+        files=[discord.File(TUTORIAL_VIDEO_PATH, filename=TUTORIAL_VIDEO_FILENAME)],
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    for m in old:
+        try:
+            await m.delete()
+        except discord.HTTPException as error:
+            log_http_error("前のチュートリアルの削除", error)
+    logger.info("チュートリアル動画を送信しました: #%s", channel.name)
+    return message
+
+
+@bot.command(name="チュートリアル")
+async def tutorial_command(ctx):
+    """チュートリアル動画を出し直す（オーナー用）。"""
+    if not is_command_owner(ctx.author):
+        return
+    try:
+        message = await post_tutorial(replace=True)
+    except discord.HTTPException as error:
+        log_http_error("チュートリアルの送信", error)
+        await ctx.send("チュートリアルを送れませんでした。ログを確認してください。")
+        return
+    await ctx.send(f"チュートリアルを出し直しました：{message.jump_url}" if message else "動画のファイルが見つかりませんでした。")
+
+
 def _rank_price_lines(table):
     """出発ランクごとに1行にまとめる（例：エリート1 → エリート2 ¥300 / エリート3 ¥600）。"""
     lines = []
@@ -4728,6 +4818,15 @@ async def on_ready():
             await grant_extra_access_to_existing_tickets()
         except Exception as error:
             log_unexpected_error("既存チケットへの閲覧権限の追加", error)
+    if not getattr(bot, "_tutorial_checked", False):
+        bot._tutorial_checked = True
+        # チュートリアル動画がまだ出ていなければ出す（出し直しは !チュートリアル）
+        try:
+            await post_tutorial()
+        except discord.HTTPException as error:
+            log_http_error("チュートリアルの送信", error)
+        except Exception as error:
+            log_unexpected_error("チュートリアルの送信", error)
     if not getattr(bot, "_warn_bug_notice_sent", False):
         bot._warn_bug_notice_sent = True
         try:
