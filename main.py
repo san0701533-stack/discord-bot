@@ -3761,6 +3761,107 @@ async def tutorial_command(ctx):
     await ctx.send(f"チュートリアルを出し直しました：{message.jump_url}" if message else "動画のファイルが見つかりませんでした。")
 
 
+# ---- ルール・利用規約 ----
+
+RULES_CHANNEL_ID = 1579190378005930086
+RULES_TITLE = "ルール・利用規約"
+COLOR_RULE_DANGER = 0xE5484D   # 赤（禁止行為）
+COLOR_RULE_WARN = 0xF5A524     # 黄（催促）
+COLOR_RULE_MUTED = 0x6B7280    # グレー（その他）
+
+
+def _rule_card(accent, number, emoji, title, body):
+    container = discord.ui.Container(accent_colour=accent)
+    container.add_item(discord.ui.TextDisplay(f"-# ARTICLE {number:02d}\n## {emoji}　{title}\n{body}"))
+    return container
+
+
+def build_rules_layout():
+    """ルール・利用規約の画面（項目ごとに色の違う枠に分ける）。"""
+    view = discord.ui.LayoutView(timeout=None)
+    header = discord.ui.Container(accent_colour=COLOR_CHAMPAGNE)
+    header.add_item(discord.ui.TextDisplay(
+        "-# R S G Y　　/　　R U L E S\n"
+        f"# {RULES_TITLE}\n"
+        "このサーバーに参加している時点で、以下のルールに同意したものとみなします。"
+    ))
+    view.add_item(header)
+    view.add_item(_rule_card(
+        COLOR_RULE_DANGER, 1, "🚫", "禁止行為",
+        "以下の行為は当サーバー内で一切禁止です。\n"
+        "> **・宣伝、勧誘、スパムなどの迷惑行為**\n"
+        "> **・暴言、強要、相手に不快感を与える発言**\n"
+        "> **・荒らし、その他サーバーの秩序を著しく乱す行為**\n"
+        "> **・内容を書かないままのチケット作成（無言チケット）**\n"
+        "> **・運営の指示に従わない行為**\n"
+        "⚠️ 発見した場合は、**BANやタイムアウト**などの対応をとります。",
+    ))
+    view.add_item(_rule_card(
+        COLOR_CHAMPAGNE, 2, "💴", "返金について",
+        "当サービス側に明らかな過失があった場合を除き、**返金には応じられません。**\n"
+        "また、代行後にアカウント停止などの措置を受けた場合も、責任は負いかねます。",
+    ))
+    view.add_item(_rule_card(
+        COLOR_MAIN, 3, "🔐", "代行中のログインについて",
+        "代行の開始時と完了時にこちらから連絡します。\n"
+        "**完了の連絡があるまではログインしないでください。**\n"
+        "> ログインによって作業が中断した場合　**1回につき ¥300**\n"
+        "-# お支払いが難しい場合は、その時点で代行を終了します。",
+    ))
+    view.add_item(_rule_card(
+        COLOR_RULE_WARN, 4, "⏳", "催促について",
+        "返信の催促は、**こちらから3日以上連絡がない場合のみ**お願いします。\n"
+        "> それより前に何度も催促された場合　**1回につき ¥500** の追加料金\n"
+        "-# この料金は例であって、催促の酷さにより値段が上がったり下がったりします。\n"
+        "-# お支払いが難しい場合は、ご依頼を終了させていただくことがあります。",
+    ))
+    view.add_item(_rule_card(
+        COLOR_RULE_MUTED, 5, "💬", "その他",
+        "このサーバーに使われているbotは、基本運営による自作botです。\n"
+        f"何かバグ、または改善点がある場合は、雑談で <@{COMMAND_OWNER_ID}> をメンションするか、"
+        "チケットで「質問」を開いてください。",
+    ))
+    view.stop()
+    return view
+
+
+async def post_rules(*, replace=False):
+    """ルールのチャンネルに規約を出す。すでに出ていれば何もしない（replace なら出し直す）。"""
+    channel = bot.get_channel(RULES_CHANNEL_ID) or await bot.fetch_channel(RULES_CHANNEL_ID)
+    old = [
+        m async for m in channel.history(limit=50)
+        if m.author.id == bot.user.id and any(
+            RULES_TITLE in (getattr(c, "content", None) or "")
+            for c in _walk_components(getattr(m, "components", None))
+        )
+    ]
+    if old and not replace:
+        return None
+    # 規約の中のメンションは鳴らさない
+    message = await channel.send(view=build_rules_layout(), allowed_mentions=discord.AllowedMentions.none())
+    for m in old:
+        try:
+            await m.delete()
+        except discord.HTTPException as error:
+            log_http_error("前のルールの削除", error)
+    logger.info("ルールを送信しました: #%s", channel.name)
+    return message
+
+
+@bot.command(name="ルール")
+async def rules_command(ctx):
+    """ルール・利用規約を出し直す（オーナー用）。文を変えたあとに使う。"""
+    if not is_command_owner(ctx.author):
+        return
+    try:
+        message = await post_rules(replace=True)
+    except discord.HTTPException as error:
+        log_http_error("ルールの送信", error)
+        await ctx.send("ルールを送れませんでした。ログを確認してください。")
+        return
+    await ctx.send(f"ルールを出し直しました：{message.jump_url}")
+
+
 def _rank_price_lines(table):
     """出発ランクごとに1行にまとめる（例：エリート1 → エリート2 ¥300 / エリート3 ¥600）。"""
     lines = []
@@ -4847,6 +4948,15 @@ async def on_ready():
             await grant_extra_access_to_existing_tickets()
         except Exception as error:
             log_unexpected_error("既存チケットへの閲覧権限の追加", error)
+    if not getattr(bot, "_rules_checked", False):
+        bot._rules_checked = True
+        # ルール・利用規約がまだ出ていなければ出す（出し直しは !ルール）
+        try:
+            await post_rules()
+        except discord.HTTPException as error:
+            log_http_error("ルールの送信", error)
+        except Exception as error:
+            log_unexpected_error("ルールの送信", error)
     if not getattr(bot, "_tutorial_checked", False):
         bot._tutorial_checked = True
         # チュートリアル動画がまだ出ていなければ出す（出し直しは !チュートリアル）
