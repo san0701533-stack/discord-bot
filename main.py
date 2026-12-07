@@ -2564,6 +2564,8 @@ async def handle_customer_action(interaction, parts):
             return await _show(interaction, state, first_incomplete(state), "n", new_page=True)
         if key == "product":
             if values[0] == CHEAT_ASK_VALUE:
+                # このチケットでは、ここからAIが質問に答える
+                mark_ai_asked(channel.id)
                 # 選んだ状態が残らないよう画面を出し直してから、本人にだけ案内する
                 await _show(interaction, state, "product", ret)
                 return await _ephemeral(interaction, CHEAT_ASK_TEXT)
@@ -4273,6 +4275,7 @@ def _load_knowledge():
         _ai_knowledge.setdefault("pending", {})
         _ai_knowledge.setdefault("next_id", 1)
         _ai_knowledge.setdefault("muted", {})
+        _ai_knowledge.setdefault("asked", {})
     return _ai_knowledge
 
 
@@ -4299,6 +4302,22 @@ data_store = data_backup.DataBackup(
 
 
 AI_MUTE_KEEP_DAYS = 60          # 止めたチケットの記録を残す日数（チケットはその前に消えている）
+
+
+def ai_asked(channel_id):
+    """このチケットで、お客様が「チートに関する質問」を選んだか（AIが話すのはこのときだけ）。"""
+    return str(channel_id) in _load_knowledge()["asked"]
+
+
+def mark_ai_asked(channel_id):
+    data = _load_knowledge()
+    if str(channel_id) in data["asked"]:
+        return
+    cutoff = time.time() - AI_MUTE_KEEP_DAYS * 86400
+    data["asked"] = {k: v for k, v in data["asked"].items() if v >= cutoff}
+    data["asked"][str(channel_id)] = time.time()
+    _save_knowledge()
+    logger.info("このチケットではAIが質問に答えます: %s", channel_id)
 
 
 def ai_muted(channel_id):
@@ -4578,8 +4597,8 @@ async def answer_ticket_question(message):
     content = (message.content or "").strip()
     if not content or content.startswith("!"):
         return
-    # AIが答えるのはチートのチケットだけ（代行・仲介・その他はスタッフが対応する）
-    if not is_cheat_order(_latest_order_in_channel(channel.id)):
+    # AIが答えるのは、チートで「チートに関する質問」を選んだチケットだけ（それ以外はスタッフが対応する）
+    if not ai_asked(channel.id) or not is_cheat_order(_latest_order_in_channel(channel.id)):
         return
 
     # スタッフが対応中なら、AIは口を出さない
