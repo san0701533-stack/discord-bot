@@ -220,6 +220,10 @@ SILENT_WARN_HEADER = "# ⚠️警告⚠️"              # 警告メッセージ
 # 警告・罰ロールの対象から外すID（botの不具合で誤って警告していた相手）
 # ユーザーIDでもチケットのチャンネルIDでもよい
 WARN_EXEMPT_IDS = {1577276578088358002}
+# このロールを持っている人には、無言チケットの警告・罰ロールを出さない
+WARN_EXEMPT_ROLE_IDS = {
+    1571024474927800362,   # 実績ロール（!実績 で付けるロール）
+}
 # 上のユーザーへ1回だけ送るお知らせ（同じ文がすでにあれば再起動しても送らない）
 WARN_BUG_NOTICE = (
     "これまでの警告は全てbotによる一時的なバグです。\n"
@@ -4043,12 +4047,16 @@ async def no_order_notice_loop():
         await asyncio.sleep(max(0, NO_ORDER_NOTICE_INTERVAL - elapsed))
 
 
+def has_warn_exempt_role(member):
+    return member is not None and any(role.id in WARN_EXEMPT_ROLE_IDS for role in getattr(member, "roles", []))
+
+
 async def punish_no_order(guild, user_id, reason):
     """罰ロールを付ける。すでにロールがある人には何もしない。"""
     if user_id in WARN_EXEMPT_IDS:
         return
     member = await fetch_ticket_owner_member(guild, user_id)
-    if member is None or is_staff(member):
+    if member is None or is_staff(member) or has_warn_exempt_role(member):
         return
     role = guild.get_role(NO_ORDER_ROLE_ID)
     if role is None:
@@ -4096,6 +4104,8 @@ async def warn_silent_ticket(channel, owner_id, age_seconds):
         return
     step = int(age_seconds // (SILENT_WARN_HOURS * 3600))
     if step < 1:
+        return
+    if has_warn_exempt_role(await fetch_ticket_owner_member(channel.guild, owner_id)):
         return
     if await count_silent_warnings(channel) >= step:
         return
