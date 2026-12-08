@@ -3763,7 +3763,6 @@ async def tutorial_command(ctx):
 
 # ---- ルール・利用規約 ----
 
-RULES_CHANNEL_ID = 1579190378005930086
 RULES_TITLE = "ルール・利用規約"
 COLOR_RULE_DANGER = 0xE5484D   # 赤（禁止行為）
 COLOR_RULE_WARN = 0xF5A524     # 黄（催促）
@@ -3825,9 +3824,8 @@ def build_rules_layout():
     return view
 
 
-async def post_rules(*, replace=False):
-    """ルールのチャンネルに規約を出す。すでに出ていれば何もしない（replace なら出し直す）。"""
-    channel = bot.get_channel(RULES_CHANNEL_ID) or await bot.fetch_channel(RULES_CHANNEL_ID)
+async def post_rules(channel):
+    """打ったチャンネルにルール・利用規約を出す。同じチャンネルに前に出したものは消して、1つだけにする。"""
     old = [
         m async for m in channel.history(limit=50)
         if m.author.id == bot.user.id and any(
@@ -3835,8 +3833,6 @@ async def post_rules(*, replace=False):
             for c in _walk_components(getattr(m, "components", None))
         )
     ]
-    if old and not replace:
-        return None
     # 規約の中のメンションは鳴らさない
     message = await channel.send(view=build_rules_layout(), allowed_mentions=discord.AllowedMentions.none())
     for m in old:
@@ -3850,16 +3846,18 @@ async def post_rules(*, replace=False):
 
 @bot.command(name="ルール")
 async def rules_command(ctx):
-    """ルール・利用規約を出し直す（オーナー用）。文を変えたあとに使う。"""
+    """打ったチャンネルにルール・利用規約を出す（オーナー用）。"""
     if not is_command_owner(ctx.author):
         return
+    # 「!ルール」の書き込みは消して、ルールだけを残す
     try:
-        message = await post_rules(replace=True)
+        await ctx.message.delete()
+    except discord.HTTPException as error:
+        log_http_error("!ルール の削除", error)
+    try:
+        await post_rules(ctx.channel)
     except discord.HTTPException as error:
         log_http_error("ルールの送信", error)
-        await ctx.send("ルールを送れませんでした。ログを確認してください。")
-        return
-    await ctx.send(f"ルールを出し直しました：{message.jump_url}")
 
 
 def _rank_price_lines(table):
@@ -4948,15 +4946,6 @@ async def on_ready():
             await grant_extra_access_to_existing_tickets()
         except Exception as error:
             log_unexpected_error("既存チケットへの閲覧権限の追加", error)
-    if not getattr(bot, "_rules_checked", False):
-        bot._rules_checked = True
-        # ルール・利用規約がまだ出ていなければ出す（出し直しは !ルール）
-        try:
-            await post_rules()
-        except discord.HTTPException as error:
-            log_http_error("ルールの送信", error)
-        except Exception as error:
-            log_unexpected_error("ルールの送信", error)
     if not getattr(bot, "_tutorial_checked", False):
         bot._tutorial_checked = True
         # チュートリアル動画がまだ出ていなければ出す（出し直しは !チュートリアル）
