@@ -3840,6 +3840,110 @@ async def rules_command(ctx):
         log_http_error("ルールの送信", error)
 
 
+# ---- 認証（ボタンを押すとメンバーロールを付ける） ----
+
+VERIFY_CHANNEL_ID = 1569073024001646782
+VERIFY_ROLE_ID = None                      # 認証したら付けるメンバーロール（要設定）
+VERIFY_RULES_CHANNEL_ID = 1579605853357604968
+VERIFY_RULES_URL = f"https://discord.com/channels/1569061615230386197/{VERIFY_RULES_CHANNEL_ID}"
+VERIFY_TITLE = "認証"
+VERIFY_KICKER = "-# R S G Y　　/　　V E R I F Y"
+COLOR_VERIFY_OK = 0x248046
+
+
+def build_verify_layout():
+    return _layout(
+        _head(
+            VERIFY_KICKER,
+            f"# {VERIFY_TITLE}",
+            "メンバーロールを受け取ると、サーバーのチャンネルが使えるようになります。",
+        ),
+        _sep(),
+        _text(
+            "### 受け取り方\n"
+            f"1. <#{VERIFY_RULES_CHANNEL_ID}> を読む\n"
+            "2. 下の **「✅ 認証する」** を押す\n"
+            "-# 認証した時点で、ルール・利用規約に同意したものとみなします。"
+        ),
+        discord.ui.ActionRow(
+            discord.ui.Button(label="認証する", emoji="✅", style=discord.ButtonStyle.success, custom_id="verify:go"),
+            discord.ui.Button(label="ルールを読む", emoji="📜", style=discord.ButtonStyle.link, url=VERIFY_RULES_URL),
+        ),
+    )
+
+
+def _is_verify_message(message):
+    return message.author.id == bot.user.id and any(
+        VERIFY_KICKER in (getattr(c, "content", None) or "")
+        for c in _walk_components(getattr(message, "components", None))
+    )
+
+
+async def post_verify(channel, *, only_if_missing=False):
+    """認証パネルを出す。同じチャンネルに前に出したものは消して、1つだけにする。"""
+    old = [m async for m in channel.history(limit=50) if _is_verify_message(m)]
+    if old and only_if_missing:
+        return None
+    message = await channel.send(view=build_verify_layout(), allowed_mentions=discord.AllowedMentions.none())
+    for m in old:
+        try:
+            await m.delete()
+        except discord.HTTPException as error:
+            log_http_error("前の認証パネルの削除", error)
+    logger.info("認証パネルを送信しました: #%s", channel.name)
+    return message
+
+
+async def handle_verify(interaction):
+    """「認証する」：メンバーロールを付けて、押した人にだけ知らせる。"""
+    await _ack(interaction, ephemeral=True, thinking=True)
+    guild, member = interaction.guild, interaction.user
+    role = guild.get_role(VERIFY_ROLE_ID) if guild and VERIFY_ROLE_ID else None
+    if role is None:
+        logger.warning("認証のメンバーロール(%s)が見つかりません。", VERIFY_ROLE_ID)
+        return await _ephemeral(interaction, "ただいま認証の準備中です。少し待ってから、もう一度お試しください。")
+    if role in getattr(member, "roles", []):
+        return await _ephemeral(interaction, "✅ もう認証されています。")
+    try:
+        await member.add_roles(role, reason="認証パネル")
+    except discord.Forbidden:
+        logger.warning("メンバーロールを付ける権限がありません（Botのロールをメンバーロールより上にしてください）。")
+        return await _ephemeral(interaction, "認証できませんでした。お手数ですがスタッフにお知らせください。")
+    except discord.HTTPException as error:
+        log_http_error("認証のロール付与", error)
+        return await _ephemeral(interaction, "通信エラーで認証できませんでした。もう一度押してください。")
+    logger.info("認証しました: %s (%s)", member, member.id)
+    await _ephemeral(interaction, "✅ **認証しました！**\nメンバーロールを付けました。ようこそ RSGY へ！")
+
+
+@bot.listen("on_interaction")
+async def on_verify_interaction(interaction):
+    if interaction.type != discord.InteractionType.component:
+        return
+    if (interaction.data or {}).get("custom_id") != "verify:go":
+        return
+    try:
+        await handle_verify(interaction)
+    except Exception as error:
+        log_unexpected_error("認証", error)
+        await _ephemeral(interaction, "エラーが発生しました。スタッフにお問い合わせください。")
+
+
+@bot.command(name="認証")
+async def verify_command(ctx):
+    """打ったチャンネルに認証パネルを出す（オーナー用）。"""
+    if not is_command_owner(ctx.author):
+        return
+    try:
+        await ctx.message.delete()
+    except discord.HTTPException as error:
+        log_http_error("!認証 の削除", error)
+    try:
+        await post_verify(ctx.channel)
+    except discord.HTTPException as error:
+        log_http_error("認証パネルの送信", error)
+
+
 def _rank_price_lines(table):
     """出発ランクごとに1行にまとめる（例：エリート1 → エリート2 ¥300 / エリート3 ¥600）。"""
     lines = []
@@ -4926,6 +5030,16 @@ async def on_ready():
             await grant_extra_access_to_existing_tickets()
         except Exception as error:
             log_unexpected_error("既存チケットへの閲覧権限の追加", error)
+    if not getattr(bot, "_verify_checked", False):
+        bot._verify_checked = True
+        # 認証パネルがまだ出ていなければ出す（出し直しは !認証）
+        try:
+            channel = bot.get_channel(VERIFY_CHANNEL_ID) or await bot.fetch_channel(VERIFY_CHANNEL_ID)
+            await post_verify(channel, only_if_missing=True)
+        except discord.HTTPException as error:
+            log_http_error("認証パネルの送信", error)
+        except Exception as error:
+            log_unexpected_error("認証パネルの送信", error)
     if not getattr(bot, "_tutorial_checked", False):
         bot._tutorial_checked = True
         # チュートリアル動画がまだ出ていなければ出す（出し直しは !チュートリアル）
