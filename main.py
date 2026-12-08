@@ -5166,19 +5166,31 @@ def render_trophy_board(guild_id):
 
 # ---- チート bsre の案内（!貼る bsre） ----
 BSRE_PRICE = cheat_guide.PRODUCTS["bs"]["price"]   # 証明書込みの料金（チケットと同じ）
-BSRE_VIDEO_URL = "https://discord.com/channels/1569061615230386197/1570197034903011338"   # bsre の動画
+BSRE_VIDEO_URL = "https://discord.com/channels/1569061615230386197/1570197034903011338"   # bsre の動画（AIがお客様に教えるリンク）
+BSRE_VIDEO_PATH = os.path.join(BASE_DIR, "assets", "bsre_video.mp4")   # bsre の避け動画（案内の中に出す）
+BSRE_VIDEO_FILENAME = "bsre_video.mp4"
 BSRE_STATUS = "アップデート中"                    # 状態の表示（例："現在アップデート中"。空にすると出さない）
 PRICE_BOARD_COLOR_CHEAT = 0x7C3AED    # チートの枠（バイオレット）
 
 
+def bsre_video_files():
+    """bsre の案内を送るときに添付する避け動画。"""
+    if os.path.exists(BSRE_VIDEO_PATH):
+        return [discord.File(BSRE_VIDEO_PATH, filename=BSRE_VIDEO_FILENAME)]
+    return []
+
+
 def render_bsre_board(guild_id):
     status = f"\n-# 🔧 **{BSRE_STATUS}**" if BSRE_STATUS else ""
+    video = None
+    if os.path.exists(BSRE_VIDEO_PATH):
+        video = discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{BSRE_VIDEO_FILENAME}"))
     return _board_view(
         _board_header(
             "💥 bsre",
             "-# 👑 **オーナーいちおし**\n"
             f"楽しめて、安定していて、チート界で一番強いチートです。{status}",
-            banner=False,   # 動画はオーナーがチャンネルに別で貼る
+            banner=False,
         ),
         _container(
             _text(
@@ -5186,7 +5198,7 @@ def render_bsre_board(guild_id):
                 "▸ **9v1 のスパイクでも、すべて弾除け**するレベル\n"
                 "-# 迷ったら bsre を選んでおけば間違いなし✅"
             ),
-            _row(discord.ui.Button(label="動画を見る", emoji="🎬", style=discord.ButtonStyle.link, url=BSRE_VIDEO_URL)),
+            video,   # 避け動画
             accent=COLOR_GLOW,
         ),
         _container(
@@ -5312,7 +5324,7 @@ def render_invite_board(guild_id):
 POST_BOARDS = {
     "ガチバ": (render_price_board, ticket_banner_files),     # ガチバ（代行・同行）の料金表（上に動画）
     "トロ": (render_trophy_board, ticket_banner_files),      # トロ上げ代行の料金表（上に動画）
-    "bsre": (render_bsre_board, None),                      # チート bsre の案内（文だけ。動画は別で貼る）
+    "bsre": (render_bsre_board, bsre_video_files),          # チート bsre の案内（中に避け動画）
     "bsクラック": (render_bscrack_board, None),              # チート bsクラックの案内（文だけ。動画は別で貼る）
     "招待": (render_invite_board, None),                     # 期間限定の招待キャンペーンの案内
 }
