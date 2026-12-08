@@ -5257,14 +5257,13 @@ def render_bscrack_board(guild_id):
 
 
 # ---- 招待キャンペーンの案内（!貼る 招待） ----
-# 条件：招待された人は初めての注文が150円引き。招待した人は、招待した人が買うたびに
-# 次の注文で使える割引クーポンを1枚（1〜2人目 8%・3〜4人目 10%・5〜14人目 15%・15〜29人目 20%・30人目から 50%）。
+# 条件：招待された人は初めての注文が150円引き。招待した人は、買ってくれた友達の人数が目標に届くたびに
+# 次の注文で使える割引クーポンを1枚（1人 5%・3人 10%・5人 15%・15人 20%・30人 50%。全部で5枚まで）。
+# 数えるのは、招待した友達の初めての注文だけ（同じ友達が何回買っても1人）。
 # クーポンは1回の注文で1枚まで。代行・チートの両方に使える。期間限定（終わる日は予告しない）
 INVITE_NEW_MEMBER_DISCOUNT = 150
-# (絵文字, 何人目から, 何人目まで（None は上限なし）, 割引%)
-INVITE_COUPON_TIERS = [
-    ("👤", 1, 2, 8), ("👥", 3, 4, 10), ("⭐", 5, 14, 15), ("💎", 15, 29, 20), ("👑", 30, None, 50),
-]
+# (絵文字, 買ってくれた友達の人数, その人数に届いたときにもらえるクーポンの割引%)
+INVITE_MILESTONES = [("👤", 1, 5), ("👥", 3, 10), ("⭐", 5, 15), ("💎", 15, 20), ("👑", 30, 50)]
 INVITE_ICON_BASE = "https://raw.githubusercontent.com/san0701533-stack/discord-bot/main/assets/icons"
 
 
@@ -5273,12 +5272,11 @@ def _icon_section(content, icon):
     return discord.ui.Section(content, accessory=discord.ui.Thumbnail(f"{INVITE_ICON_BASE}/{icon}.png"))
 
 
-def _invite_tier_lines():
+def _invite_milestone_lines():
     lines = []
-    for emoji, low, high, percent in INVITE_COUPON_TIERS:
-        who = f"{low}〜{high}人目" if high else f"{low}人目から"
-        mark = "　🔥" if (emoji, low, high, percent) == INVITE_COUPON_TIERS[-1] else ""
-        lines.append(f"> {emoji}　{who}　**{percent}%OFF**{mark}")
+    for emoji, count, percent in INVITE_MILESTONES:
+        mark = "　🔥" if (emoji, count, percent) == INVITE_MILESTONES[-1] else ""
+        lines.append(f"> {emoji}　**{count}人**達成　→　**{percent}%OFF**クーポン{mark}")
     return "\n".join(lines)
 
 
@@ -5301,8 +5299,9 @@ def render_invite_board(guild_id):
         _sep(),
         _icon_section(
             "### `02`　招待した人\n"
-            "友達が買うたびに、次の注文で使える**割引クーポン**を1枚。呼ぶほど上がります⤴️\n"
-            f"{_invite_tier_lines()}",
+            "買ってくれた友達の人数が目標に届くたびに、次の注文で使える**割引クーポン**を1枚。"
+            "呼ぶほど豪華になります⤴️\n"
+            f"{_invite_milestone_lines()}",
             "ticket",
         ),
         _sep(),
@@ -5319,6 +5318,7 @@ def render_invite_board(guild_id):
         ),
         _sep(),
         _text(
+            "-# ・数えるのは、招待した友達の初めての注文だけです（同じ友達が何回買っても1人）\n"
             "-# ・クーポンは1回の注文につき1枚まで　·　代行・チートどちらにも使えます\n"
             "-# ・期間限定のため、予告なく終了する場合があります"
         ),
@@ -5386,7 +5386,9 @@ def render_invite_link_reply(url):
         f"{url}\n\n"
         "このリンクを友達に送ってください。\n"
         f"友達がこのリンクから参加して初めて注文すると、友達は **{INVITE_NEW_MEMBER_DISCOUNT}円引き**、"
-        "あなたには**割引クーポン**がもらえます🎁\n"
+        "あなたは、買ってくれた友達が**"
+        + "・".join(f"{count}人" for _, count, _ in INVITE_MILESTONES)
+        + "**になるたびに、**割引クーポン**がもらえます🎁\n"
         "-# 何回押しても同じリンクが出ます　·　リンクの期限・回数の制限はありません"
     )
 
