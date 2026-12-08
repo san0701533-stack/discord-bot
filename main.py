@@ -262,10 +262,11 @@ intents.members = True
 class SupportBot(commands.Bot):
     async def setup_hook(self):
         # 再起動でファイルが消えていたら、DMのバックアップから注文・AIの学習データを戻す
-        global _order_store, _ai_knowledge
+        global _order_store, _ai_knowledge, _invite_store
         await data_store.restore()
         _order_store = None
         _ai_knowledge = None
+        _invite_store = None
 
         self.add_view(TicketPanel())
         self.add_view(OpenTicketView())
@@ -1104,6 +1105,7 @@ def _view(items):
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ORDER_STORE_PATH = os.path.join(BASE_DIR, "data", "orders.json")
+INVITE_STORE_PATH = os.path.join(BASE_DIR, "data", "invites.json")   # 招待キャンペーン：誰の招待リンクか
 ORDER_FOOTER_RE = re.compile(r"ORDER #([0-9A-F]{4,16})")
 # 画面右上のRSGYロゴ。環境変数で差し替えられる
 RSGY_LOGO_URL = os.getenv(
@@ -4382,11 +4384,11 @@ def _save_knowledge():
     data_store.schedule()
 
 
-# 注文・AIの学習データは、再起動で消えないようDMにもバックアップする
+# 注文・AIの学習データ・招待リンクは、再起動で消えないようDMにもバックアップする
 data_store = data_backup.DataBackup(
     bot,
     NUKE_BACKUP_USER_ID,
-    {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH},
+    {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH, "invites": INVITE_STORE_PATH},
 )
 
 
@@ -5314,8 +5316,130 @@ def render_invite_board(guild_id):
             ),
             accent=COLOR_CHAMPAGNE,
         ),
+        _container(
+            _text(
+                "### 🔗 招待リンクはボタン1つで\n"
+                "下のボタンを押すと、**あなた専用の招待リンク**がすぐにできます。\n"
+                "-# 何回押しても同じリンクが出ます　·　リンクの期限・回数の制限はありません"
+            ),
+            _row(_invite_link_button()),
+            accent=INVITE_COLOR_GIFT,
+        ),
         _board_footer(guild_id, "招待で入った方も、ご依頼・ご質問はこちらから"),
     )
+
+
+# ---- 招待リンクを作るボタン（inv:create） ----
+INVITE_CREATE_ID = "inv:create"
+invite_create_locks = defaultdict(asyncio.Lock)
+_invite_store = None
+
+
+def _invite_link_button():
+    return discord.ui.Button(
+        label="自分の招待リンクを作る", emoji="🔗", style=discord.ButtonStyle.success, custom_id=INVITE_CREATE_ID,
+    )
+
+
+def _load_invite_store():
+    """{"links": {招待コード: {"user_id", "guild_id", "channel_id", "created"}}}"""
+    global _invite_store
+    if _invite_store is None:
+        try:
+            with open(INVITE_STORE_PATH, encoding="utf-8") as f:
+                _invite_store = json.load(f)
+        except FileNotFoundError:
+            _invite_store = {}
+        except (OSError, ValueError) as error:
+            logger.error("招待リンクの記録の読み込みに失敗しました: %s", error)
+            _invite_store = {}
+        _invite_store.setdefault("links", {})
+    return _invite_store
+
+
+def _save_invite_store():
+    data = _load_invite_store()
+    try:
+        os.makedirs(os.path.dirname(INVITE_STORE_PATH), exist_ok=True)
+        tmp = INVITE_STORE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, INVITE_STORE_PATH)
+    except OSError as error:
+        logger.error("招待リンクの記録の保存に失敗しました: %s", error)
+        return
+    data_store.schedule()
+
+
+async def _existing_invite_url(guild, user_id):
+    """その人がもう持っている招待リンク（サーバーで消されていたら使わない）。"""
+    for code, info in list(_load_invite_store()["links"].items()):
+        if info.get("guild_id") != guild.id or info.get("user_id") != user_id:
+            continue
+        try:
+            invite = await bot.fetch_invite(code, with_counts=False)
+        except discord.NotFound:
+            continue   # 消された招待リンク（誰の招待だったかは、記録に残しておく）
+        return invite.url
+    return None
+
+
+def render_invite_link_reply(url):
+    return (
+        "🔗 **あなた専用の招待リンク**\n"
+        f"{url}\n\n"
+        "このリンクを友達に送ってください。\n"
+        f"友達がこのリンクから参加して初めて注文すると、友達は **{INVITE_NEW_MEMBER_DISCOUNT}円引き**、"
+        "あなたには**割引クーポン**がもらえます🎁\n"
+        "-# 何回押しても同じリンクが出ます　·　リンクの期限・回数の制限はありません"
+    )
+
+
+async def handle_invite_create(interaction):
+    """「自分の招待リンクを作る」。押した人専用の招待リンクを作って（あれば同じものを）、本人にだけ見せる。"""
+    guild = interaction.guild
+    channel = interaction.channel
+    if guild is None or not hasattr(channel, "create_invite"):
+        return await _ephemeral(interaction, "このボタンはサーバーの中で押してください。")
+    await _ack(interaction, ephemeral=True, thinking=True)
+    user = interaction.user
+    async with invite_create_locks[(guild.id, user.id)]:
+        url = await _existing_invite_url(guild, user.id)
+        if url is None:
+            try:
+                invite = await channel.create_invite(
+                    max_age=0, max_uses=0, unique=True,
+                    reason=f"招待キャンペーン：{user}（{user.id}）の招待リンク",
+                )
+            except discord.Forbidden:
+                logger.warning("招待リンクを作れませんでした（Botに「招待を作成」の権限が必要です）: #%s", channel)
+                return await _ephemeral(interaction, "招待リンクを作れませんでした。お手数ですが、スタッフにお知らせください。")
+            _load_invite_store()["links"][invite.code] = {
+                "user_id": user.id,
+                "guild_id": guild.id,
+                "channel_id": channel.id,
+                "created": time.time(),
+            }
+            _save_invite_store()
+            url = invite.url
+            logger.info("招待リンクを作りました: %s（%s）→ %s", user, user.id, invite.code)
+    await _ephemeral(interaction, render_invite_link_reply(url))
+
+
+@bot.listen("on_interaction")
+async def on_invite_interaction(interaction):
+    if interaction.type != discord.InteractionType.component:
+        return
+    if (interaction.data or {}).get("custom_id") != INVITE_CREATE_ID:
+        return
+    try:
+        await handle_invite_create(interaction)
+    except discord.HTTPException as error:
+        log_http_error("招待リンクの作成", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("招待リンクの作成", error)
+        await _ephemeral(interaction, "エラーが発生しました。スタッフにお問い合わせください。")
 
 
 # ---- !貼る <名前> でチャンネルに貼るもの ----
