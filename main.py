@@ -5258,74 +5258,68 @@ def render_bscrack_board(guild_id):
 
 # ---- 招待キャンペーンの案内（!貼る 招待） ----
 # 条件：招待された人は初めての注文が150円引き。招待した人は、招待した人が買うたびに
-# 次の注文で使える割引クーポンを1枚（1〜2人目 8%・3〜4人目 10%・5人目から 15%）。1回の注文で1枚まで
+# 次の注文で使える割引クーポンを1枚（1〜2人目 8%・3〜4人目 10%・5〜9人目 15%・10人目から 50%）。
+# クーポンは1回の注文で1枚まで。代行・チートの両方に使える。期間限定（終わる日は予告しない）
 INVITE_NEW_MEMBER_DISCOUNT = 150
 # (絵文字, 何人目から, 何人目まで（None は上限なし）, 割引%)
-INVITE_COUPON_TIERS = [("👤", 1, 2, 8), ("👥", 3, 4, 10), ("👑", 5, None, 15)]
-INVITE_COLOR_GIFT = 0xD4AF37      # 招待された人の枠（ゴールド）
-INVITE_COLOR_COUPON = 0x7C3AED    # 招待した人の枠（バイオレット）
+INVITE_COUPON_TIERS = [("👤", 1, 2, 8), ("👥", 3, 4, 10), ("⭐", 5, 9, 15), ("👑", 10, None, 50)]
+INVITE_ICON_BASE = "https://raw.githubusercontent.com/san0701533-stack/discord-bot/main/assets/icons"
+
+
+def _icon_section(content, icon):
+    """文の右に白い線のアイコン（assets/icons）を置く。"""
+    return discord.ui.Section(content, accessory=discord.ui.Thumbnail(f"{INVITE_ICON_BASE}/{icon}.png"))
+
+
+def _invite_tier_lines():
+    lines = []
+    for emoji, low, high, percent in INVITE_COUPON_TIERS:
+        who = f"{low}〜{high}人目" if high else f"{low}人目から"
+        mark = "　🔥" if (emoji, low, high, percent) == INVITE_COUPON_TIERS[-1] else ""
+        lines.append(f"> {emoji}　{who}　**{percent}%OFF**{mark}")
+    return "\n".join(lines)
 
 
 def render_invite_board(guild_id):
-    """期間限定の招待キャンペーンの案内。"""
-    tiers = "\n".join(
-        f"> {emoji}　{low}〜{high}人目　→　**{percent}%OFF**" if high else f"> {emoji}　{low}人目から　→　**{percent}%OFF**"
-        for emoji, low, high, percent in INVITE_COUPON_TIERS
-    )
-    _, top_count, _, top_percent = INVITE_COUPON_TIERS[-1]
-    return _board_view(
-        _container(
-            _head(
-                "-# R S G Y　　/　　C A M P A I G N",
-                "# 🎉 期間限定 招待キャンペーン開催中！",
-                "## 友達を呼ぶだけで、2人ともお得に。",
-            ),
-            accent=COLOR_CHAMPAGNE,
+    """期間限定の招待キャンペーンの案内（金の枠1枚・番号と線で区切り、右に白い線のアイコン）。"""
+    ticket_url = f"https://discord.com/channels/{guild_id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
+    return _layout(
+        _head(
+            "-# R S G Y　　/　　I N V I T E",
+            "# 🎉 期間限定 招待キャンペーン",
+            "友達を呼ぶだけで、**2人ともお得**に。",
         ),
-        _container(
-            _text(
-                "### 🎁 招待された人\n"
-                f"初めての注文が **{INVITE_NEW_MEMBER_DISCOUNT}円引き**！"
-            ),
-            accent=INVITE_COLOR_GIFT,
+        _sep(),
+        _icon_section(
+            "### `01`　招待された人\n"
+            f"# ¥{INVITE_NEW_MEMBER_DISCOUNT} OFF\n"
+            f"-# 初めての注文が、そのまま{INVITE_NEW_MEMBER_DISCOUNT}円引き",
+            "gift",
         ),
-        _container(
-            _text(
-                "### 💎 招待した人\n"
-                "友達が買ってくれるたびに、**次の注文で使える割引クーポン**を1枚プレゼント！\n"
-                "呼べば呼ぶほど、割引率がどんどんアップ⤴️\n"
-                f"{tiers}"
-            ),
-            accent=INVITE_COLOR_COUPON,
+        _sep(),
+        _icon_section(
+            "### `02`　招待した人\n"
+            "友達が買うたびに、次の注文で使える**割引クーポン**を1枚。呼ぶほど上がります⤴️\n"
+            f"{_invite_tier_lines()}",
+            "ticket",
         ),
-        _container(
-            _text(
-                "### 📌 参加方法\n"
-                "1️⃣ このサーバーの招待リンクを作って、友達に送る\n"
-                "2️⃣ 友達がそのリンクからサーバーに参加\n"
-                "3️⃣ 友達が初めての注文をしたら…**2人ともお得をゲット！**"
-            ),
-            _sep(),
-            _text(
-                "### ⚠️ 注意事項\n"
-                "・クーポンは**1回の注文につき1枚**まで使えます\n"
-                "・クーポンがもらえるのは、招待した友達が**購入したとき**です（参加だけではもらえません）\n"
-                f"・{INVITE_NEW_MEMBER_DISCOUNT}円引きは、招待リンクから参加した人の**初めての注文のみ**です\n"
-                "・キャンペーンは予告なく終了する場合があります\n"
-                f"-# {top_count}人呼べば{top_percent}%OFF！今がチャンス🔥"
-            ),
-            accent=COLOR_CHAMPAGNE,
+        _sep(),
+        _icon_section(
+            "### `03`　参加のしかた\n"
+            "**①** 下のボタンで、自分専用の招待リンクを作る\n"
+            "**②** 友達に送る\n"
+            "**③** 友達が初めて注文したら、**2人ともお得をゲット！**",
+            "link",
         ),
-        _container(
-            _text(
-                "### 🔗 招待リンクはボタン1つで\n"
-                "下のボタンを押すと、**あなた専用の招待リンク**がすぐにできます。\n"
-                "-# 何回押しても同じリンクが出ます　·　リンクの期限・回数の制限はありません"
-            ),
-            _row(_invite_link_button()),
-            accent=INVITE_COLOR_GIFT,
+        _row(
+            _invite_link_button(),
+            discord.ui.Button(label="依頼する・質問する", emoji="🎫", style=discord.ButtonStyle.link, url=ticket_url),
         ),
-        _board_footer(guild_id, "招待で入った方も、ご依頼・ご質問はこちらから"),
+        _sep(),
+        _text(
+            "-# ・クーポンは1回の注文につき1枚まで　·　代行・チートどちらにも使えます\n"
+            "-# ・期間限定のため、予告なく終了する場合があります"
+        ),
     )
 
 
