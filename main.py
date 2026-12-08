@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 from flask import Flask
 from waitress import serve
@@ -223,7 +224,7 @@ SILENT_WARN_HEADER = "# ⚠️警告⚠️"              # 警告メッセージ
 WARN_EXEMPT_IDS = {1577276578088358002}
 # このロールを持っている人には、無言チケットの警告・罰ロールを出さない
 WARN_EXEMPT_ROLE_IDS = {
-    1571024474927800362,   # 実績ロール（!実績 で付けるロール）
+    1571024474927800362,   # 実績ロール（/実績 で付けるロール）
 }
 # 上のユーザーへ1回だけ送るお知らせ（同じ文がすでにあれば再起動しても送らない）
 WARN_BUG_NOTICE = (
@@ -231,16 +232,16 @@ WARN_BUG_NOTICE = (
     "運営の方で修正するのでお待ちください。"
 )
 
-# ---- 実績（!実績 コマンド） ----
+# ---- 実績（/実績 コマンド） ----
 JISSEKI_CHANNEL_ID = 1569067475725713609     # お客様に実績を書いてもらうチャンネル
-JISSEKI_ROLE_ID = 1571024474927800362        # !実績 でチケットを開いた人に付けるロール
+JISSEKI_ROLE_ID = 1571024474927800362        # /実績 でチケットを開いた人に付けるロール
 
 # ---- チートの担当（りな） ----
 # チートの証明書の用意・LTCの入金確認・AIが答えられない質問・導入の完了確認で、この人をメンションする
 CHEAT_STAFF_USER_ID = 1462791798891090084
 
 # ---- コマンドを使える人 ----
-# !setup_ticket・!order_panel・!ai_memory・!ai_forget・/nuke対策 はこのユーザーだけが使える
+# / コマンド（/チケットパネル・/注文パネル・/ai記憶・/nuke対策 など。/実績 はスタッフ）はこのユーザーだけが使える
 COMMAND_OWNER_ID = 1462791798891090084
 
 # ---- Nuke対策 ----
@@ -408,6 +409,23 @@ def is_staff(member):
 
 def is_command_owner(user):
     return user is not None and user.id == COMMAND_OWNER_ID
+
+
+async def _owner_only(interaction):
+    """/ コマンドをオーナーだけに使わせる。オーナーでなければ本人にだけ断りを出して False。"""
+    if is_command_owner(interaction.user):
+        return True
+    await interaction.response.send_message("このコマンドはオーナーだけが使えます。", ephemeral=True)
+    return False
+
+
+async def _reply(interaction, text, **kwargs):
+    """/ コマンドの返事を、打った本人にだけ見せる（先に「考え中」にしていても使える）。"""
+    kwargs.setdefault("allowed_mentions", discord.AllowedMentions.none())
+    if interaction.response.is_done():
+        await interaction.followup.send(text, ephemeral=True, **kwargs)
+    else:
+        await interaction.response.send_message(text, ephemeral=True, **kwargs)
 
 
 async def ticket_extra_access_targets(guild):
@@ -3856,18 +3874,20 @@ async def post_tutorial(*, replace=False):
     return message
 
 
-@bot.command(name="チュートリアル")
-async def tutorial_command(ctx):
-    """チュートリアル動画を出し直す（オーナー用）。"""
-    if not is_command_owner(ctx.author):
+@bot.tree.command(name="チュートリアル", description="チケット操作方法のチュートリアル動画を出し直す（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+async def tutorial_command(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
         return
+    await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         message = await post_tutorial(replace=True)
     except discord.HTTPException as error:
         log_http_error("チュートリアルの送信", error)
-        await ctx.send("チュートリアルを送れませんでした。ログを確認してください。")
+        await _reply(interaction, "チュートリアルを送れませんでした。ログを確認してください。")
         return
-    await ctx.send(f"チュートリアルを出し直しました：{message.jump_url}" if message else "動画のファイルが見つかりませんでした。")
+    await _reply(interaction, f"チュートリアルを出し直しました：{message.jump_url}" if message else "動画のファイルが見つかりませんでした。")
 
 
 # ---- ルール・利用規約 ----
@@ -3933,20 +3953,20 @@ async def post_rules(channel):
     return message
 
 
-@bot.command(name="ルール")
-async def rules_command(ctx):
-    """打ったチャンネルにルール・利用規約を出す（オーナー用）。"""
-    if not is_command_owner(ctx.author):
+@bot.tree.command(name="ルール", description="このチャンネルにルール・利用規約を出す（前に出したものは消す）（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+async def rules_command(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
         return
-    # 「!ルール」の書き込みは消して、ルールだけを残す
+    await interaction.response.defer(ephemeral=True, thinking=True)
     try:
-        await ctx.message.delete()
-    except discord.HTTPException as error:
-        log_http_error("!ルール の削除", error)
-    try:
-        await post_rules(ctx.channel)
+        await post_rules(interaction.channel)
     except discord.HTTPException as error:
         log_http_error("ルールの送信", error)
+        await _reply(interaction, "ルールを出せませんでした。ログを確認してください。")
+        return
+    await _reply(interaction, "ルール・利用規約を出しました。")
 
 
 def _rank_price_lines(table):
@@ -5006,17 +5026,23 @@ async def weekly_report_loop():
         await asyncio.sleep(WEEKLY_REPORT_CHECK_SECONDS)
 
 
-@bot.command(name="売上")
-async def weekly_sales_command(ctx, which: str = ""):
-    """今週（「!売上 先週」で先週）の売上と2割を見る（オーナー用）。"""
-    if not is_command_owner(ctx.author):
+@bot.tree.command(name="売上", description="今週（または先週）の売上と2割を見る（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.rename(which="週")
+@app_commands.describe(which="どの週を見るか（省略すると今週）")
+@app_commands.choices(which=[
+    app_commands.Choice(name="今週", value="this"),
+    app_commands.Choice(name="先週", value="last"),
+])
+async def weekly_sales_command(interaction: discord.Interaction, which: app_commands.Choice[str] = None):
+    if not await _owner_only(interaction):
         return
     start = week_start(datetime.now(JST))
-    in_progress = which != "先週"
+    in_progress = which is None or which.value != "last"
     if not in_progress:
         start -= timedelta(days=7)
-    await ctx.send(render_weekly_report(start, start + timedelta(days=7), in_progress=in_progress),
-                   allowed_mentions=discord.AllowedMentions.none())
+    await _reply(interaction, render_weekly_report(start, start + timedelta(days=7), in_progress=in_progress))
 
 
 # ==========================================
@@ -5043,7 +5069,7 @@ async def on_ready():
             log_unexpected_error("既存チケットへの閲覧権限の追加", error)
     if not getattr(bot, "_tutorial_checked", False):
         bot._tutorial_checked = True
-        # チュートリアル動画がまだ出ていなければ出す（出し直しは !チュートリアル）
+        # チュートリアル動画がまだ出ていなければ出す（出し直しは /チュートリアル）
         try:
             await post_tutorial()
         except discord.HTTPException as error:
@@ -5062,73 +5088,79 @@ async def on_ready():
 # 17. スタッフ用コマンド
 # ==========================================
 
-@bot.command()
-async def setup_ticket(ctx):
-    if not is_command_owner(ctx.author):
+@bot.tree.command(name="チケットパネル", description="このチャンネルにチケット作成のパネルを出す（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+async def setup_ticket(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
         return
-
+    await interaction.response.defer(ephemeral=True, thinking=True)
     # 上部に動画、メニューで種類を選ぶパネル（以前に出したボタンのパネルも引き続き動く）
-    await ctx.send(view=build_ticket_panel_layout(), files=ticket_banner_files())
+    await interaction.channel.send(view=build_ticket_panel_layout(), files=ticket_banner_files())
+    await _reply(interaction, "チケット作成のパネルを出しました。")
 
 
-@bot.command()
-async def ai_memory(ctx):
-    """AIが覚えた質問と答えの一覧（新しい順）。"""
-    if not is_command_owner(ctx.author):
+@bot.tree.command(name="ai記憶", description="AIが覚えた質問と答えの一覧を見る（新しい順）（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+async def ai_memory(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
         return
     entries = _load_knowledge()["entries"]
     if not entries:
-        await ctx.send("AIが覚えた内容はまだありません。")
+        await _reply(interaction, "AIが覚えた内容はまだありません。")
         return
-    lines = [f"🧠 **AIが覚えた内容**（{len(entries)}件・新しい順）　消すときは `!ai_forget 番号`"]
+    lines = [f"🧠 **AIが覚えた内容**（{len(entries)}件・新しい順）　消すときは `/ai忘れる 番号`"]
     for e in reversed(entries[-20:]):
         lines.append(f"**#{e['id']}**　Q：{e['q'][:80]}\n　　A：{e['a'][:120]}")
     text = "\n".join(lines)
     for start in range(0, len(text), 1900):
-        await ctx.send(text[start:start + 1900], allowed_mentions=discord.AllowedMentions.none())
+        await _reply(interaction, text[start:start + 1900])
 
 
-@bot.command()
-async def ai_forget(ctx, entry_id: int):
-    """AIが覚えた内容を1件消す。"""
-    if not is_command_owner(ctx.author):
+@bot.tree.command(name="ai忘れる", description="AIが覚えた内容を1件消す（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.rename(entry_id="番号")
+@app_commands.describe(entry_id="/ai記憶 で出る番号（#のあとの数字）")
+async def ai_forget(interaction: discord.Interaction, entry_id: int):
+    if not await _owner_only(interaction):
         return
     data = _load_knowledge()
     before = len(data["entries"])
     data["entries"] = [e for e in data["entries"] if e["id"] != entry_id]
     if len(data["entries"]) == before:
-        await ctx.send(f"#{entry_id} は見つかりませんでした。")
+        await _reply(interaction, f"#{entry_id} は見つかりませんでした。")
         return
     _save_knowledge()
-    await ctx.send(f"#{entry_id} を消しました。")
+    await _reply(interaction, f"#{entry_id} を消しました。")
 
 
-@bot.command(name="実績")
-async def jisseki(ctx):
-    """チケット内で、お客様に実績の記入をお願いする（スタッフ用）。"""
-    channel = ctx.channel
+@bot.tree.command(name="実績", description="このチケットのお客様に、実績の記入をお願いする（スタッフ用）")
+@app_commands.guild_only()
+async def jisseki(interaction: discord.Interaction):
+    channel = interaction.channel
     owner_id = get_ticket_owner(channel)
-    if owner_id is None or not is_staff(ctx.author):
+    if not is_staff(interaction.user):
+        await _reply(interaction, "このコマンドはスタッフだけが使えます。")
         return
-
-    # 「!実績」の書き込みは消す
-    try:
-        await ctx.message.delete()
-    except discord.HTTPException as error:
-        log_http_error("!実績 の削除", error)
+    if owner_id is None:
+        await _reply(interaction, "このコマンドはチケットの中で使ってください。")
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
 
     # チケットを開いた人にロールを付ける
-    member = await fetch_ticket_owner_member(ctx.guild, owner_id)
-    role = ctx.guild.get_role(JISSEKI_ROLE_ID)
+    member = await fetch_ticket_owner_member(interaction.guild, owner_id)
+    role = interaction.guild.get_role(JISSEKI_ROLE_ID)
     if role is None:
         logger.warning("実績ロール(%s)が見つかりません。", JISSEKI_ROLE_ID)
     elif member is not None and role not in member.roles:
         try:
-            await member.add_roles(role, reason=f"!実績（{ctx.author}）")
+            await member.add_roles(role, reason=f"/実績（{interaction.user}）")
         except discord.HTTPException as error:
             log_http_error("実績ロールの付与", error)
 
-    await safe_send(
+    sent = await safe_send(
         channel,
         "# 依頼が終わりました\n"
         f"<#{JISSEKI_CHANNEL_ID}>ここに実績を記入してください。\n"
@@ -5136,6 +5168,7 @@ async def jisseki(ctx):
         f"<@{owner_id}>",
         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
     )
+    await _reply(interaction, "実績のお願いを出しました。" if sent else "チケットに送れませんでした。もう一度お試しください。")
 
 
 # ---- ガチバの料金表（!料金表 でチャンネルに貼る） ----
@@ -5244,7 +5277,7 @@ def render_price_board(guild_id):
     )
 
 
-# ---- トロ上げ代行の料金表（!貼る トロ） ----
+# ---- トロ上げ代行の料金表（/貼る トロ） ----
 PRICE_BOARD_COLOR_TROPHY = 0xCD7F32   # トロ上げの枠（ブロンズ）
 # (開始, 目標, 目安の料金か)。金額は TROPHY_PRICES から取る
 PRICE_BOARD_TROPHY = [
@@ -5279,7 +5312,7 @@ def render_trophy_board(guild_id):
     )
 
 
-# ---- チート bsre の案内（!貼る bsre） ----
+# ---- チート bsre の案内（/貼る bsre） ----
 BSRE_PRICE = cheat_guide.PRODUCTS["bs"]["price"]   # 証明書込みの料金（チケットと同じ）
 BSRE_VIDEO_PATH = os.path.join(BASE_DIR, "assets", "bsre_video.mp4")   # bsre の避け動画（案内の中に出す）
 BSRE_VIDEO_FILENAME = "bsre_video.mp4"
@@ -5329,7 +5362,7 @@ def render_bsre_board(guild_id):
     )
 
 
-# ---- チート bsクラックの案内（!貼る bsクラック） ----
+# ---- チート bsクラックの案内（/貼る bsクラック） ----
 BSCRACK_PRICE = 5000                  # 証明書込みの料金
 BSCRACK_BODY_PRICE_NOTE = "本体は ¥1,600 もしません"
 
@@ -5369,7 +5402,7 @@ def render_bscrack_board(guild_id):
     )
 
 
-# ---- 招待キャンペーンの案内（!貼る 招待） ----
+# ---- 招待キャンペーンの案内（/貼る 招待） ----
 # 条件：招待された人は初めての注文が150円引き。招待した人は、買ってくれた友達の人数が目標に届くたびに
 # 次の注文で使える割引クーポンを1枚（1人 5%・3人 10%・5人 15%・15人 20%・30人 50%。全部で5枚まで）。
 # 数えるのは、招待した友達の初めての注文だけ（同じ友達が何回買っても1人）。
@@ -5583,7 +5616,7 @@ async def track_invited_member(member):
         if not campaign:
             return
         if len(used) != 1:
-            # 同時に何人も入ったなどで、どのリンクか1つに絞れない（手で付けるときは !招待付け）
+            # 同時に何人も入ったなどで、どのリンクか1つに絞れない（手で付けるときは /招待 付ける）
             logger.warning("誰の招待か1つに絞れませんでした: %s（%s）候補=%s", member, member.id, used)
             return
         code = used[0]
@@ -5644,53 +5677,80 @@ def render_invite_summary(user):
     return "\n".join(lines)
 
 
-@bot.command(name="招待確認")
-async def invite_status_command(ctx, member: discord.Member = None):
-    """!招待確認 [@人]：招待した人数・クーポン・誰の招待で入ったかを見る（オーナー用）。"""
-    if not is_command_owner(ctx.author):
-        return
-    await ctx.send(render_invite_summary(member or ctx.author), allowed_mentions=discord.AllowedMentions.none())
+invite_group = app_commands.Group(
+    name="招待", description="招待キャンペーン（オーナー用）",
+    guild_only=True, default_permissions=discord.Permissions(administrator=True),
+)
+coupon_group = app_commands.Group(
+    name="クーポン", description="招待キャンペーンのクーポン（オーナー用）",
+    guild_only=True, default_permissions=discord.Permissions(administrator=True),
+)
 
 
-@bot.command(name="招待付け")
-async def invite_assign_command(ctx, member: discord.Member, inviter: discord.Member):
-    """!招待付け @入った人 @招待した人：Botが数えられなかった招待を、手で付ける（オーナー用）。"""
-    if not is_command_owner(ctx.author):
+@invite_group.command(name="確認", description="招待した人数・クーポン・誰の招待で入ったかを見る")
+@app_commands.rename(member="人")
+@app_commands.describe(member="見たい人（省略すると自分）")
+async def invite_status_command(interaction: discord.Interaction, member: discord.Member = None):
+    if not await _owner_only(interaction):
         return
-    if invite_store.add_referral(member.id, inviter.id, None, ctx.guild.id, manual=True):
-        await ctx.send(f"{member.mention} さんを {inviter.mention} さんの招待にしました。",
-                       allowed_mentions=discord.AllowedMentions.none())
+    await _reply(interaction, render_invite_summary(member or interaction.user))
+
+
+@invite_group.command(name="付ける", description="Botが数えられなかった招待を、手で付ける")
+@app_commands.rename(member="入った人", inviter="招待した人")
+async def invite_assign_command(interaction: discord.Interaction, member: discord.Member, inviter: discord.Member):
+    if not await _owner_only(interaction):
+        return
+    if invite_store.add_referral(member.id, inviter.id, None, interaction.guild.id, manual=True):
+        await _reply(interaction, f"{member.mention} さんを {inviter.mention} さんの招待にしました。")
     else:
         ref = invite_store.referral_of(member.id)
         why = f"もう <@{ref['inviter_id']}> さんの招待になっています" if ref else "本人どうしは付けられません"
-        await ctx.send(f"付けられませんでした（{why}）。", allowed_mentions=discord.AllowedMentions.none())
+        await _reply(interaction, f"付けられませんでした（{why}）。")
 
 
-@bot.command(name="クーポン付与")
-async def coupon_grant_command(ctx, member: discord.Member, percent: int):
-    """!クーポン付与 @人 割引%：クーポンを手で渡す（オーナー用）。"""
-    if not is_command_owner(ctx.author):
-        return
-    if not 1 <= percent <= 100:
-        await ctx.send("割引は 1〜100 の数字で入れてください。")
+@coupon_group.command(name="渡す", description="クーポンを手で渡す")
+@app_commands.rename(member="人", percent="割引")
+@app_commands.describe(percent="何%引きのクーポンか（1〜100）")
+async def coupon_grant_command(interaction: discord.Interaction, member: discord.Member,
+                               percent: app_commands.Range[int, 1, 100]):
+    if not await _owner_only(interaction):
         return
     coupon = invite_store.grant_coupon(member.id, percent, reason="スタッフから")
-    await ctx.send(f"{member.mention} さんに {percent}%OFFクーポン（`{coupon['id']}`）を渡しました。",
-                   allowed_mentions=discord.AllowedMentions.none())
+    await _reply(interaction, f"{member.mention} さんに {percent}%OFFクーポン（`{coupon['id']}`）を渡しました。")
 
 
-@bot.command(name="クーポン削除")
-async def coupon_remove_command(ctx, member: discord.Member, coupon_id: str):
-    """!クーポン削除 @人 クーポンID：クーポンを消す（オーナー用）。"""
-    if not is_command_owner(ctx.author):
+@coupon_group.command(name="消す", description="クーポンを消す")
+@app_commands.rename(member="人", coupon_id="クーポン")
+@app_commands.describe(coupon_id="消すクーポン（人を選ぶと候補が出ます）")
+async def coupon_remove_command(interaction: discord.Interaction, member: discord.Member, coupon_id: str):
+    if not await _owner_only(interaction):
         return
     if invite_store.remove_coupon(member.id, coupon_id.strip().upper()):
-        await ctx.send(f"クーポン `{coupon_id.upper()}` を消しました。")
+        await _reply(interaction, f"クーポン `{coupon_id.upper()}` を消しました。")
     else:
-        await ctx.send(f"クーポン `{coupon_id.upper()}` は見つかりませんでした。")
+        await _reply(interaction, f"クーポン `{coupon_id.upper()}` は見つかりませんでした。")
 
 
-# ---- !貼る <名前> でチャンネルに貼るもの ----
+@coupon_remove_command.autocomplete("coupon_id")
+async def _coupon_id_autocomplete(interaction: discord.Interaction, current: str):
+    member = getattr(interaction.namespace, "人", None)
+    if member is None:
+        return []
+    choices = []
+    for coupon in invite_store.coupons_of(member.id):
+        used = "（使用済み）" if coupon.get("used_at") else ""
+        label = f"{coupon['percent']}%OFF　{coupon.get('reason') or ''}{used}　ID {coupon['id']}"
+        if current.upper() in label.upper():
+            choices.append(app_commands.Choice(name=label[:100], value=coupon["id"]))
+    return choices[:25]
+
+
+bot.tree.add_command(invite_group)
+bot.tree.add_command(coupon_group)
+
+
+# ---- /貼る <名前> でチャンネルに貼るもの ----
 # 新しく貼るものを増やすときは、ここに「名前: (作る関数（サーバーIDを受け取る）, 添付ファイルを返す関数)」を足す
 POST_BOARDS = {
     "ガチバ": (render_price_board, ticket_banner_files),     # ガチバ（代行・同行）の料金表（上に動画）
@@ -5701,39 +5761,43 @@ POST_BOARDS = {
 }
 
 
-@bot.command(name="貼る", aliases=["post"])
-async def post_board(ctx, *, name: str = ""):
-    """!貼る <名前> で、決まった案内をこのチャンネルに貼る（オーナー用）。"""
-    if not is_command_owner(ctx.author) or ctx.guild is None:
+@bot.tree.command(name="貼る", description="決まった案内（料金表など）をこのチャンネルに貼る（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.rename(name="案内")
+@app_commands.describe(name="貼る案内")
+@app_commands.choices(name=[app_commands.Choice(name=key, value=key) for key in POST_BOARDS])
+async def post_board(interaction: discord.Interaction, name: app_commands.Choice[str]):
+    if not await _owner_only(interaction):
         return
-    try:
-        await ctx.message.delete()
-    except discord.HTTPException as error:
-        log_http_error("!貼る の削除", error)
-
-    board = POST_BOARDS.get(name.strip())
+    board = POST_BOARDS.get(name.value)
     if board is None:
-        names = "\n".join(f"・`!貼る {key}`" for key in POST_BOARDS)
-        head = f"「{name.strip()}」は見つかりません。\n" if name.strip() else ""
-        await safe_send(ctx.channel, f"{head}貼れるもの：\n{names}\n-# このメッセージは15秒後に消えます", delete_after=15)
+        await _reply(interaction, f"「{name.value}」は見つかりません。")
         return
+    await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         builder, files = board
-        await ctx.send(view=builder(ctx.guild.id), files=files() if files else [])
+        await interaction.channel.send(view=builder(interaction.guild.id), files=files() if files else [])
     except discord.HTTPException as error:
-        log_http_error(f"!貼る {name} の送信", error)
-
-
-@bot.command()
-async def order_panel(ctx):
-    """チケット内に受付パネルを出し直す（スタッフ用）。"""
-    if not is_command_owner(ctx.author):
+        log_http_error(f"/貼る {name.value} の送信", error)
+        await _reply(interaction, "貼れませんでした。ログを確認してください。")
         return
-    owner_id = get_ticket_owner(ctx.channel)
+    await _reply(interaction, f"「{name.value}」を貼りました。")
+
+
+@bot.tree.command(name="注文パネル", description="このチケットに注文の受付パネルを出し直す（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+async def order_panel(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
+        return
+    owner_id = get_ticket_owner(interaction.channel)
     if owner_id is None:
-        await ctx.send("このコマンドはチケット内で使用してください。")
+        await _reply(interaction, "このコマンドはチケットの中で使ってください。")
         return
-    await send_order_panel(ctx.channel, owner_id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    await send_order_panel(interaction.channel, owner_id)
+    await _reply(interaction, "注文の受付パネルを出し直しました。")
 
 
 # ==========================================
