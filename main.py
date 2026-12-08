@@ -22,6 +22,7 @@ from anti_nuke import setup_anti_nuke
 import cheat_guide
 import ai_support
 import data_backup
+import invite_campaign
 
 
 # ==========================================
@@ -262,11 +263,11 @@ intents.members = True
 class SupportBot(commands.Bot):
     async def setup_hook(self):
         # 再起動でファイルが消えていたら、DMのバックアップから注文・AIの学習データを戻す
-        global _order_store, _ai_knowledge, _invite_store
+        global _order_store, _ai_knowledge
         await data_store.restore()
         _order_store = None
         _ai_knowledge = None
-        _invite_store = None
+        invite_store.reset()
 
         self.add_view(TicketPanel())
         self.add_view(OpenTicketView())
@@ -1335,10 +1336,45 @@ def cheat_fixed_price(state):
     return product.get("price")
 
 
-def order_amount(state):
+def order_base_amount(state):
+    """割引の前の金額。"""
     if state["answers"].get("category") == "cheat":
         return state["answers"].get("amount") or cheat_fixed_price(state)
     return order_quote(state)
+
+
+def order_amount(state):
+    """お客様が払う金額（注文を確定したときに決めた招待の割引を当てたあと）。"""
+    return invite_campaign.apply_discount(order_base_amount(state), (state.get("meta") or {}).get("discount"))
+
+
+def draft_discount(state):
+    """確定前の確認画面で当てる割引（招待された人の初回割引・選んだクーポン）。なければ None。"""
+    if order_base_amount(state) is None:
+        return None   # 金額が決まっていない注文には割引を当てない
+    return invite_store.discount_for(
+        state["owner_id"], state["order_id"], state["answers"].get("category"),
+        (state.get("meta") or {}).get("coupon_choice"),
+    )
+
+
+def discount_notes(base, discount):
+    """割引の内訳（例：🎁 招待特典 −¥150）。"""
+    notes = []
+    if discount and discount.get("referral"):
+        notes.append(f"🎁 招待特典 −¥{discount['referral']:,}")
+    if discount and discount.get("coupon_id"):
+        notes.append(f"🎟️ {discount['coupon_percent']}%OFFクーポン −¥{invite_campaign.coupon_off(base, discount):,}")
+    return notes
+
+
+def _price_text(label, base, discount):
+    """金額の表示。割引があれば、元の金額に線を引いて内訳を出す。"""
+    if base is None or not invite_campaign.has_discount(discount):
+        return _price_block(label, base)
+    total = invite_campaign.apply_discount(base, discount)
+    return (f"-# {label}　~~¥{base:,}~~\n## ¥{total:,}\n-# "
+            + "　·　".join(discount_notes(base, discount)))
 
 
 def _summary_lines(state):
@@ -1570,12 +1606,16 @@ def render_confirm(state):
         _text("\n".join([f"区分　**{order_title(state)}**"] + _summary_lines(state))),
         _sep(),
     ]
+    discount = draft_discount(state)
     if fixed_price:
-        items.append(_text(_price_block("合計", fixed_price) + "\n-# 証明書込み　·　チート本体はご自身で購入していただきます"))
+        items.append(_text(_price_text("合計", fixed_price, discount) + "\n-# 証明書込み　·　チート本体はご自身で購入していただきます"))
     elif is_cheat:
         items.append(_text("-# 料金\n### スタッフが個別にご案内します\n-# 送信後、このチケットで金額をご案内します"))
     else:
-        items.append(_text(_price_block("合計", order_quote(state))))
+        items.append(_text(_price_text("合計", order_quote(state), discount)))
+    coupon_select = _coupon_select(state)
+    if coupon_select is not None:
+        items.append(_row(coupon_select))
     options = []
     for step in step_sequence(state)[:-1]:
         if step == "start":
@@ -1599,6 +1639,27 @@ def render_confirm(state):
     ))
     items.append(_footer(state))
     return _layout(*items)
+
+
+def _coupon_select(state):
+    """確認画面の「クーポンを使う」。使えるクーポンがなければ None。"""
+    if (state["answers"].get("category") not in invite_campaign.DISCOUNT_CATEGORIES
+            or order_base_amount(state) is None):
+        return None
+    coupons = invite_store.available_coupons(state["owner_id"], state["order_id"])
+    if not coupons:
+        return None
+    chosen = (state.get("meta") or {}).get("coupon_choice")
+    # 選ぶ前は何も選んでいない形にして、「🎟️ クーポンを使う（◯枚あります）」を見せる
+    options = [discord.SelectOption(label="クーポンを使わない", value="none", emoji="➖")]
+    for coupon in coupons[:24]:
+        options.append(discord.SelectOption(
+            label=f"{coupon['percent']}%OFFクーポン", value=coupon["id"], emoji="🎟️",
+            description=(coupon.get("reason") or "招待キャンペーン")[:90], default=coupon["id"] == chosen,
+        ))
+    return discord.ui.Select(
+        custom_id="ord:cpn", placeholder=f"🎟️ クーポンを使う（{len(coupons)}枚あります）", options=options,
+    )
 
 
 def paypay_link_for(amount):
@@ -1638,11 +1699,12 @@ def render_status(state):
     range_text = _range_text(state)
 
     def price_text():
+        discount = (state.get("meta") or {}).get("discount")
         if cheat_fixed_price(state):
-            return _price_block("お支払い金額", cheat_fixed_price(state))
+            return _price_text("お支払い金額", cheat_fixed_price(state), discount)
         if is_cheat:
             return "-# お支払い金額\n### スタッフがご案内した金額\n-# 金額の案内を受けてからお支払いください"
-        return _price_block("お支払い金額", order_quote(state))
+        return _price_text("お支払い金額", order_quote(state), discount)
 
     if status == "payment_select":
         items = [
@@ -2286,11 +2348,19 @@ def build_staff_embed(state, ticket_channel, title, panel_url=None, handled_by=N
             value=box(text or EMPTY),
             inline=key not in ("note", "detail"),
         )
+    discount = (state.get("meta") or {}).get("discount")
     if state["answers"].get("category") in ("boost", "middle"):
-        price = order_quote(state)
+        price = order_amount(state)
         embed.add_field(
             name="金額",
             value=box(f"¥ {price:,}" if price is not None else EMPTY),
+            inline=False,
+        )
+    if invite_campaign.has_discount(discount):
+        base = order_base_amount(state)
+        embed.add_field(
+            name="招待の割引",
+            value=box(f"{' / '.join(discount_notes(base, discount))}（元の金額 ¥{base:,}）"),
             inline=False,
         )
         embed.add_field(
@@ -2541,7 +2611,7 @@ async def handle_customer_action(interaction, parts):
         return
 
     # ---- 入力中のみ許可する操作 ----
-    draft_actions = {"set", "sel", "open", "modal", "back", "next", "edit", "submit"}
+    draft_actions = {"set", "sel", "open", "modal", "back", "next", "edit", "submit", "cpn"}
     if action in draft_actions and state["status"] != "draft":
         await _ephemeral(interaction, "この注文はすでに確定しています。")
         return
@@ -2668,10 +2738,32 @@ async def handle_customer_action(interaction, parts):
             return await _ephemeral(interaction, "変更できない項目です。")
         return await _show(interaction, state, step, "c", new_page=True)
 
+    if action == "cpn":            # ord:cpn（確認画面の「クーポンを使う」）
+        values = (interaction.data or {}).get("values") or []
+        choice = values[0] if values else "none"
+        meta = state.setdefault("meta", {})
+        if choice == "none":
+            meta.pop("coupon_choice", None)
+        elif any(c["id"] == choice for c in invite_store.available_coupons(owner_id, state["order_id"])):
+            meta["coupon_choice"] = choice
+        else:
+            meta.pop("coupon_choice", None)
+            await _show(interaction, state, "confirm")
+            return await _ephemeral(interaction, "このクーポンは使えなくなっています。")
+        return await _show(interaction, state, "confirm")
+
     if action == "submit":
         if first_incomplete(state) != "confirm":
             return await _ephemeral(interaction, "未入力の項目があります。")
         is_cheat = state["answers"].get("category") == "cheat"
+        # 招待の割引（初回割引・選んだクーポン）を、この注文の分として押さえる
+        discount = draft_discount(state)
+        if discount:
+            if not invite_store.reserve(owner_id, state["order_id"], discount):
+                state.setdefault("meta", {}).pop("coupon_choice", None)
+                await _show(interaction, state, "confirm")
+                return await _ephemeral(interaction, "割引・クーポンが使えなくなっていました。金額を確かめて、もう一度「注文を確定」を押してください。")
+            state.setdefault("meta", {})["discount"] = discount
         # 注文内容を確定し、確認画面を消してお支払いの画面を出す
         state["status"] = "payment_select"
         state.setdefault("meta", {})["submitted_at"] = time.time()
@@ -2740,6 +2832,7 @@ async def handle_customer_action(interaction, parts):
             return await _ephemeral(interaction, "現在の状態ではキャンセルできません。")
         state["status"] = "cancelled"
         await _show(interaction, state)
+        invite_store.release(owner_id, state["order_id"])   # 押さえていた割引・クーポンを戻す
         # チートは相談送信時点でスタッフへ通知済みのため、支払い前の取消も知らせる。
         if state["answers"].get("category") == "cheat" and not cheat_fixed_price(state):
             staff_knows = previous in ("payment_select", "submitted")
@@ -2955,8 +3048,8 @@ async def handle_customer_paypay_action(interaction, parts):
             is_cheat = state["answers"].get("category") == "cheat"
             fixed_price = cheat_fixed_price(state)
             if fixed_price:
-                price = fixed_price
-                state["answers"]["amount"] = price  # 実績に載せる金額として記録
+                state["answers"]["amount"] = fixed_price  # 実績に載せる金額として記録（割引の前）
+                price = order_amount(state)               # 招待の割引を当てたあと
             elif is_cheat:
                 price = parse_yen_amount(submitted_values.get("paypay_amount"))
                 if price is None:
@@ -2966,7 +3059,8 @@ async def handle_customer_paypay_action(interaction, parts):
                     )
                 state["answers"]["amount"] = price  # 実績に載せる金額として記録
             else:
-                price = order_quote(state)
+                price = order_amount(state)   # 招待の割引を当てたあと
+            discount = state.get("meta", {}).get("discount")
             recipient_ids = paypay_recipient_ids(state)
             is_middle = state["answers"].get("category") == "middle"
             category_label = CATEGORY_LABELS.get(state["answers"].get("category"), EMPTY)
@@ -2993,6 +3087,9 @@ async def handle_customer_paypay_action(interaction, parts):
                 )
                 if price is not None:
                     dm_text += f"金額：¥{price:,}" + ("（お客様の申告額）\n" if is_cheat and not fixed_price else "\n")
+                    if invite_campaign.has_discount(discount):
+                        base = order_base_amount(state)
+                        dm_text += f"割引：{' / '.join(discount_notes(base, discount))}（元の金額 ¥{base:,}）\n"
                     if state["answers"].get("category") == "boost":
                         dm_text += f"2割：¥{boost_share(price):,}\n"
                 if partner_id:
@@ -3216,10 +3313,20 @@ async def apply_status_change(channel, panel, state, new_status):
         state.setdefault("meta", {})["done_at"] = time.time()
         return await repost_panel(channel, panel, state)
 
+    credited = None
     if new_status == "paid":
         # 週の売上まとめは、入金を確認した日で数える
         state.setdefault("meta", {}).setdefault("paid_at", time.time())
+        # 招待キャンペーン：割引を使ったことにし、招待された人の初めての注文なら招待した人に数える
+        credited = invite_store.on_paid(
+            state["owner_id"], state["order_id"], state["answers"].get("category"),
+            state["meta"].get("discount"),
+        )
+    elif new_status == "cancelled":
+        invite_store.release(state["owner_id"], state["order_id"])   # 押さえていた割引・クーポンを戻す
     panel = await edit_panel(panel, state)
+    if credited:
+        asyncio.create_task(notify_inviter(credited, state["owner_id"]))
     if new_status == "paid":
         if needs_login:
             # 代行はログインに必要なメールアドレスと認証コードをお願いする（同行・献上はログインしない）
@@ -4390,6 +4497,8 @@ data_store = data_backup.DataBackup(
     NUKE_BACKUP_USER_ID,
     {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH, "invites": INVITE_STORE_PATH},
 )
+# 招待キャンペーンの記録（誰の招待で入ったか・クーポン）。書き換えたらDMにもバックアップする
+invite_store = invite_campaign.InviteStore(INVITE_STORE_PATH, on_save=lambda: data_store.schedule())
 
 
 AI_MUTE_KEEP_DAYS = 60          # 止めたチケットの記録を残す日数（チケットはその前に消えている）
@@ -4667,6 +4776,10 @@ async def start_ai_purchase(channel, owner_id, product, device):
             if first_incomplete(state) != "confirm" or not cheat_fixed_price(state):
                 return False
             state.setdefault("meta", {})["submitted_at"] = time.time()
+            # 確認画面を通らないので、クーポンは選べない。招待された人の初回割引だけ当てる
+            discount = invite_store.discount_for(owner_id, state["order_id"], "cheat")
+            if discount and invite_store.reserve(owner_id, state["order_id"], discount):
+                state["meta"]["discount"] = discount
         elif state["status"] == "submitted" and answers.get("payment") == "paypay":
             pass  # もう入力画面になっている → 下に出し直す
         elif state["status"] != "payment_select":
@@ -5261,9 +5374,9 @@ def render_bscrack_board(guild_id):
 # 次の注文で使える割引クーポンを1枚（1人 5%・3人 10%・5人 15%・15人 20%・30人 50%。全部で5枚まで）。
 # 数えるのは、招待した友達の初めての注文だけ（同じ友達が何回買っても1人）。
 # クーポンは1回の注文で1枚まで。代行・チートの両方に使える。期間限定（終わる日は予告しない）
-INVITE_NEW_MEMBER_DISCOUNT = 150
-# (絵文字, 買ってくれた友達の人数, その人数に届いたときにもらえるクーポンの割引%)
-INVITE_MILESTONES = [("👤", 1, 5), ("👥", 3, 10), ("⭐", 5, 15), ("💎", 15, 20), ("👑", 30, 50)]
+# 金額・目標の人数は invite_campaign.py にまとめてある
+INVITE_NEW_MEMBER_DISCOUNT = invite_campaign.NEW_MEMBER_DISCOUNT
+INVITE_MILESTONES = invite_campaign.MILESTONES
 INVITE_ICON_BASE = "https://raw.githubusercontent.com/san0701533-stack/discord-bot/main/assets/icons"
 
 
@@ -5328,7 +5441,6 @@ def render_invite_board(guild_id):
 # ---- 招待リンクを作るボタン（inv:create） ----
 INVITE_CREATE_ID = "inv:create"
 invite_create_locks = defaultdict(asyncio.Lock)
-_invite_store = None
 
 
 def _invite_link_button():
@@ -5337,41 +5449,9 @@ def _invite_link_button():
     )
 
 
-def _load_invite_store():
-    """{"links": {招待コード: {"user_id", "guild_id", "channel_id", "created"}}}"""
-    global _invite_store
-    if _invite_store is None:
-        try:
-            with open(INVITE_STORE_PATH, encoding="utf-8") as f:
-                _invite_store = json.load(f)
-        except FileNotFoundError:
-            _invite_store = {}
-        except (OSError, ValueError) as error:
-            logger.error("招待リンクの記録の読み込みに失敗しました: %s", error)
-            _invite_store = {}
-        _invite_store.setdefault("links", {})
-    return _invite_store
-
-
-def _save_invite_store():
-    data = _load_invite_store()
-    try:
-        os.makedirs(os.path.dirname(INVITE_STORE_PATH), exist_ok=True)
-        tmp = INVITE_STORE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-        os.replace(tmp, INVITE_STORE_PATH)
-    except OSError as error:
-        logger.error("招待リンクの記録の保存に失敗しました: %s", error)
-        return
-    data_store.schedule()
-
-
 async def _existing_invite_url(guild, user_id):
     """その人がもう持っている招待リンク（サーバーで消されていたら使わない）。"""
-    for code, info in list(_load_invite_store()["links"].items()):
-        if info.get("guild_id") != guild.id or info.get("user_id") != user_id:
-            continue
+    for code in invite_store.links_of(guild.id, user_id):
         try:
             invite = await bot.fetch_invite(code, with_counts=False)
         except discord.NotFound:
@@ -5412,13 +5492,7 @@ async def handle_invite_create(interaction):
             except discord.Forbidden:
                 logger.warning("招待リンクを作れませんでした（Botに「招待を作成」の権限が必要です）: #%s", channel)
                 return await _ephemeral(interaction, "招待リンクを作れませんでした。お手数ですが、スタッフにお知らせください。")
-            _load_invite_store()["links"][invite.code] = {
-                "user_id": user.id,
-                "guild_id": guild.id,
-                "channel_id": channel.id,
-                "created": time.time(),
-            }
-            _save_invite_store()
+            invite_store.add_link(invite.code, user.id, guild.id, channel.id)
             url = invite.url
             logger.info("招待リンクを作りました: %s（%s）→ %s", user, user.id, invite.code)
     await _ephemeral(interaction, render_invite_link_reply(url))
@@ -5438,6 +5512,182 @@ async def on_invite_interaction(interaction):
     except Exception as error:
         log_unexpected_error("招待リンクの作成", error)
         await _ephemeral(interaction, "エラーが発生しました。スタッフにお問い合わせください。")
+
+
+# ---- 誰の招待で入ったかを数える ----
+# Discord は「どの招待リンクで入ったか」を教えてくれないので、招待リンクの使われた回数を
+# 覚えておき、人が入ったときに回数が増えたリンクを探す（Botに「サーバー管理」の権限が必要）。
+invite_uses = {}                               # サーバーID → {招待コード: 使われた回数}
+invite_join_locks = defaultdict(asyncio.Lock)
+_invite_permission_warned = set()
+
+
+async def refresh_invite_uses(guild):
+    """サーバーの招待リンクの、使われた回数を読み直す。読めなければ None。"""
+    try:
+        invites = await guild.invites()
+    except discord.Forbidden:
+        if guild.id not in _invite_permission_warned:
+            _invite_permission_warned.add(guild.id)
+            logger.warning("招待リンクを読めません（Botに「サーバー管理」の権限が必要です）。招待キャンペーンの人数を数えられません: %s", guild.name)
+        return None
+    except discord.HTTPException as error:
+        log_http_error("招待リンクの読み込み", error)
+        return None
+    _invite_permission_warned.discard(guild.id)
+    uses = {invite.code: invite.uses or 0 for invite in invites}
+    invite_uses[guild.id] = uses
+    return uses
+
+
+def member_has_paid_order(user_id):
+    """前に入金まで進んだ注文があるか（いったん抜けて招待リンクで入り直した人を、新しい人として数えない）。"""
+    for entry in _load_order_store().values():
+        state = entry.get("state") or {}
+        if state.get("owner_id") == user_id and (
+                state.get("status") in ("paid", "done") or (state.get("meta") or {}).get("paid_at")):
+            return True
+    return False
+
+
+@bot.listen("on_ready")
+async def cache_invite_uses():
+    for guild in bot.guilds:
+        await refresh_invite_uses(guild)
+
+
+@bot.listen("on_invite_create")
+async def on_campaign_invite_create(invite):
+    if invite.guild is not None:
+        invite_uses.setdefault(invite.guild.id, {})[invite.code] = invite.uses or 0
+
+
+@bot.listen("on_invite_delete")
+async def on_campaign_invite_delete(invite):
+    if invite.guild is not None:
+        invite_uses.get(invite.guild.id, {}).pop(invite.code, None)
+
+
+@bot.listen("on_member_join")
+async def track_invited_member(member):
+    if member.bot:
+        return
+    guild = member.guild
+    async with invite_join_locks[guild.id]:
+        before = invite_uses.get(guild.id)
+        after = await refresh_invite_uses(guild)
+        if before is None or after is None:
+            return
+        used = [code for code, count in after.items() if count > before.get(code, 0)]
+        campaign = [code for code in used if invite_store.link_owner(code)]
+        if not campaign:
+            return
+        if len(used) != 1:
+            # 同時に何人も入ったなどで、どのリンクか1つに絞れない（手で付けるときは !招待付け）
+            logger.warning("誰の招待か1つに絞れませんでした: %s（%s）候補=%s", member, member.id, used)
+            return
+        code = used[0]
+        inviter_id = invite_store.link_owner(code)
+        if member_has_paid_order(member.id):
+            logger.info("前に注文したことのある人なので、招待には数えません: %s（%s）", member, member.id)
+            return
+        if invite_store.add_referral(member.id, inviter_id, code, guild.id):
+            logger.info("招待で参加: %s（%s）← 招待した人 %s（リンク %s）", member, member.id, inviter_id, code)
+
+
+async def notify_inviter(credited, friend_id):
+    """招待した友達が初めて注文したことを、招待した人にDMで知らせる。"""
+    inviter_id, count = credited["inviter_id"], credited["count"]
+    lines = [
+        "🎉 **招待した友達が初めて注文してくれました！**",
+        f"<@{friend_id}> さん　·　買ってくれた友達：**{count}人**",
+    ]
+    for coupon in credited.get("coupons") or []:
+        lines.append(f"🎟️ **{coupon['percent']}%OFFクーポン**をゲット！（{coupon['reason']}）\n"
+                     "-# 次の注文の確認画面で「クーポンを使う」から選べます")
+    upcoming = invite_campaign.next_milestone(count)
+    if upcoming:
+        need, percent = upcoming
+        lines.append(f"-# あと{need - count}人で **{percent}%OFFクーポン**")
+    else:
+        lines.append("-# すべての目標を達成しました👑")
+    try:
+        user = bot.get_user(inviter_id) or await bot.fetch_user(inviter_id)
+        await user.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        log_http_error("招待した人へのお知らせ", error)
+    logger.info("招待した人に数えました: %s ← %s（%s人目）クーポン=%s", inviter_id, friend_id, count,
+                [c["percent"] for c in credited.get("coupons") or []])
+
+
+# ---- 招待キャンペーンのコマンド（オーナー用） ----
+
+def render_invite_summary(user):
+    info = invite_store.summary(user.id)
+    lines = [f"📊 **{user.display_name} さんの招待**"]
+    ref = info["referral"]
+    if ref:
+        state = "初回割引 使用済み" if ref.get("discount_used_at") else ("注文済み" if ref.get("bought_at") else "初回割引 未使用")
+        lines.append(f"招待してくれた人：<@{ref['inviter_id']}>（{state}）")
+    lines.append(f"招待で入った友達：**{info['joined']}人**　·　そのうち買ってくれた友達：**{info['bought']}人**")
+    if info["next"]:
+        need, percent = info["next"]
+        lines.append(f"-# あと{need - info['bought']}人で {percent}%OFFクーポン")
+    if info["available"]:
+        lines.append("使えるクーポン：" + "、".join(
+            f"`{c['id']}` {c['percent']}%OFF" + ("（注文で使う予定）" if c.get("order_id") else "")
+            for c in info["available"]))
+    else:
+        lines.append("使えるクーポン：なし")
+    if info["used"]:
+        lines.append(f"-# 使ったクーポン：{len(info['used'])}枚")
+    return "\n".join(lines)
+
+
+@bot.command(name="招待確認")
+async def invite_status_command(ctx, member: discord.Member = None):
+    """!招待確認 [@人]：招待した人数・クーポン・誰の招待で入ったかを見る（オーナー用）。"""
+    if not is_command_owner(ctx.author):
+        return
+    await ctx.send(render_invite_summary(member or ctx.author), allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.command(name="招待付け")
+async def invite_assign_command(ctx, member: discord.Member, inviter: discord.Member):
+    """!招待付け @入った人 @招待した人：Botが数えられなかった招待を、手で付ける（オーナー用）。"""
+    if not is_command_owner(ctx.author):
+        return
+    if invite_store.add_referral(member.id, inviter.id, None, ctx.guild.id, manual=True):
+        await ctx.send(f"{member.mention} さんを {inviter.mention} さんの招待にしました。",
+                       allowed_mentions=discord.AllowedMentions.none())
+    else:
+        ref = invite_store.referral_of(member.id)
+        why = f"もう <@{ref['inviter_id']}> さんの招待になっています" if ref else "本人どうしは付けられません"
+        await ctx.send(f"付けられませんでした（{why}）。", allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.command(name="クーポン付与")
+async def coupon_grant_command(ctx, member: discord.Member, percent: int):
+    """!クーポン付与 @人 割引%：クーポンを手で渡す（オーナー用）。"""
+    if not is_command_owner(ctx.author):
+        return
+    if not 1 <= percent <= 100:
+        await ctx.send("割引は 1〜100 の数字で入れてください。")
+        return
+    coupon = invite_store.grant_coupon(member.id, percent, reason="スタッフから")
+    await ctx.send(f"{member.mention} さんに {percent}%OFFクーポン（`{coupon['id']}`）を渡しました。",
+                   allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.command(name="クーポン削除")
+async def coupon_remove_command(ctx, member: discord.Member, coupon_id: str):
+    """!クーポン削除 @人 クーポンID：クーポンを消す（オーナー用）。"""
+    if not is_command_owner(ctx.author):
+        return
+    if invite_store.remove_coupon(member.id, coupon_id.strip().upper()):
+        await ctx.send(f"クーポン `{coupon_id.upper()}` を消しました。")
+    else:
+        await ctx.send(f"クーポン `{coupon_id.upper()}` は見つかりませんでした。")
 
 
 # ---- !貼る <名前> でチャンネルに貼るもの ----
