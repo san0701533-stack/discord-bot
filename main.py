@@ -5547,6 +5547,128 @@ async def on_invite_interaction(interaction):
         await _ephemeral(interaction, "エラーが発生しました。スタッフにお問い合わせください。")
 
 
+# ---- 「クーポンを見る」（専用チャンネルの案内と、押した人にだけ見える画面） ----
+COUPON_VIEW_ID = "cpn:view"         # 案内の「自分のクーポンを見る」
+COUPON_REFRESH_ID = "cpn:refresh"   # 自分の画面の「更新」
+
+
+def render_coupon_panel(guild_id):
+    """専用チャンネルに置く案内（/貼る クーポン）。"""
+    return _layout(
+        _head(
+            "-# R S G Y　　/　　C O U P O N",
+            "# 🎟️ クーポン・招待の確認",
+            "ボタンを押すと、**あなただけに**クーポンと招待の成績が表示されます。",
+        ),
+        _sep(),
+        _icon_section(
+            "### 🎁 招待するともらえるクーポン\n"
+            f"{_invite_milestone_lines()}\n"
+            "-# 買ってくれた友達の人数が目標に届くたびに1枚",
+            "gift",
+        ),
+        _row(
+            discord.ui.Button(label="自分のクーポンを見る", emoji="🎟️", style=discord.ButtonStyle.primary,
+                              custom_id=COUPON_VIEW_ID),
+            _invite_link_button(),
+        ),
+        _sep(),
+        _text("-# 表示はあなたにしか見えません　·　クーポンは注文の確認画面で使えます"),
+    )
+
+
+def _coupon_state_text(coupon):
+    if coupon.get("used_at"):
+        return "*使用済み*"
+    if coupon.get("order_id"):
+        return "🕒 *注文で使う予定*"
+    return "🎟️ **使えます**"
+
+
+def render_coupon_view(user):
+    """押した人にだけ見せる、招待のロードマップとクーポン（B：ロードマップ型）。"""
+    info = invite_store.summary(user.id)
+    bought = info["bought"]
+    upcoming = info["next"]
+    coupons = invite_store.coupons_of(user.id)
+    by_milestone = {c.get("milestone"): c for c in coupons if c.get("milestone")}
+
+    lines = []
+    for _, need, percent in INVITE_MILESTONES:
+        coupon = by_milestone.get(need)
+        fire = "　🔥" if need == INVITE_MILESTONES[-1][1] else ""
+        if coupon and not coupon.get("used_at"):
+            lines.append(f"✅　**{need}人**　**{percent}%OFF**　→　{_coupon_state_text(coupon)}")
+        elif coupon:
+            lines.append(f"✅　{need}人　{percent}%OFF　→　{_coupon_state_text(coupon)}")
+        elif bought >= need:
+            lines.append(f"✅　{need}人　{percent}%OFF")
+        elif upcoming and need == upcoming[0]:
+            lines.append(f"⏳　**{need}人**　**{percent}%OFF**　→　あと **{need - bought}人**{fire}")
+        else:
+            lines.append(f"🔒　{need}人　{percent}%OFF{fire}")
+
+    # 目標とは別にもらったクーポン（スタッフから渡したものなど）
+    extra = [c for c in coupons if not c.get("milestone") and not c.get("used_at")]
+    extra_text = ""
+    if extra:
+        extra_text = "\n### 🎟️ ほかのクーポン\n" + "\n".join(
+            f"**{c['percent']}%OFF**　{c.get('reason') or ''}　→　{_coupon_state_text(c)}" for c in extra)
+
+    items = [
+        _head(
+            "-# R S G Y　　/　　R O A D M A P",
+            "# 🗺️ 招待ロードマップ",
+            f"-# {user.display_name} さん専用の画面です（ほかの人には見えません）",
+        ),
+        _sep(),
+        _icon_section(
+            f"-# 買ってくれた友達\n# {bought}人\n-# 招待で入った友達は {info['joined']}人",
+            "duo",
+        ),
+        _sep(),
+        _text("\n".join(lines) + extra_text),
+    ]
+    if invite_store.referral_discount_available(user.id):
+        items += [_sep(), _text(
+            f"🎁 **招待特典**：初めての注文が **{INVITE_NEW_MEMBER_DISCOUNT}円引き**（使えます）\n"
+            "-# 注文の確認画面で自動で引かれます"
+        )]
+    items.append(_sep())
+    if info["joined"] == 0:
+        items.append(_text("-# まだ招待した友達はいません。下のボタンで招待リンクを作って、友達に送ってみてください"))
+    else:
+        items.append(_text("-# 🎟️ のクーポンは、注文の確認画面の「クーポンを使う」から選べます"))
+    items.append(_row(
+        discord.ui.Button(label="自分の招待リンク", emoji="🔗", style=discord.ButtonStyle.success,
+                          custom_id=INVITE_CREATE_ID),
+        discord.ui.Button(label="更新", emoji="🔄", style=discord.ButtonStyle.secondary, custom_id=COUPON_REFRESH_ID),
+    ))
+    return _layout(*items)
+
+
+@bot.listen("on_interaction")
+async def on_coupon_view_interaction(interaction):
+    if interaction.type != discord.InteractionType.component:
+        return
+    custom_id = (interaction.data or {}).get("custom_id")
+    if custom_id not in (COUPON_VIEW_ID, COUPON_REFRESH_ID):
+        return
+    try:
+        view = render_coupon_view(interaction.user)
+        if custom_id == COUPON_REFRESH_ID:
+            await interaction.response.edit_message(view=view)   # 自分の画面をその場で新しくする
+        else:
+            await interaction.response.send_message(view=view, ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        log_http_error("クーポンの画面", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("クーポンの画面", error)
+        await _ephemeral(interaction, "エラーが発生しました。スタッフにお問い合わせください。")
+
+
 # ---- 誰の招待で入ったかを数える ----
 # Discord は「どの招待リンクで入ったか」を教えてくれないので、招待リンクの使われた回数を
 # 覚えておき、人が入ったときに回数が増えたリンクを探す（Botに「サーバー管理」の権限が必要）。
@@ -5758,6 +5880,7 @@ POST_BOARDS = {
     "bsre": (render_bsre_board, bsre_video_files),          # チート bsre の案内（中に避け動画）
     "bsクラック": (render_bscrack_board, None),              # チート bsクラックの案内（文だけ。動画は別で貼る）
     "招待": (render_invite_board, None),                     # 期間限定の招待キャンペーンの案内
+    "クーポン": (render_coupon_panel, None),                 # 「自分のクーポンを見る」の案内（専用チャンネルに置く）
 }
 
 
