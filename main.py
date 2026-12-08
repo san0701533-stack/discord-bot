@@ -5167,7 +5167,7 @@ def render_trophy_board(guild_id):
 # ---- チート bsre の案内（!貼る bsre） ----
 BSRE_PRICE = cheat_guide.PRODUCTS["bs"]["price"]   # 証明書込みの料金（チケットと同じ）
 BSRE_VIDEO_URL = "https://discord.com/channels/1569061615230386197/1570197034903011338"   # bsre の動画
-BSRE_STATUS = ""                      # 状態の表示（例："現在アップデート中"。空にすると出さない）
+BSRE_STATUS = "アップデート中"                    # 状態の表示（例："現在アップデート中"。空にすると出さない）
 PRICE_BOARD_COLOR_CHEAT = 0x7C3AED    # チートの枠（バイオレット）
 
 
