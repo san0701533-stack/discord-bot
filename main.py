@@ -5243,6 +5243,70 @@ def render_bscrack_board(guild_id):
     )
 
 
+# ---- 招待キャンペーンの案内（!貼る 招待） ----
+# 条件：招待された人は初めての注文が150円引き。招待した人は、招待した人が買うたびに
+# 次の注文で使える割引クーポンを1枚（1〜2人目 8%・3〜4人目 10%・5人目から 15%）。1回の注文で1枚まで
+INVITE_NEW_MEMBER_DISCOUNT = 150
+# (絵文字, 何人目から, 何人目まで（None は上限なし）, 割引%)
+INVITE_COUPON_TIERS = [("👤", 1, 2, 8), ("👥", 3, 4, 10), ("👑", 5, None, 15)]
+INVITE_COLOR_GIFT = 0xD4AF37      # 招待された人の枠（ゴールド）
+INVITE_COLOR_COUPON = 0x7C3AED    # 招待した人の枠（バイオレット）
+
+
+def render_invite_board(guild_id):
+    """期間限定の招待キャンペーンの案内。"""
+    tiers = "\n".join(
+        f"> {emoji}　{low}〜{high}人目　→　**{percent}%OFF**" if high else f"> {emoji}　{low}人目から　→　**{percent}%OFF**"
+        for emoji, low, high, percent in INVITE_COUPON_TIERS
+    )
+    _, top_count, _, top_percent = INVITE_COUPON_TIERS[-1]
+    return _board_view(
+        _container(
+            _head(
+                "-# R S G Y　　/　　C A M P A I G N",
+                "# 🎉 期間限定 招待キャンペーン開催中！",
+                "## 友達を呼ぶだけで、2人ともお得に。",
+            ),
+            accent=COLOR_CHAMPAGNE,
+        ),
+        _container(
+            _text(
+                "### 🎁 招待された人\n"
+                f"初めての注文が **{INVITE_NEW_MEMBER_DISCOUNT}円引き**！"
+            ),
+            accent=INVITE_COLOR_GIFT,
+        ),
+        _container(
+            _text(
+                "### 💎 招待した人\n"
+                "友達が買ってくれるたびに、**次の注文で使える割引クーポン**を1枚プレゼント！\n"
+                "呼べば呼ぶほど、割引率がどんどんアップ⤴️\n"
+                f"{tiers}"
+            ),
+            accent=INVITE_COLOR_COUPON,
+        ),
+        _container(
+            _text(
+                "### 📌 参加方法\n"
+                "1️⃣ このサーバーの招待リンクを作って、友達に送る\n"
+                "2️⃣ 友達がそのリンクからサーバーに参加\n"
+                "3️⃣ 友達が初めての注文をしたら…**2人ともお得をゲット！**"
+            ),
+            _sep(),
+            _text(
+                "### ⚠️ 注意事項\n"
+                "・クーポンは**1回の注文につき1枚**まで使えます\n"
+                "・クーポンがもらえるのは、招待した友達が**購入したとき**です（参加だけではもらえません）\n"
+                f"・{INVITE_NEW_MEMBER_DISCOUNT}円引きは、招待リンクから参加した人の**初めての注文のみ**です\n"
+                "・キャンペーンは予告なく終了する場合があります\n"
+                f"-# {top_count}人呼べば{top_percent}%OFF！今がチャンス🔥"
+            ),
+            accent=COLOR_CHAMPAGNE,
+        ),
+        _board_footer(guild_id, "招待で入った方も、ご依頼・ご質問はこちらから"),
+    )
+
+
 # ---- !貼る <名前> でチャンネルに貼るもの ----
 # 新しく貼るものを増やすときは、ここに「名前: (作る関数（サーバーIDを受け取る）, 添付ファイルを返す関数)」を足す
 POST_BOARDS = {
@@ -5250,6 +5314,7 @@ POST_BOARDS = {
     "トロ": (render_trophy_board, ticket_banner_files),      # トロ上げ代行の料金表（上に動画）
     "bsre": (render_bsre_board, None),                      # チート bsre の案内（文だけ。動画は別で貼る）
     "bsクラック": (render_bscrack_board, None),              # チート bsクラックの案内（文だけ。動画は別で貼る）
+    "招待": (render_invite_board, None),                     # 期間限定の招待キャンペーンの案内
 }
 
 
