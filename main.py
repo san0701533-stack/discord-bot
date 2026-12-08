@@ -269,6 +269,7 @@ class SupportBot(commands.Bot):
         _order_store = None
         _ai_knowledge = None
         invite_store.reset()
+        _jisseki_count["pending"] = None   # 戻したファイルから読み直す
 
         self.add_view(TicketPanel())
         self.add_view(OpenTicketView())
@@ -1125,6 +1126,7 @@ def _view(items):
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ORDER_STORE_PATH = os.path.join(BASE_DIR, "data", "orders.json")
 INVITE_STORE_PATH = os.path.join(BASE_DIR, "data", "invites.json")   # 招待キャンペーン：誰の招待リンクか
+JISSEKI_COUNT_PATH = os.path.join(BASE_DIR, "data", "jisseki_count.json")  # 実績チャンネルの名前にまだ足していない数
 ORDER_FOOTER_RE = re.compile(r"ORDER #([0-9A-F]{4,16})")
 # 画面右上のRSGYロゴ。環境変数で差し替えられる
 RSGY_LOGO_URL = os.getenv(
@@ -4515,7 +4517,8 @@ def _save_knowledge():
 data_store = data_backup.DataBackup(
     bot,
     NUKE_BACKUP_USER_ID,
-    {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH, "invites": INVITE_STORE_PATH},
+    {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH, "invites": INVITE_STORE_PATH,
+     "jisseki": JISSEKI_COUNT_PATH},
 )
 # 招待キャンペーンの記録（誰の招待で入ったか・クーポン）。書き換えたらDMにもバックアップする
 invite_store = invite_campaign.InviteStore(INVITE_STORE_PATH, on_save=lambda: data_store.schedule())
@@ -5169,6 +5172,100 @@ async def jisseki(interaction: discord.Interaction):
         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
     )
     await _reply(interaction, "実績のお願いを出しました。" if sent else "チケットに送れませんでした。もう一度お試しください。")
+
+
+# ---- 実績チャンネルの名前の数字（【🏆】実績-122 → 123 …）を、書き込みが増えるたびに増やす ----
+# Discordはチャンネル名の変更が「10分に2回まで」なので、続けて書かれたときはまとめて足す
+JISSEKI_RENAME_INTERVAL = 300   # 名前を変える間隔（秒）
+_jisseki_count = {"pending": None, "task": None, "last": 0.0}
+
+
+def jisseki_counted(message):
+    """実績として数える書き込みか（Bot・スタッフ・システムのメッセージは数えない）。"""
+    return (message.channel.id == JISSEKI_CHANNEL_ID
+            and not message.author.bot
+            and not is_staff(message.author)
+            and not is_command_owner(message.author)
+            and message.type in (discord.MessageType.default, discord.MessageType.reply))
+
+
+def jisseki_channel_name(name, add):
+    """名前の最後の数字に add を足す（数字がなければ「-数」を付ける）。"""
+    match = re.search(r"(\d+)(\D*)$", name)
+    if not match:
+        return f"{name}-{add}"
+    return name[:match.start(1)] + str(int(match.group(1)) + add) + match.group(2)
+
+
+def _jisseki_pending():
+    if _jisseki_count["pending"] is None:
+        try:
+            with open(JISSEKI_COUNT_PATH, encoding="utf-8") as f:
+                _jisseki_count["pending"] = int(json.load(f).get("pending", 0))
+        except (OSError, ValueError, AttributeError):
+            _jisseki_count["pending"] = 0
+    return _jisseki_count["pending"]
+
+
+def _set_jisseki_pending(value):
+    _jisseki_count["pending"] = max(0, value)
+    try:
+        os.makedirs(os.path.dirname(JISSEKI_COUNT_PATH), exist_ok=True)
+        tmp = JISSEKI_COUNT_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"pending": _jisseki_count["pending"]}, f)
+        os.replace(tmp, JISSEKI_COUNT_PATH)
+    except OSError as error:
+        logger.error("実績の数の保存に失敗しました: %s", error)
+        return
+    data_store.schedule()
+
+
+def schedule_jisseki_rename():
+    task = _jisseki_count["task"]
+    if task is None or task.done():
+        _jisseki_count["task"] = asyncio.create_task(_jisseki_rename_loop())
+
+
+async def _jisseki_rename_loop():
+    await bot.wait_until_ready()
+    while _jisseki_pending() > 0:
+        wait = _jisseki_count["last"] + JISSEKI_RENAME_INTERVAL - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        add = _jisseki_pending()
+        try:
+            channel = bot.get_channel(JISSEKI_CHANNEL_ID) or await bot.fetch_channel(JISSEKI_CHANNEL_ID)
+            new_name = jisseki_channel_name(channel.name, add)
+            await channel.edit(name=new_name, reason=f"実績が{add}件増えた")
+        except discord.Forbidden:
+            logger.warning("実績チャンネルの名前を変えられません（Botに「チャンネルの管理」の権限が必要です）。")
+            return
+        except discord.HTTPException as error:
+            log_http_error("実績チャンネルの名前の変更", error)
+            _jisseki_count["last"] = time.monotonic()   # 少し待ってからやり直す
+            continue
+        except Exception as error:
+            log_unexpected_error("実績チャンネルの名前の変更", error)
+            return
+        _jisseki_count["last"] = time.monotonic()
+        _set_jisseki_pending(_jisseki_pending() - add)   # 待っている間に増えた分は次に足す
+        logger.info("実績チャンネルの名前を %s にしました", new_name)
+
+
+@bot.listen("on_message")
+async def count_jisseki(message):
+    if not jisseki_counted(message):
+        return
+    _set_jisseki_pending(_jisseki_pending() + 1)
+    schedule_jisseki_rename()
+
+
+@bot.listen("on_ready")
+async def resume_jisseki_rename():
+    # 再起動の前に足しきれなかった分があれば足す
+    if _jisseki_pending() > 0:
+        schedule_jisseki_rename()
 
 
 # ---- ガチバの料金表（!料金表 でチャンネルに貼る） ----
