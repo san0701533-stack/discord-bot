@@ -28,7 +28,7 @@ logger = logging.getLogger("SupportBot.AltGuard")
 
 KEEP_PER_USER = 20   # 1人あたり覚えておくIP・目印・端末の形の数（古いものから忘れる）
 # 端末の形のうち、同じ端末かどうか見比べるのに使うもの（Webページから受け取る名前）
-FP_KEYS = ("os", "device", "browser", "screen", "tz", "lang", "cores", "memory", "gpu", "canvas")
+FP_KEYS = ("os", "device", "browser", "screen", "dpr", "tz", "lang", "cores", "memory", "gpu", "canvas")
 
 LEVEL_SURE = "確実"
 LEVEL_LIKELY = "あやしい"
