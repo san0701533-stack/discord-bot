@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import discord
 from discord import app_commands
 from discord.ext import commands
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_file
 from waitress import serve
 
 from anti_nuke import setup_anti_nuke
@@ -6907,6 +6907,11 @@ VERIFY_BASE_URL = (os.getenv("VERIFY_BASE_URL") or os.getenv("RENDER_EXTERNAL_UR
 VERIFY_SECRET = (os.getenv("VERIFY_SECRET")
                  or hashlib.sha256(("rsgy-verify:" + DISCORD_TOKEN).encode()).hexdigest()).encode()
 VERIFY_TIMEOUT = 20   # Webページからの認証を、Botが答えるまで待つ秒数
+# 本当のIPの読み方（verify_web.client_ip）。前に中継（Cloudflareなど）があって決まったヘッダーに入るならその名前、
+# ロードバランサーが何段か重なっているならその数を入れる。どちらもなければ、中継の有無を自動で見分ける
+VERIFY_IP_HEADER = os.getenv("VERIFY_IP_HEADER") or None
+VERIFY_PROXY_HOPS = _parse_int_env("VERIFY_PROXY_HOPS") or 1
+VERIFY_LOGO_PATH = os.path.join(BASE_DIR, "assets", "rsgy_logo.jpg")
 
 
 def render_verify_panel(guild_id):
@@ -6945,12 +6950,32 @@ async def on_verify_start(interaction):
         log_http_error("認証のリンク", error)
 
 
+def _verify_who(user_id, guild_id):
+    """ページに出す名前とアイコン（Botが覚えている分だけ。わからなければ出さない）。"""
+    try:
+        guild = bot.get_guild(guild_id)
+        member = guild.get_member(user_id) if guild else None
+        if member is None:
+            return None, None
+        return member.display_name, member.display_avatar.replace(size=128).url
+    except Exception:
+        return None, None
+
+
 @app.route("/verify")
 def verify_page_route():
     token = request.args.get("t", "")
-    if verify_web.check_token(VERIFY_SECRET, token) is None:
-        return verify_web.error_page("expired"), 400
-    return verify_web.verify_page(token)
+    who = verify_web.check_token(VERIFY_SECRET, token)
+    if who is None:
+        return verify_web.error_page("expired", logo_url="/verify/logo.jpg"), 400
+    name, avatar = _verify_who(*who)
+    page = verify_web.verify_page(token, name=name, avatar_url=avatar, logo_url="/verify/logo.jpg")
+    return page, 200, {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+
+
+@app.route("/verify/logo.jpg")
+def verify_logo_route():
+    return send_file(VERIFY_LOGO_PATH, mimetype="image/jpeg", max_age=86400)
 
 
 _verify_hits = defaultdict(deque)
@@ -6959,7 +6984,7 @@ _verify_hits = defaultdict(deque)
 @app.route("/verify/done", methods=["POST"])
 def verify_done_route():
     data = request.get_json(silent=True) or {}
-    ip = verify_web.client_ip(request.headers, request.remote_addr)
+    ip = verify_web.client_ip(request.headers, request.remote_addr, VERIFY_IP_HEADER, VERIFY_PROXY_HOPS)
     hits = _verify_hits[ip]   # 同じIPから1分に10回まで
     now = time.monotonic()
     while hits and now - hits[0] > 60:
