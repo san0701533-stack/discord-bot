@@ -6923,13 +6923,29 @@ VERIFY_PROXY_HOPS = _parse_int_env("VERIFY_PROXY_HOPS") or 1
 VERIFY_LOGO_PATH = os.path.join(BASE_DIR, "verify_site", "logo.jpg")
 
 
+VERIFY_VIDEO_PATH = os.path.join(BASE_DIR, "assets", "verify_tutorial.mp4")   # 認証のやり方の動画（案内の中に出す）
+VERIFY_VIDEO_FILENAME = "verify_tutorial.mp4"
+
+
+def verify_video_files():
+    """/貼る 認証 のときに添付する、やり方の動画。"""
+    if os.path.exists(VERIFY_VIDEO_PATH):
+        return [discord.File(VERIFY_VIDEO_PATH, filename=VERIFY_VIDEO_FILENAME)]
+    return []
+
+
 def render_verify_panel(guild_id):
-    """/貼る 認証：認証チャンネルに置く案内。"""
+    """/貼る 認証：認証チャンネルに置く案内（やり方の動画つき）。"""
+    video = None
+    if os.path.exists(VERIFY_VIDEO_PATH):
+        video = discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{VERIFY_VIDEO_FILENAME}"))
     return _layout(
         _head("-# R S G Y　　/　　V E R I F Y", "# 🔐 認証", "下のボタンを押して、開いたページの真ん中のボタンを**長押し**するだけです。"),
         _sep(),
         _text("1. 「認証する」を押す\n2. 出てきた「認証ページを開く」を押す\n3. 真ん中のボタンを、まるが一周するまで長押し\n"
               "-# 認証が終わると、サーバーのチャンネルが見えるようになります"),
+        video,
+        _text("-# ▶ わからないときは、上の動画（40秒）を見てください") if video else None,
         _row(discord.ui.Button(label="認証する", emoji="🔐", style=discord.ButtonStyle.success, custom_id=VERIFY_START_ID)),
     )
 
@@ -7223,7 +7239,7 @@ POST_BOARDS = {
     "bsクラック": (render_bscrack_board, None),              # チート bsクラックの案内（文だけ。動画は別で貼る）
     "招待": (render_invite_board, None),                     # 期間限定の招待キャンペーンの案内
     "クーポン": (render_coupon_panel, None),                 # 「自分のクーポンを見る」の案内（専用チャンネルに置く）
-    "認証": (lambda guild_id: render_verify_panel(guild_id), None),   # 認証チャンネルの「認証する」
+    "認証": (lambda guild_id: render_verify_panel(guild_id), verify_video_files),   # 認証チャンネルの「認証する」
 }
 
 
