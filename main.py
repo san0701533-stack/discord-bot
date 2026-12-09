@@ -6026,12 +6026,31 @@ bot.tree.add_command(invite_group)
 bot.tree.add_command(coupon_group)
 
 
-# ---- /リンク禁止：貼られたくないリンクを、DiscordのAutoModで送る前に止める ----
-# Botが「RSGY リンク禁止」というAutoModのルールを1つ作って、その中のリンクを足したり外したりする。
-# スタッフのロールは止めない（サーバー管理の権限を持つ人も、Discordの決まりで止まらない）。
+# ---- リンク禁止：宣伝・荒らしのリンクを、DiscordのAutoMod（サーバーの設定）で送る前に止める ----
+# Botが「RSGY リンク禁止（Botが管理）」というAutoModのルールを1つ作り、起動のたびに中身を合わせる。
+# ・止めるもの：下の LINK_BLOCK_PATTERNS（いつも止める）と、/リンク禁止 追加 で足したアドレス
+# ・止めない人：スタッフ・従業員のロール（サーバー管理の権限を持つ人も、Discordの決まりで止まらない）
+# ・止めない場所：チケットのカテゴリー（チケットの中ではリンクを貼ってよい）
+# 貼ろうとした人は、その場でタイムアウト（Discordの最長の28日）。
+# LINK_BLOCK_REVIEW_CHANNEL_ID に「解除」「BAN」のボタンを出し、運営が決める。
 LINK_BLOCK_RULE_NAME = "RSGY リンク禁止（Botが管理）"
-LINK_BLOCK_TIMEOUT = timedelta(hours=1)     # 貼ろうとした人をタイムアウトする時間
+LINK_BLOCK_REVIEW_CHANNEL_ID = 1580132686696284170   # 貼った人をBANするか決めるチャンネル
+LINK_BLOCK_TIMEOUT = timedelta(days=28)              # Discordのタイムアウトの最長（実質ずっと）
 LINK_BLOCK_MESSAGE = "このリンクはこのサーバーでは貼れません。"
+LINK_BLOCK_BAN_DM = "次からはこんな事やめて時間の有効活用をしよう！"
+LINK_BLOCK_FREE_PREFIX = "lb:free:"   # + ユーザーID
+LINK_BLOCK_BAN_PREFIX = "lb:ban:"
+LINK_BLOCK_TELEGRAM_NAMES = (
+    "regeared_bot", "regearedmods", "talepaybot", "talestarschat", "talemods_ru", "talesupportbot",
+    "tale_advertisements", "talestarsfeatures", "talestarsupdates", "scfancontentpolicy", "talebrawl",
+)
+# AutoModの正規表現（Rust）とPythonの両方で使える書き方にする。大文字・小文字は区別しない
+LINK_BLOCK_PATTERNS = [
+    r"(?i)(" + "|".join(LINK_BLOCK_TELEGRAM_NAMES) + r")",
+    r"(?i)t(elegram)?\.me/bsre1",
+    r"(?i)(discord\.gg|discord(app)?\.com/invite)/regeared",
+]
+_link_block_state = {"rule_id": None, "recent": {}}
 
 link_block_group = app_commands.Group(
     name="リンク禁止", description="貼られたくないリンクを、送る前に止める（オーナー用）",
@@ -6055,9 +6074,24 @@ def link_block_label(keyword):
     return keyword.strip("*")
 
 
+def link_block_match(content, keywords=()):
+    """止めるリンクが入っていれば、入っていた部分を返す（Botの側で見つけるとき用）。"""
+    content = content or ""
+    for pattern in LINK_BLOCK_PATTERNS:
+        found = re.search(pattern, content)
+        if found:
+            return found.group(0)
+    lowered = content.lower()
+    for keyword in keywords:
+        if link_block_label(keyword) in lowered:
+            return link_block_label(keyword)
+    return None
+
+
 async def find_link_block_rule(guild):
     for rule in await guild.fetch_automod_rules():
         if rule.name == LINK_BLOCK_RULE_NAME:
+            _link_block_state["rule_id"] = rule.id
             return rule
     return None
 
@@ -6066,8 +6100,6 @@ def _link_block_actions(with_timeout=True):
     actions = [discord.AutoModRuleAction(custom_message=LINK_BLOCK_MESSAGE)]
     if with_timeout:
         actions.append(discord.AutoModRuleAction(duration=LINK_BLOCK_TIMEOUT))
-    if STAFF_CHANNEL_ID:
-        actions.append(discord.AutoModRuleAction(channel_id=STAFF_CHANNEL_ID))   # スタッフに知らせる
     return actions
 
 
@@ -6076,15 +6108,20 @@ def _link_block_exempt_roles(guild):
     return [role for role in (guild.get_role(i) for i in ids) if role is not None]
 
 
+def _link_block_exempt_channels(guild):
+    category = discord.utils.get(guild.categories, name=TICKET_CATEGORY)
+    return [category] if category is not None else []
+
+
 async def save_link_block_rule(guild, keywords, reason):
     """ルールを作る／書き換える。タイムアウトできないとき（権限なし）はタイムアウトなしで作る。
-    戻り値：(ルール, タイムアウトするか)。リンクが0件になったらルールを消して (None, False)。"""
+    戻り値：(ルール, タイムアウトするか)。"""
     rule = await find_link_block_rule(guild)
-    if not keywords:
-        if rule is not None:
-            await rule.delete(reason=reason)
-        return None, False
-    trigger = discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.keyword, keyword_filter=sorted(keywords))
+    trigger = discord.AutoModTrigger(
+        type=discord.AutoModRuleTriggerType.keyword,
+        keyword_filter=sorted(keywords),
+        regex_patterns=list(LINK_BLOCK_PATTERNS),
+    )
     for with_timeout in (True, False):
         settings = dict(
             event_type=discord.AutoModRuleEventType.message_send,
@@ -6092,17 +6129,215 @@ async def save_link_block_rule(guild, keywords, reason):
             actions=_link_block_actions(with_timeout),
             enabled=True,
             exempt_roles=_link_block_exempt_roles(guild),
+            exempt_channels=_link_block_exempt_channels(guild),
             reason=reason,
         )
         try:
             if rule is None:
-                return await guild.create_automod_rule(name=LINK_BLOCK_RULE_NAME, **settings), with_timeout
-            return await rule.edit(**settings), with_timeout
+                rule = await guild.create_automod_rule(name=LINK_BLOCK_RULE_NAME, **settings)
+            else:
+                rule = await rule.edit(**settings)
+            _link_block_state["rule_id"] = rule.id
+            return rule, with_timeout
         except discord.Forbidden:
             if not with_timeout:
                 raise
             # 「メンバーをタイムアウト」の権限がないと、タイムアウト付きのルールは作れない
     raise RuntimeError("unreachable")
+
+
+async def ensure_link_block_rule(guild):
+    """起動のときに、ルールを今の決まり（止めるリンク・スタッフ・チケット）に合わせる。"""
+    try:
+        rule = await find_link_block_rule(guild)
+        keywords = set(rule.trigger.keyword_filter) if rule else set()
+        rule, timed = await save_link_block_rule(guild, keywords, "起動時にリンク禁止のルールを合わせる")
+    except discord.Forbidden:
+        logger.warning("AutoModのリンク禁止ルールを作れません（Botに「サーバー管理」の権限が必要です）。Botの側だけで消します。")
+        return
+    except discord.HTTPException as error:
+        log_http_error("AutoModのリンク禁止ルール", error)
+        return
+    if not timed:
+        logger.warning("リンク禁止：Botに「メンバーをタイムアウト」の権限がないため、AutoModではタイムアウトしません。")
+
+
+@bot.listen("on_ready")
+async def setup_link_block_rule():
+    if getattr(bot, "_link_block_ready", False):
+        return
+    bot._link_block_ready = True
+    for guild in bot.guilds:
+        await ensure_link_block_rule(guild)
+
+
+def _link_block_exempt(member):
+    return member is None or getattr(member, "bot", False) or is_staff(member) or is_command_owner(member)
+
+
+def render_link_block_review(member, channel_id, content, matched, timed_out):
+    content = (content or "").replace("```", "ˋˋˋ")
+    if len(content) > 900:
+        content = content[:900] + "…"
+    return _layout(
+        _text(
+            "## 🚫 禁止リンクを貼ろうとした人\n"
+            f"**人**：{member.mention}（`{member}`・ID `{member.id}`）\n"
+            f"**場所**：<#{channel_id}>\n"
+            f"**引っかかった部分**：`{matched or '—'}`\n"
+            f"**状態**：{'⏳ タイムアウト中（28日）' if timed_out else '⚠️ タイムアウトできませんでした（権限を確認してください）'}"
+        ),
+        _text(f"```\n{content or '（本文なし）'}\n```"),
+        _sep(),
+        _text("-# BANするか、タイムアウトを解除するか決めてください"),
+        _row(
+            discord.ui.Button(label="解除", emoji="🔓", style=discord.ButtonStyle.secondary,
+                              custom_id=f"{LINK_BLOCK_FREE_PREFIX}{member.id}"),
+            discord.ui.Button(label="BAN", emoji="🔨", style=discord.ButtonStyle.danger,
+                              custom_id=f"{LINK_BLOCK_BAN_PREFIX}{member.id}"),
+        ),
+        accent=discord.Colour.red(),
+    )
+
+
+async def handle_link_block_hit(guild, member, channel_id, content, matched):
+    """禁止リンクを貼ろうとした人を、すぐタイムアウトして、BANするか決めるチャンネルに出す。"""
+    if guild is None or _link_block_exempt(member):
+        return
+    # 連投されても、同じ人は10分に1回だけ出す
+    now = time.monotonic()
+    recent = _link_block_state["recent"]
+    if now - recent.get(member.id, -1e9) < 600:
+        return
+    recent[member.id] = now
+
+    timed_out = False
+    try:
+        await member.timeout(LINK_BLOCK_TIMEOUT, reason=f"禁止リンク（{matched}）")
+        timed_out = True
+    except discord.Forbidden:
+        logger.warning("リンク禁止：%s をタイムアウトできません（「メンバーをタイムアウト」の権限・ロールの順番を確認してください）。", member)
+    except discord.HTTPException as error:
+        log_http_error("リンク禁止のタイムアウト", error)
+
+    channel = bot.get_channel(LINK_BLOCK_REVIEW_CHANNEL_ID)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(LINK_BLOCK_REVIEW_CHANNEL_ID)
+        except discord.HTTPException as error:
+            log_http_error("リンク禁止の報告チャンネル", error)
+            return
+    await safe_send(channel, None, view=render_link_block_review(member, channel_id, content, matched, timed_out),
+                    allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.listen("on_automod_action")
+async def on_link_block_automod(execution):
+    # AutoModは1回で「止める」「タイムアウト」をそれぞれ知らせてくるので、「止める」のときだけ動く
+    if execution.action.type != discord.AutoModRuleActionType.block_message:
+        return
+    if _link_block_state["rule_id"] is None:
+        try:
+            await find_link_block_rule(execution.guild)
+        except discord.HTTPException:
+            return
+    if execution.rule_id != _link_block_state["rule_id"]:
+        return
+    member = execution.member
+    if member is None:
+        try:
+            member = await execution.guild.fetch_member(execution.user_id)
+        except discord.HTTPException:
+            return
+    await handle_link_block_hit(execution.guild, member, execution.channel_id, execution.content,
+                                execution.matched_content or execution.matched_keyword)
+
+
+@bot.listen("on_message")
+async def on_link_block_message(message):
+    """AutoModをすり抜けた（ルールを作れなかったなど）ときに、Botの側でも消す。チケットの中は消さない。"""
+    if message.guild is None or is_ticket(message.channel) or _link_block_exempt(message.author):
+        return
+    matched = link_block_match(message.content)
+    if not matched:
+        return
+    try:
+        await message.delete()
+    except discord.HTTPException as error:
+        log_http_error("禁止リンクの削除", error)
+    await handle_link_block_hit(message.guild, message.author, message.channel.id, message.content, matched)
+
+
+async def _link_block_close(interaction, result):
+    """報告のボタンを消して、結果を書く。"""
+    lines = []
+    for component in interaction.message.components:
+        for item in getattr(component, "children", []) or []:
+            if isinstance(item, discord.components.TextDisplay):
+                lines.append(item.content)
+    body = lines[0] if lines else "## 🚫 禁止リンクを貼ろうとした人"
+    body = re.sub(r"\*\*状態\*\*：.*", "", body).rstrip()
+    view = _layout(_text(body), *[_text(l) for l in lines[1:2]], _sep(), _text(result),
+                   accent=discord.Colour.dark_grey())
+    await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.listen("on_interaction")
+async def on_link_block_button(interaction):
+    if interaction.type != discord.InteractionType.component:
+        return
+    custom_id = (interaction.data or {}).get("custom_id") or ""
+    if not custom_id.startswith((LINK_BLOCK_FREE_PREFIX, LINK_BLOCK_BAN_PREFIX)):
+        return
+    if not (is_staff(interaction.user) or is_command_owner(interaction.user)):
+        await _ephemeral(interaction, "このボタンは運営だけが使えます。")
+        return
+    banning = custom_id.startswith(LINK_BLOCK_BAN_PREFIX)
+    try:
+        user_id = int(custom_id.rsplit(":", 1)[1])
+    except ValueError:
+        return
+    guild = interaction.guild
+    member = guild.get_member(user_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(user_id)
+        except discord.HTTPException:
+            member = None
+    if member is not None and (is_staff(member) or is_command_owner(member)):
+        await _ephemeral(interaction, "スタッフ・従業員はBAN・解除の対象にしません。")
+        return
+    who = interaction.user.mention
+    try:
+        if not banning:
+            if member is None:
+                await _link_block_close(interaction, f"🔓 解除しようとしましたが、もうサーバーにいません（担当 {who}）")
+                return
+            await member.timeout(None, reason=f"リンク禁止の解除（{interaction.user}）")
+            await _link_block_close(interaction, f"🔓 **タイムアウトを解除しました**（担当 {who}）")
+            return
+        # BAN：先にDMを送る（BANしたあとはDMが届かない）
+        dm_sent = False
+        try:
+            target = member or await bot.fetch_user(user_id)
+            await target.send(LINK_BLOCK_BAN_DM)
+            dm_sent = True
+        except discord.HTTPException:
+            pass
+        await guild.ban(discord.Object(id=user_id), reason=f"禁止リンク（{interaction.user}）",
+                        delete_message_seconds=86400)   # 直近1日の書き込みも消す
+        await _link_block_close(
+            interaction,
+            f"🔨 **BANしました**（担当 {who}）\n-# 直近1日の書き込みも消しました"
+            + ("　·　DMを送りました" if dm_sent else "　·　DMは届きませんでした（DMを閉じている人）"))
+    except discord.Forbidden:
+        await _ephemeral(interaction, "Botの権限が足りません（「メンバーをBAN」「メンバーをタイムアウト」、ロールの順番を確認してください）。")
+    except discord.HTTPException as error:
+        log_http_error("リンク禁止のボタン", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("リンク禁止のボタン", error)
+        await _ephemeral(interaction, "エラーが発生しました。")
 
 
 def _link_block_error(error):
@@ -6115,11 +6350,16 @@ def _link_block_error(error):
 
 
 def _link_block_done_text(rule, timed, keywords):
-    lines = ["🔗 **止めるリンク**（スタッフ以外が貼ると、送る前に止まります）"]
-    lines += [f"・`{link_block_label(k)}`" for k in sorted(keywords)] or ["（なし）"]
+    lines = [
+        "🔗 **止めるリンク**（スタッフ・従業員以外が貼ると、送る前に止まります。チケットの中は止めません）",
+        "・いつも止めるもの：テレグラムの " + "・".join(f"`{n}`" for n in LINK_BLOCK_TELEGRAM_NAMES)
+        + "、`t.me/bsre1`、`discord.gg/regeared`",
+    ]
+    lines += [f"・`{link_block_label(k)}`" for k in sorted(keywords)]
     if rule is not None:
-        lines.append(f"-# 貼ろうとした人は{'1時間タイムアウト' if timed else 'タイムアウトなし（Botに「メンバーをタイムアウト」の権限を付けると、タイムアウトもします）'}"
-                     + ("　·　スタッフのチャンネルに知らせます" if STAFF_CHANNEL_ID else ""))
+        lines.append(
+            f"-# 貼ろうとした人は{'28日タイムアウト' if timed else 'タイムアウトなし（Botに「メンバーをタイムアウト」の権限を付けてください）'}"
+            f"して、<#{LINK_BLOCK_REVIEW_CHANNEL_ID}> にBANするか決めるボタンを出します")
     return "\n".join(lines)
 
 
@@ -6160,7 +6400,7 @@ async def _link_block_autocomplete(interaction: discord.Interaction, current: st
     return [app_commands.Choice(name=l[:100], value=l) for l in labels if current.lower() in l][:25]
 
 
-@link_block_group.command(name="外す", description="止めているリンクを外す")
+@link_block_group.command(name="外す", description="/リンク禁止 追加 で足したリンクを外す")
 @app_commands.rename(address="アドレス")
 @app_commands.autocomplete(address=_link_block_autocomplete)
 async def link_block_remove_command(interaction: discord.Interaction, address: str):
@@ -6172,7 +6412,7 @@ async def link_block_remove_command(interaction: discord.Interaction, address: s
         rule = await find_link_block_rule(interaction.guild)
         keywords = set(rule.trigger.keyword_filter if rule else [])
         if keyword not in keywords:
-            await _reply(interaction, f"`{address}` は止めていません。")
+            await _reply(interaction, f"`{address}` は /リンク禁止 追加 で足したものにありません。")
             return
         keywords.discard(keyword)
         rule, timed = await save_link_block_rule(interaction.guild, keywords, f"/リンク禁止 外す（{interaction.user}）")
@@ -6196,7 +6436,46 @@ async def link_block_list_command(interaction: discord.Interaction):
         return
     keywords = set(rule.trigger.keyword_filter) if rule else set()
     timed = bool(rule) and any(a.type == discord.AutoModRuleActionType.timeout for a in rule.actions)
-    await _reply(interaction, _link_block_done_text(rule, timed, keywords))
+    text = _link_block_done_text(rule, timed, keywords)
+    if rule is None:
+        text += "\n⚠️ AutoModのルールがまだありません（Botに「サーバー管理」の権限を付けて、再起動か /リンク禁止 追加 をしてください）"
+    await _reply(interaction, text)
+
+
+@link_block_group.command(name="さがす", description="もう貼られている禁止リンクをさがして消し、貼った人をタイムアウトしてBANするか決めるチャンネルに出す")
+async def link_block_scan_command(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        rule = await find_link_block_rule(interaction.guild)
+    except discord.HTTPException:
+        rule = None
+    keywords = set(rule.trigger.keyword_filter) if rule else set()
+    deleted, people = 0, set()
+    me = interaction.guild.me
+    for channel in interaction.guild.text_channels:
+        if is_ticket(channel) or not channel.permissions_for(me).read_message_history:
+            continue
+        try:
+            async for message in channel.history(limit=300):
+                if _link_block_exempt(message.author) or not isinstance(message.author, discord.Member):
+                    continue
+                matched = link_block_match(message.content, keywords)
+                if not matched:
+                    continue
+                try:
+                    await message.delete()
+                    deleted += 1
+                except discord.HTTPException:
+                    pass
+                if message.author.id not in people:
+                    people.add(message.author.id)
+                    await handle_link_block_hit(interaction.guild, message.author, channel.id, message.content, matched)
+        except discord.HTTPException as error:
+            log_http_error(f"禁止リンクをさがす（#{channel.name}）", error)
+    await _reply(interaction, f"✅ さがしました：消した書き込み **{deleted}件**・出した人 **{len(people)}人**\n"
+                              f"-# 各チャンネルの最近の300件を見ました。結果は <#{LINK_BLOCK_REVIEW_CHANNEL_ID}> に出ています")
 
 
 bot.tree.add_command(link_block_group)
