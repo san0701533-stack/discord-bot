@@ -6903,7 +6903,10 @@ async def on_alt_button(interaction):
 
 # ---- 認証：RSGYの認証チャンネルの「認証する」→ その人専用のリンク → Webページで長押し ----
 VERIFY_START_ID = "vf:start"
-VERIFY_BASE_URL = (os.getenv("VERIFY_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
+# 認証ページを別のサイト（MWSのWebに置いた verify_site/server.js）で出すときは、そのアドレスを VERIFY_SITE_URL に入れる。
+# Botがそのサイトに認証を取りに行く（Botに外から入る入口はいらない）。入れなければ、Botの中のWeb（下の /verify）でページを出す
+VERIFY_SITE_URL = (os.getenv("VERIFY_SITE_URL") or "").strip().rstrip("/")
+VERIFY_BASE_URL = (VERIFY_SITE_URL or os.getenv("VERIFY_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
 VERIFY_SECRET = (os.getenv("VERIFY_SECRET")
                  or hashlib.sha256(("rsgy-verify:" + DISCORD_TOKEN).encode()).hexdigest()).encode()
 VERIFY_TIMEOUT = 20   # Webページからの認証を、Botが答えるまで待つ秒数
@@ -6911,7 +6914,7 @@ VERIFY_TIMEOUT = 20   # Webページからの認証を、Botが答えるまで�
 # ロードバランサーが何段か重なっているならその数を入れる。どちらもなければ、中継の有無を自動で見分ける
 VERIFY_IP_HEADER = os.getenv("VERIFY_IP_HEADER") or None
 VERIFY_PROXY_HOPS = _parse_int_env("VERIFY_PROXY_HOPS") or 1
-VERIFY_LOGO_PATH = os.path.join(BASE_DIR, "assets", "rsgy_logo.jpg")
+VERIFY_LOGO_PATH = os.path.join(BASE_DIR, "verify_site", "logo.jpg")
 
 
 def render_verify_panel(guild_id):
@@ -6939,7 +6942,8 @@ async def on_verify_start(interaction):
         logger.warning("認証ページのアドレス（VERIFY_BASE_URL か RENDER_EXTERNAL_URL）がありません。")
         await _ephemeral(interaction, "⚠️ 認証ページの準備中です。少し待ってからもう一度お試しください。")
         return
-    token = verify_web.make_token(VERIFY_SECRET, member.id, interaction.guild.id)
+    token = verify_web.make_token(VERIFY_SECRET, member.id, interaction.guild.id, name=member.display_name,
+                                  avatar=member.display_avatar.replace(size=128).url)
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="認証ページを開く", emoji="🔗", url=f"{VERIFY_BASE_URL}/verify?t={token}"))
     try:
@@ -6965,10 +6969,12 @@ def _verify_who(user_id, guild_id):
 @app.route("/verify")
 def verify_page_route():
     token = request.args.get("t", "")
-    who = verify_web.check_token(VERIFY_SECRET, token)
-    if who is None:
+    info = verify_web.token_info(VERIFY_SECRET, token)
+    if info is None:
         return verify_web.error_page("expired", logo_url="/verify/logo.jpg"), 400
-    name, avatar = _verify_who(*who)
+    name, avatar = info["name"], info["avatar"]
+    if not name:
+        name, avatar = _verify_who(info["user_id"], info["guild_id"])
     page = verify_web.verify_page(token, name=name, avatar_url=avatar, logo_url="/verify/logo.jpg")
     return page, 200, {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
 
@@ -6996,8 +7002,7 @@ def verify_done_route():
     if who is None:
         return jsonify(status="expired"), 400
     user_id, guild_id = who
-    fp = data.get("fp") if isinstance(data.get("fp"), dict) else {}
-    fp = {str(k)[:20]: str(v)[:200] for k, v in list(fp.items())[:20]}
+    fp = clean_fp(data.get("fp"))
     marker = str(data.get("marker") or "")[:80] or None
     guild = bot.get_guild(guild_id)
     if guild is None:
@@ -7010,6 +7015,71 @@ def verify_done_route():
         log_unexpected_error("認証", error)
         status = "error"
     return jsonify(status=status)
+
+
+def clean_fp(fp):
+    """ページから届いた端末の形を、決まった大きさに切りそろえる。"""
+    fp = fp if isinstance(fp, dict) else {}
+    return {str(k)[:20]: str(v)[:200] for k, v in list(fp.items())[:20]}
+
+
+async def verify_site_job(job):
+    """別のサイトから届いた認証1件を調べて、答え（ok・hold など）を返す。"""
+    try:
+        guild = bot.get_guild(int(job.get("guild_id")))
+        user_id = int(job.get("user_id"))
+    except (TypeError, ValueError):
+        return "error"
+    if guild is None:
+        return "error"
+    try:
+        return await handle_verification(guild, user_id, ip=str(job.get("ip") or "")[:64], fp=clean_fp(job.get("fp")),
+                                         marker=str(job.get("marker") or "")[:80] or None)
+    except Exception as error:
+        log_unexpected_error("認証", error)
+        return "error"
+
+
+async def verify_site_loop():
+    """VERIFY_SITE_URL のサイトに、届いた認証を取りに行き続ける（サイトは新しいのが来るまで最大25秒待って返す）。"""
+    import aiohttp
+    if not os.getenv("VERIFY_SECRET"):
+        logger.error("VERIFY_SITE_URL を使うときは、サイトとBotの両方に同じ VERIFY_SECRET を入れてください。")
+    headers = {"X-Verify-Key": VERIFY_SECRET.decode()}
+    wait = 5
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)) as session:
+        while True:
+            try:
+                async with session.get(f"{VERIFY_SITE_URL}/api/jobs", headers=headers) as resp:
+                    if resp.status == 403:
+                        logger.error("認証のサイトに断られました。サイトとBotの VERIFY_SECRET が同じか確かめてください。")
+                        await asyncio.sleep(60)
+                        continue
+                    resp.raise_for_status()
+                    jobs = (await resp.json(content_type=None)).get("jobs") or []
+                for job in jobs:
+                    status = await verify_site_job(job)
+                    async with session.post(f"{VERIFY_SITE_URL}/api/result", headers=headers,
+                                            json={"id": job.get("id"), "status": status}) as resp:
+                        resp.raise_for_status()
+                wait = 5
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.warning(f"認証のサイトにつながりません（{wait}秒後にもう一度）：{error!r}")
+                await asyncio.sleep(wait)
+                wait = min(wait * 2, 120)
+
+
+_verify_site_task = None
+
+
+@bot.listen("on_ready")
+async def start_verify_site_loop():
+    global _verify_site_task
+    if VERIFY_SITE_URL and (_verify_site_task is None or _verify_site_task.done()):
+        _verify_site_task = asyncio.create_task(verify_site_loop())
+        logger.info(f"認証のサイト（{VERIFY_SITE_URL}）を見に行きます。")
 
 
 # ---- /貼る <名前> でチャンネルに貼るもの ----
