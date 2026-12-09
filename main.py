@@ -6907,7 +6907,7 @@ VERIFY_START_ID = "vf:start"
 # Botがそのサイトに認証を取りに行く（Botに外から入る入口はいらない）。入れなければ、Botの中のWeb（下の /verify）でページを出す
 VERIFY_SITE_URL = (os.getenv("VERIFY_SITE_URL") or "").strip().rstrip("/")
 VERIFY_BASE_URL = (VERIFY_SITE_URL or os.getenv("VERIFY_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
-VERIFY_SECRET = (os.getenv("VERIFY_SECRET")
+VERIFY_SECRET = ((os.getenv("VERIFY_SECRET") or "").strip()
                  or hashlib.sha256(("rsgy-verify:" + DISCORD_TOKEN).encode()).hexdigest()).encode()
 VERIFY_TIMEOUT = 20   # Webページからの認証を、Botが答えるまで待つ秒数
 # 本当のIPの読み方（verify_web.client_ip）。前に中継（Cloudflareなど）があって決まったヘッダーに入るならその名前、
@@ -7043,7 +7043,7 @@ async def verify_site_job(job):
 async def verify_site_loop():
     """VERIFY_SITE_URL のサイトに、届いた認証を取りに行き続ける（サイトは新しいのが来るまで最大25秒待って返す）。"""
     import aiohttp
-    if not os.getenv("VERIFY_SECRET"):
+    if not (os.getenv("VERIFY_SECRET") or "").strip():
         logger.error("VERIFY_SITE_URL を使うときは、サイトとBotの両方に同じ VERIFY_SECRET を入れてください。")
     headers = {"X-Verify-Key": VERIFY_SECRET.decode()}
     wait = 5
