@@ -6026,6 +6026,182 @@ bot.tree.add_command(invite_group)
 bot.tree.add_command(coupon_group)
 
 
+# ---- /リンク禁止：貼られたくないリンクを、DiscordのAutoModで送る前に止める ----
+# Botが「RSGY リンク禁止」というAutoModのルールを1つ作って、その中のリンクを足したり外したりする。
+# スタッフのロールは止めない（サーバー管理の権限を持つ人も、Discordの決まりで止まらない）。
+LINK_BLOCK_RULE_NAME = "RSGY リンク禁止（Botが管理）"
+LINK_BLOCK_TIMEOUT = timedelta(hours=1)     # 貼ろうとした人をタイムアウトする時間
+LINK_BLOCK_MESSAGE = "このリンクはこのサーバーでは貼れません。"
+
+link_block_group = app_commands.Group(
+    name="リンク禁止", description="貼られたくないリンクを、送る前に止める（オーナー用）",
+    guild_only=True, default_permissions=discord.Permissions(administrator=True),
+)
+
+
+def link_block_keyword(text):
+    """「https://www.example.com/abc」→「*example.com*」。アドレスでなければ None。"""
+    text = (text or "").strip().lower()
+    text = re.sub(r"^[a-z][a-z0-9+.-]*://", "", text)
+    text = text.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip("*. ")
+    if text.startswith("www."):
+        text = text[4:]
+    if not text or len(text) > 58 or not re.fullmatch(r"[^\s*]+", text):
+        return None
+    return f"*{text}*"
+
+
+def link_block_label(keyword):
+    return keyword.strip("*")
+
+
+async def find_link_block_rule(guild):
+    for rule in await guild.fetch_automod_rules():
+        if rule.name == LINK_BLOCK_RULE_NAME:
+            return rule
+    return None
+
+
+def _link_block_actions(with_timeout=True):
+    actions = [discord.AutoModRuleAction(custom_message=LINK_BLOCK_MESSAGE)]
+    if with_timeout:
+        actions.append(discord.AutoModRuleAction(duration=LINK_BLOCK_TIMEOUT))
+    if STAFF_CHANNEL_ID:
+        actions.append(discord.AutoModRuleAction(channel_id=STAFF_CHANNEL_ID))   # スタッフに知らせる
+    return actions
+
+
+def _link_block_exempt_roles(guild):
+    ids = list(STAFF_ROLES) + list(TICKET_EXTRA_ACCESS_IDS)
+    return [role for role in (guild.get_role(i) for i in ids) if role is not None]
+
+
+async def save_link_block_rule(guild, keywords, reason):
+    """ルールを作る／書き換える。タイムアウトできないとき（権限なし）はタイムアウトなしで作る。
+    戻り値：(ルール, タイムアウトするか)。リンクが0件になったらルールを消して (None, False)。"""
+    rule = await find_link_block_rule(guild)
+    if not keywords:
+        if rule is not None:
+            await rule.delete(reason=reason)
+        return None, False
+    trigger = discord.AutoModTrigger(type=discord.AutoModRuleTriggerType.keyword, keyword_filter=sorted(keywords))
+    for with_timeout in (True, False):
+        settings = dict(
+            event_type=discord.AutoModRuleEventType.message_send,
+            trigger=trigger,
+            actions=_link_block_actions(with_timeout),
+            enabled=True,
+            exempt_roles=_link_block_exempt_roles(guild),
+            reason=reason,
+        )
+        try:
+            if rule is None:
+                return await guild.create_automod_rule(name=LINK_BLOCK_RULE_NAME, **settings), with_timeout
+            return await rule.edit(**settings), with_timeout
+        except discord.Forbidden:
+            if not with_timeout:
+                raise
+            # 「メンバーをタイムアウト」の権限がないと、タイムアウト付きのルールは作れない
+    raise RuntimeError("unreachable")
+
+
+def _link_block_error(error):
+    if isinstance(error, discord.Forbidden):
+        return "Botに「サーバー管理」の権限がないので、AutoModのルールを作れません。Botのロールに付けてください。"
+    if isinstance(error, discord.HTTPException):
+        # よくあるのは「キーワードのAutoModルールはサーバーに6つまで」
+        return f"Discordに断られました：{error.text or error}\n-# キーワードのAutoModルールはサーバーに6つまでです。いっぱいなら、手で作ったルールを1つ消してください。"
+    return "エラーが発生しました。もう一度お試しください。"
+
+
+def _link_block_done_text(rule, timed, keywords):
+    lines = ["🔗 **止めるリンク**（スタッフ以外が貼ると、送る前に止まります）"]
+    lines += [f"・`{link_block_label(k)}`" for k in sorted(keywords)] or ["（なし）"]
+    if rule is not None:
+        lines.append(f"-# 貼ろうとした人は{'1時間タイムアウト' if timed else 'タイムアウトなし（Botに「メンバーをタイムアウト」の権限を付けると、タイムアウトもします）'}"
+                     + ("　·　スタッフのチャンネルに知らせます" if STAFF_CHANNEL_ID else ""))
+    return "\n".join(lines)
+
+
+@link_block_group.command(name="追加", description="貼られたくないリンクを足す（スペースで区切って何個でも）")
+@app_commands.rename(addresses="アドレス")
+@app_commands.describe(addresses="例：example.com（https:// や後ろの部分は付けても大丈夫）")
+async def link_block_add_command(interaction: discord.Interaction, addresses: str):
+    if not await _owner_only(interaction):
+        return
+    parts = [a for a in re.split(r"[\s、,，]+", addresses) if a.strip()]
+    bad = [a for a in parts if link_block_keyword(a) is None]
+    new = [k for k in (link_block_keyword(a) for a in parts) if k]
+    if not new:
+        await _reply(interaction, "アドレスが読み取れませんでした。`example.com` のように入れてください。")
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        rule = await find_link_block_rule(interaction.guild)
+        keywords = set(rule.trigger.keyword_filter if rule else []) | set(new)
+        rule, timed = await save_link_block_rule(interaction.guild, keywords, f"/リンク禁止 追加（{interaction.user}）")
+    except Exception as error:
+        if not isinstance(error, discord.HTTPException):
+            log_unexpected_error("/リンク禁止 追加", error)
+        await _reply(interaction, _link_block_error(error))
+        return
+    text = _link_block_done_text(rule, timed, keywords)
+    if bad:
+        text += "\n-# 読み取れなかったもの：" + "、".join(f"`{b}`" for b in bad)
+    await _reply(interaction, "✅ 足しました\n" + text)
+
+
+async def _link_block_autocomplete(interaction: discord.Interaction, current: str):
+    try:
+        rule = await find_link_block_rule(interaction.guild)
+    except discord.HTTPException:
+        return []
+    labels = [link_block_label(k) for k in sorted(rule.trigger.keyword_filter)] if rule else []
+    return [app_commands.Choice(name=l[:100], value=l) for l in labels if current.lower() in l][:25]
+
+
+@link_block_group.command(name="外す", description="止めているリンクを外す")
+@app_commands.rename(address="アドレス")
+@app_commands.autocomplete(address=_link_block_autocomplete)
+async def link_block_remove_command(interaction: discord.Interaction, address: str):
+    if not await _owner_only(interaction):
+        return
+    keyword = link_block_keyword(address)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        rule = await find_link_block_rule(interaction.guild)
+        keywords = set(rule.trigger.keyword_filter if rule else [])
+        if keyword not in keywords:
+            await _reply(interaction, f"`{address}` は止めていません。")
+            return
+        keywords.discard(keyword)
+        rule, timed = await save_link_block_rule(interaction.guild, keywords, f"/リンク禁止 外す（{interaction.user}）")
+    except Exception as error:
+        if not isinstance(error, discord.HTTPException):
+            log_unexpected_error("/リンク禁止 外す", error)
+        await _reply(interaction, _link_block_error(error))
+        return
+    await _reply(interaction, "✅ 外しました\n" + _link_block_done_text(rule, timed, keywords))
+
+
+@link_block_group.command(name="一覧", description="止めているリンクを見る")
+async def link_block_list_command(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        rule = await find_link_block_rule(interaction.guild)
+    except Exception as error:
+        await _reply(interaction, _link_block_error(error))
+        return
+    keywords = set(rule.trigger.keyword_filter) if rule else set()
+    timed = bool(rule) and any(a.type == discord.AutoModRuleActionType.timeout for a in rule.actions)
+    await _reply(interaction, _link_block_done_text(rule, timed, keywords))
+
+
+bot.tree.add_command(link_block_group)
+
+
 # ---- /貼る <名前> でチャンネルに貼るもの ----
 # 新しく貼るものを増やすときは、ここに「名前: (作る関数（サーバーIDを受け取る）, 添付ファイルを返す関数)」を足す
 POST_BOARDS = {
