@@ -1,11 +1,14 @@
 """チケットの中で、お客様の質問にAIが答える。
 
 無料枠のあるAIを Gemini → Groq → Mistral → OpenRouter の順に試し、上限などで失敗したら次に切り替える。
+無料枠が全部使えなくなったときだけ、最後に Claude（有料・Haiku 5.5）で答える。
 使うのは、環境変数にキーが入っているものだけ。
 
 環境変数
   GEMINI_API_KEY / GROQ_API_KEY / MISTRAL_API_KEY / OPENROUTER_API_KEY : 各サービスのキー（ないものは使わない）
   GEMINI_MODEL / GROQ_MODEL / MISTRAL_MODEL / OPENROUTER_MODEL         : 使うモデル（ふつうは入れなくてよい）
+  ANTHROPIC_API_KEY : Claude のキー（最後の予備。お金がかかる）
+  CLAUDE_MODEL      : Claude のモデル（ふつうは入れなくてよい。決まりは claude-haiku-5-5）
 
 モデルはサービス側でよく廃止される。指定したモデルが無くなっていたら、
 サービスが案内する後継や、いま使えるモデルの一覧から自動で選び直す。
@@ -18,6 +21,11 @@ import time
 
 import aiohttp
 
+try:
+    import anthropic
+except ImportError:   # まだ入っていなければ Claude は使わない（ほかのAIはそのまま動く）
+    anthropic = None
+
 logger = logging.getLogger("SupportBot.AI")
 
 TIMEOUT = aiohttp.ClientTimeout(total=40)
@@ -27,6 +35,7 @@ DISABLE_SECONDS = 15 * 60         # キーや契約の問題で使えないAIは
 _chosen_models = {}               # 自動で選び直したモデル（サービス名 → モデル名）
 _disabled_until = {}              # 一時的に飛ばすAI（サービス名 → 時刻）
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+_warned_no_sdk = False
 
 
 class _ModelGone(Exception):
@@ -55,6 +64,16 @@ def _providers():
         providers.append(("Mistral", _ask_mistral))
     if _key("OPENROUTER_API_KEY"):
         providers.append(("OpenRouter", _ask_openrouter))
+    # Claude は有料なので、必ず最後（無料枠のAIが全部だめだったときだけ）
+    if _key("ANTHROPIC_API_KEY"):
+        if anthropic is not None:
+            providers.append(("Claude", _ask_claude))
+        else:
+            global _warned_no_sdk
+            if not _warned_no_sdk:
+                _warned_no_sdk = True
+                logger.warning("ANTHROPIC_API_KEY はありますが、anthropic が入っていないので Claude は使いません"
+                               "（requirements.txt から入れ直してください）。")
     return providers
 
 
@@ -199,6 +218,41 @@ async def _ask_openrouter(session, system, history):
         _model("OpenRouter", "OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free"), system, history,
         {"X-Title": "Support Bot"}, pick_model=_pick_openrouter,
     )
+
+
+# ---- Claude（最後の予備・有料） ----
+
+CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"
+CLAUDE_MAX_TOKENS = 4096          # 考える分もここに入るので、答えが切れないよう多めにとる
+_claude_client = None
+
+
+def _claude():
+    global _claude_client
+    if _claude_client is None:
+        _claude_client = anthropic.AsyncAnthropic(api_key=_key("ANTHROPIC_API_KEY"), timeout=40.0, max_retries=1)
+    return _claude_client
+
+
+async def _ask_claude(session, system, history):
+    model = (os.getenv("CLAUDE_MODEL") or "").strip() or CLAUDE_DEFAULT_MODEL
+    try:
+        response = await _claude().messages.create(
+            model=model,
+            max_tokens=CLAUDE_MAX_TOKENS,
+            system=system,
+            messages=[{"role": role, "content": text} for role, text in history],
+            output_config={"effort": "low"},   # チケットの短い質問に答えるだけなので、考えすぎない（安く速く）
+        )
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as error:
+        raise _Unusable(str(error))
+    except anthropic.BadRequestError as error:
+        if "credit" in str(error).lower():   # クレジットが残っていない
+            raise _Unusable(str(error))
+        raise
+    if response.stop_reason == "refusal":
+        return ""
+    return "".join(block.text for block in response.content if block.type == "text")
 
 
 async def ask_ai(system, history):
