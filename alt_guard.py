@@ -8,6 +8,7 @@ Discord とのやり取り（報告・ボタン・BAN・ロール）は main.py 
 - 目印が同じ       → 確実（同じブラウザ）
 - 端末の形とIPが同じ → あやしい
 - IPだけ同じ        → IPだけ（スマホの回線は大勢で同じIPを使うので、別人のこともある）
+  IPv6 は後ろ半分がすぐ変わるので、前半分（/64。同じ回線・同じ家）が同じなら同じIPとみなす（ip_key）
 - 端末の形だけ同じ   → 報告しない（同じ機種のiPhoneなどはほぼ同じになる）
 
 保存の形（data/verify.json）
@@ -19,6 +20,7 @@ Discord とのやり取り（報告・ボタン・BAN・ロール）は main.py 
 """
 
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -62,6 +64,25 @@ def _push(items, value):
         items.remove(value)
     items.append(value)
     del items[:-KEEP_PER_USER]
+
+
+def ip_key(ip):
+    """見比べるときのIPの形。IPv4はそのまま、IPv6は前半分（/64）。"""
+    try:
+        addr = ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return str(ip)
+    if addr.version == 6:
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
+
+
+def shared_ips(ips_a, ips_b):
+    """2人のIPのうち、同じとみなせるもの（両方の分）。"""
+    keys = {ip_key(ip) for ip in ips_a} & {ip_key(ip) for ip in ips_b}
+    return {ip for ip in list(ips_a) + list(ips_b) if ip_key(ip) in keys}
 
 
 class AltGuard:
@@ -146,7 +167,7 @@ class AltGuard:
     def compare(self, user_id, other_id):
         """2人を見比べた結果 {"ip", "fp", "marker", "level"}。何も一致しなければ level は None。"""
         me, other = self.user(user_id) or {}, self.user(other_id) or {}
-        same_ip = bool(set(me.get("ips", [])) & set(other.get("ips", [])))
+        same_ip = bool(shared_ips(me.get("ips", []), other.get("ips", [])))
         same_fp = bool(set(me.get("fps", {})) & set(other.get("fps", {})))
         same_marker = bool(set(me.get("markers", [])) & set(other.get("markers", [])))
         if same_marker:

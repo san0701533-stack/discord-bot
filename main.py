@@ -6752,7 +6752,7 @@ def _ago(when):
 
 def _shared(member_id, banned_id):
     me, other = alt_store.user(member_id) or {}, alt_store.user(banned_id) or {}
-    ips = set(me.get("ips", [])) & set(other.get("ips", []))
+    ips = alt_guard.shared_ips(me.get("ips", []), other.get("ips", []))   # IPv6 は前半分が同じなら同じ
     fps = set(me.get("fps", {})) & set(other.get("fps", {}))
     return ips, fps
 
