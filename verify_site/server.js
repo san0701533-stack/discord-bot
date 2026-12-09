@@ -24,7 +24,9 @@ const HOLD_MS = 2000;
 const ANSWER_WAIT = 30 * 1000;   // ページが Bot の答えを待つ長さ
 const POLL_WAIT = 25 * 1000;     // Bot が見に来たとき、新しい認証を待つ長さ
 // 本当の IP の読み方（main.py・verify_web.py と同じ考え方）
-const IP_HEADER = (process.env.VERIFY_IP_HEADER || '').toLowerCase();
+// MWS の Web は Cloudflare を通るので、Cloudflare が付ける CF-Connecting-IP を使う（お客様が書き換えられない）。
+// それがないときだけ X-Forwarded-For を見る
+const IP_HEADER = (process.env.VERIFY_IP_HEADER || 'cf-connecting-ip').toLowerCase();
 const PROXY_HOPS = Math.max(1, Number(process.env.VERIFY_PROXY_HOPS || 1));
 
 function readOr(name, fallback) {
