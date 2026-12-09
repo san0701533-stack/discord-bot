@@ -5107,7 +5107,7 @@ async def ai_memory(interaction: discord.Interaction):
     if not entries:
         await _reply(interaction, "AIが覚えた内容はまだありません。")
         return
-    lines = [f"🧠 **AIが覚えた内容**（{len(entries)}件・新しい順）　消すときは `/ai 忘れる 番号`"]
+    lines = [f"🧠 **AIが覚えた内容**（{len(entries)}件・新しい順）　消すときは `/ai` で「忘れる」と番号"]
     for e in reversed(entries[-20:]):
         lines.append(f"**#{e['id']}**　Q：{e['q'][:80]}\n　　A：{e['a'][:120]}")
     text = "\n".join(lines)
@@ -5117,7 +5117,7 @@ async def ai_memory(interaction: discord.Interaction):
 
 @ai_group.command(name="忘れる", description="AIが覚えた内容を1件消す")
 @app_commands.rename(entry_id="番号")
-@app_commands.describe(entry_id="/ai 記憶 で出る番号（#のあとの数字）")
+@app_commands.describe(entry_id="「記憶」で出る番号（#のあとの数字）")
 async def ai_forget(interaction: discord.Interaction, entry_id: int):
     if not await _owner_only(interaction):
         return
@@ -5131,7 +5131,6 @@ async def ai_forget(interaction: discord.Interaction, entry_id: int):
     await _reply(interaction, f"#{entry_id} を消しました。")
 
 
-bot.tree.add_command(ai_group)
 
 
 @bot.tree.command(name="実績", description="このチケットのお客様に、実績の記入をお願いする（スタッフ用）")
@@ -6693,7 +6692,6 @@ async def link_block_check_command(interaction: discord.Interaction):
     await _reply(interaction, f"出しました：{message.jump_url}" if message else "報告チャンネルが見つかりませんでした。")
 
 
-bot.tree.add_command(link_block_group)
 
 
 # ---- サブ垢さがし：BANした人と、認証のときのIP・端末の形・ブラウザの目印を見比べる ----
@@ -7079,7 +7077,7 @@ async def verify_status_command(interaction: discord.Interaction):
         f"✅ 認証した人：**{len(done)}人**",
         f"⏳ まだの人：**{len(pending)}人**（そのうち「{VERIFIED_ROLE_NAME}」を持っている人：**{with_role}人**）",
         f"➖ 対象外（Bot・スタッフ・従業員・管理者）：{len(exempt)}人",
-        "-# まだの人から「メンバー」を外すには `/メンバー 未認証を外す`" if with_role else "",
+        "-# まだの人から「メンバー」を外すには `/メンバー` の「未認証を外す」" if with_role else "",
     ]).strip())
 
 
@@ -7158,7 +7156,6 @@ async def verify_purge_command(interaction: discord.Interaction):
         view=view, ephemeral=True)
 
 
-bot.tree.add_command(member_group)
 
 
 def clean_fp(fp):
@@ -7288,6 +7285,107 @@ async def post_board(interaction: discord.Interaction, name: app_commands.Choice
         await _reply(interaction, "貼れませんでした。ログを確認してください。")
         return
     await _reply(interaction, f"「{name.value}」を貼りました。")
+
+
+# ---- オーナー用のコマンドは、Discordの一覧に1行ずつだけ出るように「やること」を選ぶ形にする ----
+# （サブコマンドにすると、一覧にサブコマンドの数だけ並んで見にくいため。中身は上の各グループのコマンドのまま）
+def _todo_choices(names):
+    return [app_commands.Choice(name=n, value=n) for n in names]
+
+
+async def _need(interaction, missing, example):
+    await _reply(interaction, f"「{missing}」も入れてください。\n例：{example}")
+
+
+@bot.tree.command(name="ai", description="チケットのAIが覚えた内容を見る・消す（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.rename(todo="やること", entry_id="番号")
+@app_commands.describe(todo="記憶：覚えた内容を見る／忘れる：1件消す", entry_id="忘れるとき：「記憶」で出る番号（#のあとの数字）")
+@app_commands.choices(todo=_todo_choices(["記憶", "忘れる"]))
+async def ai_command(interaction: discord.Interaction, todo: app_commands.Choice[str], entry_id: int = None):
+    if not await _owner_only(interaction):
+        return
+    if todo.value == "記憶":
+        await ai_memory.callback(interaction)
+    elif entry_id is None:
+        await _need(interaction, "番号", "`/ai やること:忘れる 番号:3`")
+    else:
+        await ai_forget.callback(interaction, entry_id)
+
+
+async def _link_block_todo_autocomplete(interaction: discord.Interaction, current: str):
+    if getattr(interaction.namespace, "やること", None) != "外す":
+        return []
+    return await _link_block_autocomplete(interaction, current)
+
+
+@bot.tree.command(name="リンク禁止", description="荒らし・宣伝のリンクを止める（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.rename(todo="やること", address="アドレス")
+@app_commands.describe(todo="追加・外す・一覧・さがす（もう貼られたのを消す）・チェック（動いているか確かめる）",
+                       address="追加・外すとき：例 example.com（追加はスペースで区切って何個でも）")
+@app_commands.choices(todo=_todo_choices(["追加", "外す", "一覧", "さがす", "チェック"]))
+@app_commands.autocomplete(address=_link_block_todo_autocomplete)
+async def link_block_command(interaction: discord.Interaction, todo: app_commands.Choice[str], address: str = None):
+    if not await _owner_only(interaction):
+        return
+    if todo.value in ("追加", "外す") and not (address or "").strip():
+        await _need(interaction, "アドレス", f"`/リンク禁止 やること:{todo.value} アドレス:example.com`")
+    elif todo.value == "追加":
+        await link_block_add_command.callback(interaction, address)
+    elif todo.value == "外す":
+        await link_block_remove_command.callback(interaction, address)
+    elif todo.value == "一覧":
+        await link_block_list_command.callback(interaction)
+    elif todo.value == "さがす":
+        await link_block_scan_command.callback(interaction)
+    else:
+        await link_block_check_command.callback(interaction)
+
+
+@bot.tree.command(name="メンバー", description="招待・クーポン・認証（オーナー用）")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.rename(todo="やること", member="人", inviter="招待した人", percent="割引", coupon_id="クーポン")
+@app_commands.describe(
+    todo="何をするか選ぶ",
+    member="招待を見る・付ける（入った人）・クーポンを渡す・消すときの相手",
+    inviter="招待を付けるとき：招待した人",
+    percent="クーポンを渡すとき：何%引きか（1〜100）",
+    coupon_id="クーポンを消すとき：消すクーポン（人を選ぶと候補が出ます）",
+)
+@app_commands.choices(todo=_todo_choices(["招待を見る", "招待を付ける", "クーポンを渡す", "クーポンを消す", "認証の状況", "未認証を外す"]))
+@app_commands.autocomplete(coupon_id=_coupon_id_autocomplete)
+async def member_command(interaction: discord.Interaction, todo: app_commands.Choice[str],
+                         member: discord.Member = None, inviter: discord.Member = None,
+                         percent: app_commands.Range[int, 1, 100] = None, coupon_id: str = None):
+    if not await _owner_only(interaction):
+        return
+    t = todo.value
+    if t == "招待を見る":
+        await invite_status_command.callback(interaction, member)
+    elif t == "招待を付ける":
+        if member is None or inviter is None:
+            await _need(interaction, "人（入った人）" if member is None else "招待した人",
+                        "`/メンバー やること:招待を付ける 人:@入った人 招待した人:@招待した人`")
+        else:
+            await invite_assign_command.callback(interaction, member, inviter)
+    elif t == "クーポンを渡す":
+        if member is None or percent is None:
+            await _need(interaction, "人" if member is None else "割引", "`/メンバー やること:クーポンを渡す 人:@相手 割引:10`")
+        else:
+            await coupon_grant_command.callback(interaction, member, percent)
+    elif t == "クーポンを消す":
+        if member is None or not coupon_id:
+            await _need(interaction, "人" if member is None else "クーポン", "`/メンバー やること:クーポンを消す 人:@相手 クーポン:（候補から選ぶ）`")
+        else:
+            await coupon_remove_command.callback(interaction, member, coupon_id)
+    elif t == "認証の状況":
+        await verify_status_command.callback(interaction)
+    else:
+        await verify_purge_command.callback(interaction)
 
 
 # ==========================================
