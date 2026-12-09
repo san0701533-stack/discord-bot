@@ -5886,7 +5886,7 @@ async def track_invited_member(member):
         if not campaign:
             return
         if len(used) != 1:
-            # 同時に何人も入ったなどで、どのリンクか1つに絞れない（手で付けるときは /招待 付ける）
+            # 同時に何人も入ったなどで、どのリンクか1つに絞れない（手で付けるときは /メンバー 招待を付ける）
             logger.warning("誰の招待か1つに絞れませんでした: %s（%s）候補=%s", member, member.id, used)
             return
         code = used[0]
@@ -5947,13 +5947,14 @@ def render_invite_summary(user):
     return "\n".join(lines)
 
 
-invite_group = app_commands.Group(
-    name="招待", description="招待キャンペーンとクーポン（オーナー用）",
+# /メンバー：招待・クーポン・認証のオーナー用コマンドを1つにまとめたもの
+member_group = app_commands.Group(
+    name="メンバー", description="招待・クーポン・認証（オーナー用）",
     guild_only=True, default_permissions=discord.Permissions(administrator=True),
 )
 
 
-@invite_group.command(name="確認", description="招待した人数・クーポン・誰の招待で入ったかを見る")
+@member_group.command(name="招待を見る", description="招待した人数・クーポン・誰の招待で入ったかを見る")
 @app_commands.rename(member="人")
 @app_commands.describe(member="見たい人（省略すると自分）")
 async def invite_status_command(interaction: discord.Interaction, member: discord.Member = None):
@@ -5962,7 +5963,7 @@ async def invite_status_command(interaction: discord.Interaction, member: discor
     await _reply(interaction, render_invite_summary(member or interaction.user))
 
 
-@invite_group.command(name="付ける", description="Botが数えられなかった招待を、手で付ける")
+@member_group.command(name="招待を付ける", description="Botが数えられなかった招待を、手で付ける")
 @app_commands.rename(member="入った人", inviter="招待した人")
 async def invite_assign_command(interaction: discord.Interaction, member: discord.Member, inviter: discord.Member):
     if not await _owner_only(interaction):
@@ -5975,7 +5976,7 @@ async def invite_assign_command(interaction: discord.Interaction, member: discor
         await _reply(interaction, f"付けられませんでした（{why}）。")
 
 
-@invite_group.command(name="クーポンを渡す", description="クーポンを手で渡す")
+@member_group.command(name="クーポンを渡す", description="クーポンを手で渡す")
 @app_commands.rename(member="人", percent="割引")
 @app_commands.describe(percent="何%引きのクーポンか（1〜100）")
 async def coupon_grant_command(interaction: discord.Interaction, member: discord.Member,
@@ -5986,7 +5987,7 @@ async def coupon_grant_command(interaction: discord.Interaction, member: discord
     await _reply(interaction, f"{member.mention} さんに {percent}%OFFクーポン（`{coupon['id']}`）を渡しました。")
 
 
-@invite_group.command(name="クーポンを消す", description="クーポンを消す")
+@member_group.command(name="クーポンを消す", description="クーポンを消す")
 @app_commands.rename(member="人", coupon_id="クーポン")
 @app_commands.describe(coupon_id="消すクーポン（人を選ぶと候補が出ます）")
 async def coupon_remove_command(interaction: discord.Interaction, member: discord.Member, coupon_id: str):
@@ -6012,7 +6013,6 @@ async def _coupon_id_autocomplete(interaction: discord.Interaction, current: str
     return choices[:25]
 
 
-bot.tree.add_command(invite_group)
 
 
 # ---- リンク禁止：宣伝・荒らしのリンクを、DiscordのAutoMod（サーバーの設定）で送る前に止める ----
@@ -7041,11 +7041,7 @@ def verify_done_route():
     return jsonify(status=status)
 
 
-# ---- /認証 状況|未認証からメンバーを外す（オーナー用） ----
-verify_group = app_commands.Group(
-    name="認証", description="認証した人・まだの人（オーナー用）",
-    guild_only=True, default_permissions=discord.Permissions(administrator=True),
-)
+# ---- /メンバー 認証の状況|未認証を外す（オーナー用） ----
 _verify_purge = {"running": False}
 
 
@@ -7071,7 +7067,7 @@ async def verify_split(guild):
     return role, done, pending, exempt
 
 
-@verify_group.command(name="状況", description="認証した人とまだの人の人数を見る")
+@member_group.command(name="認証の状況", description="認証した人とまだの人の人数を見る")
 async def verify_status_command(interaction: discord.Interaction):
     if not await _owner_only(interaction):
         return
@@ -7083,7 +7079,7 @@ async def verify_status_command(interaction: discord.Interaction):
         f"✅ 認証した人：**{len(done)}人**",
         f"⏳ まだの人：**{len(pending)}人**（そのうち「{VERIFIED_ROLE_NAME}」を持っている人：**{with_role}人**）",
         f"➖ 対象外（Bot・スタッフ・従業員・管理者）：{len(exempt)}人",
-        "-# まだの人から「メンバー」を外すには `/認証 未認証からメンバーを外す`" if with_role else "",
+        "-# まだの人から「メンバー」を外すには `/メンバー 未認証を外す`" if with_role else "",
     ]).strip())
 
 
@@ -7094,7 +7090,7 @@ async def purge_unverified(guild, members, role):
         if alt_store.user(member.id) or role not in member.roles:   # 途中で認証した人は外さない
             continue
         try:
-            await member.remove_roles(role, reason="期限までに認証しなかった（/認証 未認証からメンバーを外す）")
+            await member.remove_roles(role, reason="期限までに認証しなかった（/メンバー 未認証を外す）")
             removed += 1
         except discord.HTTPException as error:
             failed += 1
@@ -7103,7 +7099,7 @@ async def purge_unverified(guild, members, role):
     return removed, failed
 
 
-@verify_group.command(name="未認証からメンバーを外す", description="まだ認証していない人から「メンバー」ロールを外す（スタッフ・従業員・Botは外さない）")
+@member_group.command(name="未認証を外す", description="まだ認証していない人から「メンバー」ロールを外す（スタッフ・従業員・Botは外さない）")
 async def verify_purge_command(interaction: discord.Interaction):
     if not await _owner_only(interaction):
         return
@@ -7162,7 +7158,7 @@ async def verify_purge_command(interaction: discord.Interaction):
         view=view, ephemeral=True)
 
 
-bot.tree.add_command(verify_group)
+bot.tree.add_command(member_group)
 
 
 def clean_fp(fp):
