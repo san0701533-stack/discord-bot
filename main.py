@@ -241,7 +241,7 @@ JISSEKI_ROLE_ID = 1571024474927800362        # /実績 でチケットを開い�
 CHEAT_STAFF_USER_ID = 1462791798891090084
 
 # ---- コマンドを使える人 ----
-# / コマンド（/チケットパネル・/注文パネル・/ai記憶・/nuke対策 など。/実績 はスタッフ）はこのユーザーだけが使える
+# / コマンド（/貼る・/ai・/招待・/nuke対策 など。/実績 はスタッフ）はこのユーザーだけが使える
 COMMAND_OWNER_ID = 1462791798891090084
 
 # ---- Nuke対策 ----
@@ -3877,20 +3877,14 @@ async def post_tutorial(*, replace=False):
     return message
 
 
-@bot.tree.command(name="チュートリアル", description="チケット操作方法のチュートリアル動画を出し直す（オーナー用）")
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
 async def tutorial_command(interaction: discord.Interaction):
-    if not await _owner_only(interaction):
-        return
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    """/貼る チュートリアル：チケット操作方法の動画を、決まったチャンネルに出し直す。"""
     try:
         message = await post_tutorial(replace=True)
     except discord.HTTPException as error:
         log_http_error("チュートリアルの送信", error)
-        await _reply(interaction, "チュートリアルを送れませんでした。ログを確認してください。")
-        return
-    await _reply(interaction, f"チュートリアルを出し直しました：{message.jump_url}" if message else "動画のファイルが見つかりませんでした。")
+        return "チュートリアルを送れませんでした。ログを確認してください。"
+    return f"チュートリアルを出し直しました：{message.jump_url}" if message else "動画のファイルが見つかりませんでした。"
 
 
 # ---- ルール・利用規約 ----
@@ -3956,20 +3950,14 @@ async def post_rules(channel):
     return message
 
 
-@bot.tree.command(name="ルール", description="このチャンネルにルール・利用規約を出す（前に出したものは消す）（オーナー用）")
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
 async def rules_command(interaction: discord.Interaction):
-    if not await _owner_only(interaction):
-        return
-    await interaction.response.defer(ephemeral=True, thinking=True)
+    """/貼る ルール：このチャンネルにルール・利用規約を出す（前に出したものは消す）。"""
     try:
         await post_rules(interaction.channel)
     except discord.HTTPException as error:
         log_http_error("ルールの送信", error)
-        await _reply(interaction, "ルールを出せませんでした。ログを確認してください。")
-        return
-    await _reply(interaction, "ルール・利用規約を出しました。")
+        return "ルールを出せませんでした。ログを確認してください。"
+    return "ルール・利用規約を出しました。"
 
 
 def _rank_price_lines(table):
@@ -5073,7 +5061,7 @@ async def on_ready():
             log_unexpected_error("既存チケットへの閲覧権限の追加", error)
     if not getattr(bot, "_tutorial_checked", False):
         bot._tutorial_checked = True
-        # チュートリアル動画がまだ出ていなければ出す（出し直しは /チュートリアル）
+        # チュートリアル動画がまだ出ていなければ出す（出し直しは /貼る チュートリアル）
         try:
             await post_tutorial()
         except discord.HTTPException as error:
@@ -5092,21 +5080,19 @@ async def on_ready():
 # 17. スタッフ用コマンド
 # ==========================================
 
-@bot.tree.command(name="チケットパネル", description="このチャンネルにチケット作成のパネルを出す（オーナー用）")
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
 async def setup_ticket(interaction: discord.Interaction):
-    if not await _owner_only(interaction):
-        return
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    # 上部に動画、メニューで種類を選ぶパネル（以前に出したボタンのパネルも引き続き動く）
+    """/貼る チケットパネル：上に動画、メニューで種類を選ぶパネル（以前に出したボタンのパネルも引き続き動く）。"""
     await interaction.channel.send(view=build_ticket_panel_layout(), files=ticket_banner_files())
-    await _reply(interaction, "チケット作成のパネルを出しました。")
+    return "チケット作成のパネルを出しました。"
 
 
-@bot.tree.command(name="ai記憶", description="AIが覚えた質問と答えの一覧を見る（新しい順）（オーナー用）")
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
+ai_group = app_commands.Group(
+    name="ai", description="チケットのAIが覚えた内容（オーナー用）",
+    guild_only=True, default_permissions=discord.Permissions(administrator=True),
+)
+
+
+@ai_group.command(name="記憶", description="AIが覚えた質問と答えの一覧を見る（新しい順）")
 async def ai_memory(interaction: discord.Interaction):
     if not await _owner_only(interaction):
         return
@@ -5114,7 +5100,7 @@ async def ai_memory(interaction: discord.Interaction):
     if not entries:
         await _reply(interaction, "AIが覚えた内容はまだありません。")
         return
-    lines = [f"🧠 **AIが覚えた内容**（{len(entries)}件・新しい順）　消すときは `/ai忘れる 番号`"]
+    lines = [f"🧠 **AIが覚えた内容**（{len(entries)}件・新しい順）　消すときは `/ai 忘れる 番号`"]
     for e in reversed(entries[-20:]):
         lines.append(f"**#{e['id']}**　Q：{e['q'][:80]}\n　　A：{e['a'][:120]}")
     text = "\n".join(lines)
@@ -5122,11 +5108,9 @@ async def ai_memory(interaction: discord.Interaction):
         await _reply(interaction, text[start:start + 1900])
 
 
-@bot.tree.command(name="ai忘れる", description="AIが覚えた内容を1件消す（オーナー用）")
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
+@ai_group.command(name="忘れる", description="AIが覚えた内容を1件消す")
 @app_commands.rename(entry_id="番号")
-@app_commands.describe(entry_id="/ai記憶 で出る番号（#のあとの数字）")
+@app_commands.describe(entry_id="/ai 記憶 で出る番号（#のあとの数字）")
 async def ai_forget(interaction: discord.Interaction, entry_id: int):
     if not await _owner_only(interaction):
         return
@@ -5138,6 +5122,9 @@ async def ai_forget(interaction: discord.Interaction, entry_id: int):
         return
     _save_knowledge()
     await _reply(interaction, f"#{entry_id} を消しました。")
+
+
+bot.tree.add_command(ai_group)
 
 
 @bot.tree.command(name="実績", description="このチケットのお客様に、実績の記入をお願いする（スタッフ用）")
@@ -5954,11 +5941,7 @@ def render_invite_summary(user):
 
 
 invite_group = app_commands.Group(
-    name="招待", description="招待キャンペーン（オーナー用）",
-    guild_only=True, default_permissions=discord.Permissions(administrator=True),
-)
-coupon_group = app_commands.Group(
-    name="クーポン", description="招待キャンペーンのクーポン（オーナー用）",
+    name="招待", description="招待キャンペーンとクーポン（オーナー用）",
     guild_only=True, default_permissions=discord.Permissions(administrator=True),
 )
 
@@ -5985,7 +5968,7 @@ async def invite_assign_command(interaction: discord.Interaction, member: discor
         await _reply(interaction, f"付けられませんでした（{why}）。")
 
 
-@coupon_group.command(name="渡す", description="クーポンを手で渡す")
+@invite_group.command(name="クーポンを渡す", description="クーポンを手で渡す")
 @app_commands.rename(member="人", percent="割引")
 @app_commands.describe(percent="何%引きのクーポンか（1〜100）")
 async def coupon_grant_command(interaction: discord.Interaction, member: discord.Member,
@@ -5996,7 +5979,7 @@ async def coupon_grant_command(interaction: discord.Interaction, member: discord
     await _reply(interaction, f"{member.mention} さんに {percent}%OFFクーポン（`{coupon['id']}`）を渡しました。")
 
 
-@coupon_group.command(name="消す", description="クーポンを消す")
+@invite_group.command(name="クーポンを消す", description="クーポンを消す")
 @app_commands.rename(member="人", coupon_id="クーポン")
 @app_commands.describe(coupon_id="消すクーポン（人を選ぶと候補が出ます）")
 async def coupon_remove_command(interaction: discord.Interaction, member: discord.Member, coupon_id: str):
@@ -6023,7 +6006,6 @@ async def _coupon_id_autocomplete(interaction: discord.Interaction, current: str
 
 
 bot.tree.add_command(invite_group)
-bot.tree.add_command(coupon_group)
 
 
 # ---- リンク禁止：宣伝・荒らしのリンクを、DiscordのAutoMod（サーバーの設定）で送る前に止める ----
@@ -6493,20 +6475,47 @@ POST_BOARDS = {
 }
 
 
-@bot.tree.command(name="貼る", description="決まった案内（料金表など）をこのチャンネルに貼る（オーナー用）")
+async def order_panel(interaction: discord.Interaction):
+    """/貼る 注文パネル：このチケットに注文の受付パネルを出し直す。"""
+    owner_id = get_ticket_owner(interaction.channel)
+    if owner_id is None:
+        return "注文パネルはチケットの中で貼ってください。"
+    await send_order_panel(interaction.channel, owner_id)
+    return "注文の受付パネルを出し直しました。"
+
+
+# 案内のほかに /貼る で出すもの（名前: 処理。処理は返事の文を返す）
+POST_ACTIONS = {
+    "チケットパネル": setup_ticket,       # このチャンネルにチケット作成のパネル
+    "注文パネル": order_panel,            # このチケットに注文の受付パネルを出し直す
+    "ルール": rules_command,              # このチャンネルにルール・利用規約（前のものは消す）
+    "チュートリアル": tutorial_command,   # チケット操作方法の動画を、決まったチャンネルに出し直す
+}
+
+
+@bot.tree.command(name="貼る", description="パネル・ルール・料金表などの案内を貼る（オーナー用）")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
 @app_commands.rename(name="案内")
-@app_commands.describe(name="貼る案内")
-@app_commands.choices(name=[app_commands.Choice(name=key, value=key) for key in POST_BOARDS])
+@app_commands.describe(name="貼るもの（チュートリアルは決まったチャンネル、ほかはこのチャンネル）")
+@app_commands.choices(name=[app_commands.Choice(name=key, value=key) for key in [*POST_ACTIONS, *POST_BOARDS]])
 async def post_board(interaction: discord.Interaction, name: app_commands.Choice[str]):
     if not await _owner_only(interaction):
         return
+    action = POST_ACTIONS.get(name.value)
     board = POST_BOARDS.get(name.value)
-    if board is None:
+    if action is None and board is None:
         await _reply(interaction, f"「{name.value}」は見つかりません。")
         return
     await interaction.response.defer(ephemeral=True, thinking=True)
+    if action is not None:
+        try:
+            text = await action(interaction)
+        except discord.HTTPException as error:
+            log_http_error(f"/貼る {name.value}", error)
+            text = "貼れませんでした。ログを確認してください。"
+        await _reply(interaction, text)
+        return
     try:
         builder, files = board
         await interaction.channel.send(view=builder(interaction.guild.id), files=files() if files else [])
@@ -6515,21 +6524,6 @@ async def post_board(interaction: discord.Interaction, name: app_commands.Choice
         await _reply(interaction, "貼れませんでした。ログを確認してください。")
         return
     await _reply(interaction, f"「{name.value}」を貼りました。")
-
-
-@bot.tree.command(name="注文パネル", description="このチケットに注文の受付パネルを出し直す（オーナー用）")
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
-async def order_panel(interaction: discord.Interaction):
-    if not await _owner_only(interaction):
-        return
-    owner_id = get_ticket_owner(interaction.channel)
-    if owner_id is None:
-        await _reply(interaction, "このコマンドはチケットの中で使ってください。")
-        return
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    await send_order_panel(interaction.channel, owner_id)
-    await _reply(interaction, "注文の受付パネルを出し直しました。")
 
 
 # ==========================================
