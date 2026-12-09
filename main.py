@@ -6151,6 +6151,10 @@ async def setup_link_block_rule():
     bot._link_block_ready = True
     for guild in bot.guilds:
         await ensure_link_block_rule(guild)
+        try:
+            await post_link_block_check(guild, only_if_new=True)
+        except Exception as error:
+            log_unexpected_error("荒らし対策のチェック", error)
 
 
 def _link_block_exempt(member):
@@ -6322,6 +6326,152 @@ async def on_link_block_button(interaction):
         await _ephemeral(interaction, "エラーが発生しました。")
 
 
+# ---- 荒らし対策のチェック（報告チャンネルに「起動中」と、全部ちゃんと動くかの結果・流れのお試しを出す） ----
+LINK_BLOCK_CHECK_MARK = "荒らし対策チェック v1"   # 起動のたびに出さないための印（中身を変えたら数字を上げる）
+LINK_BLOCK_DEMO_PREFIX = "lb:demo:"
+
+
+class _DemoMember:
+    """お試し用の「荒らしの例」。"""
+    id = 0
+    mention = "**（お試し）荒らしの例**"
+
+    def __str__(self):
+        return "example_arashi"
+
+
+DEMO_SPAM = "@regeared_bot\n🌟 Buy Tale+: @talepaybot\nhttps://t.me/talebrawl\nhttps://discord.gg/regeared"
+
+
+async def link_block_checks(guild):
+    """[(大丈夫か, 項目, 説明)] を返す。"""
+    me = guild.me
+    perms = me.guild_permissions
+    checks = [
+        (perms.manage_guild, "Botの権限「サーバー管理」", "AutoModのルールを作る"),
+        (perms.moderate_members, "Botの権限「メンバーをタイムアウト」", "貼った人をすぐ28日タイムアウト"),
+        (perms.ban_members, "Botの権限「メンバーをBAN」", "BANボタン"),
+        (perms.manage_messages, "Botの権限「メッセージの管理」", "すり抜けたリンクを消す・/リンク禁止 さがす"),
+    ]
+    rule = None
+    try:
+        rule = await find_link_block_rule(guild)
+    except discord.HTTPException:
+        pass
+    checks.append((rule is not None and rule.enabled, "AutoModのルール「" + LINK_BLOCK_RULE_NAME + "」",
+                   "オンになっている" if rule is not None and rule.enabled else "ない・オフ（権限を付けて再起動か /リンク禁止 追加）"))
+    if rule is not None:
+        patterns_ok = list(rule.trigger.regex_patterns or []) == list(LINK_BLOCK_PATTERNS)
+        checks.append((patterns_ok, "止めるリンク", f"テレグラムの名前・t.me 全部・discord.gg/regeared ＋ 足したもの {len(rule.trigger.keyword_filter or [])}件"))
+        timed = any(a.type == discord.AutoModRuleActionType.timeout for a in rule.actions)
+        checks.append((timed, "AutoModで28日タイムアウト", "送ろうとした瞬間に" if timed else "なし（「メンバーをタイムアウト」を付けて再起動）"))
+        category = discord.utils.get(guild.categories, name=TICKET_CATEGORY)
+        exempt_ids = set(getattr(rule, "exempt_channel_ids", []) or [])
+        checks.append((category is not None and category.id in exempt_ids, "チケットの中では止めない",
+                       f"カテゴリー「{TICKET_CATEGORY}」を外している" if category is not None else f"カテゴリー「{TICKET_CATEGORY}」が見つからない"))
+        roles = _link_block_exempt_roles(guild)
+        exempt_roles = set(getattr(rule, "exempt_role_ids", []) or [])
+        checks.append((bool(roles) and all(r.id in exempt_roles for r in roles), "スタッフ・従業員は止めない",
+                       "、".join(r.name for r in roles) or "スタッフのロールが見つからない"))
+    # Botのロールより上のロールを持つ人は、タイムアウトもBANもできない
+    above = [r for r in guild.roles if r > me.top_role and not r.managed and r.members]
+    checks.append((not above, "Botのロールの位置",
+                   "上の方にある" if not above else "Botより上のロール：" + "、".join(r.name for r in above[:5])
+                   + "（このロールの人はタイムアウト・BANできない。荒らしが持たないロールなら大丈夫）"))
+    return checks
+
+
+def render_link_block_check(checks):
+    good = all(c[0] for c in checks)
+    lines = [f"{'✅' if ok else '❌'} **{name}**\n-# {why}" for ok, name, why in checks]
+    return _layout(
+        _text(("# 🛡️ 荒らし対策 起動中\n" if good else "# ⚠️ 荒らし対策 起動中（直すところがあります）\n")
+              + ("全部ちゃんと動いています。" if good else "❌ のところを直すと、全部動きます。")),
+        _sep(),
+        _text("\n".join(lines)),
+        _sep(),
+        _text("### 🔁 流れ\n"
+              "1. スタッフ・従業員以外が禁止リンクを送ろうとする（チケットの中はOK）\n"
+              "2. Discordが送る前に止める → 本人に「このリンクはこのサーバーでは貼れません。」\n"
+              "3. その人をすぐ28日タイムアウト\n"
+              f"4. このチャンネルに「解除」「BAN」のボタンが出る\n"
+              f"5. BAN → 先にDM「{LINK_BLOCK_BAN_DM}」を送ってからBAN（直近1日の書き込みも消す）\n"
+              "-# 下にお試しを出します。押しても本当には何もしません"),
+        _text(f"-# {LINK_BLOCK_CHECK_MARK}"),
+        accent=discord.Colour.green() if good else discord.Colour.orange(),
+    )
+
+
+def render_link_block_demo(result=None):
+    """お試しの報告。ボタンを押すと結果だけ見せる（本当には何もしない）。"""
+    if result is None:
+        view = render_link_block_review(_DemoMember(), LINK_BLOCK_REVIEW_CHANNEL_ID, DEMO_SPAM, "talepaybot", True)
+        # 本物のボタンをお試し用に差し替える
+        for item in view.walk_children():
+            if isinstance(item, discord.ui.Button) and item.custom_id:
+                item.custom_id = LINK_BLOCK_DEMO_PREFIX + ("free" if item.custom_id.startswith(LINK_BLOCK_FREE_PREFIX) else "ban")
+        return view
+    return _layout(
+        _text("## 🚫 禁止リンクを貼ろうとした人（お試し）\n**人**：" + _DemoMember.mention),
+        _sep(),
+        _text(result + "\n-# お試しなので、本当には何もしていません"),
+        _row(discord.ui.Button(label="もう一度試す", emoji="↩️", style=discord.ButtonStyle.secondary,
+                               custom_id=LINK_BLOCK_DEMO_PREFIX + "reset")),
+        accent=discord.Colour.dark_grey(),
+    )
+
+
+def _component_texts(components):
+    out = []
+    for c in components or []:
+        content = getattr(c, "content", None)
+        if isinstance(content, str):
+            out.append(content)
+        out += _component_texts(getattr(c, "children", None) or getattr(c, "components", None))
+    return out
+
+
+async def post_link_block_check(guild, only_if_new=False):
+    """報告チャンネルにチェックとお試しを出す。only_if_new なら、もう出ていれば出さない。"""
+    channel = guild.get_channel(LINK_BLOCK_REVIEW_CHANNEL_ID)
+    if channel is None:
+        return None
+    if only_if_new:
+        async for message in channel.history(limit=50):
+            if message.author.id == bot.user.id and any(LINK_BLOCK_CHECK_MARK in t for t in _component_texts(message.components)):
+                return None
+    checks = await link_block_checks(guild)
+    message = await channel.send(view=render_link_block_check(checks), allowed_mentions=discord.AllowedMentions.none())
+    await channel.send(view=render_link_block_demo(), allowed_mentions=discord.AllowedMentions.none())
+    return message
+
+
+@bot.listen("on_interaction")
+async def on_link_block_demo_button(interaction):
+    if interaction.type != discord.InteractionType.component:
+        return
+    custom_id = (interaction.data or {}).get("custom_id") or ""
+    if not custom_id.startswith(LINK_BLOCK_DEMO_PREFIX):
+        return
+    if not (is_staff(interaction.user) or is_command_owner(interaction.user)):
+        await _ephemeral(interaction, "このボタンは運営だけが使えます。")
+        return
+    what = custom_id[len(LINK_BLOCK_DEMO_PREFIX):]
+    who = interaction.user.mention
+    if what == "free":
+        view = render_link_block_demo(f"🔓 **タイムアウトを解除しました**（担当 {who}）")
+    elif what == "ban":
+        view = render_link_block_demo(
+            f"🔨 **BANしました**（担当 {who}）\n-# 直近1日の書き込みも消しました　·　DMを送りました\n"
+            f"> 送るDM：{LINK_BLOCK_BAN_DM}")
+    else:
+        view = render_link_block_demo()
+    try:
+        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        log_http_error("荒らし対策のお試し", error)
+
+
 def _link_block_error(error):
     if isinstance(error, discord.Forbidden):
         return "Botに「サーバー管理」の権限がないので、AutoModのルールを作れません。Botのロールに付けてください。"
@@ -6458,6 +6608,20 @@ async def link_block_scan_command(interaction: discord.Interaction):
             log_http_error(f"禁止リンクをさがす（#{channel.name}）", error)
     await _reply(interaction, f"✅ さがしました：消した書き込み **{deleted}件**・出した人 **{len(people)}人**\n"
                               f"-# 各チャンネルの最近の300件を見ました。結果は <#{LINK_BLOCK_REVIEW_CHANNEL_ID}> に出ています")
+
+
+@link_block_group.command(name="チェック", description="荒らし対策が全部動いているか確かめて、報告チャンネルにお試しと一緒に出す")
+async def link_block_check_command(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        message = await post_link_block_check(interaction.guild)
+    except discord.HTTPException as error:
+        log_http_error("荒らし対策のチェック", error)
+        await _reply(interaction, "出せませんでした。Botが報告チャンネルに書き込めるか確認してください。")
+        return
+    await _reply(interaction, f"出しました：{message.jump_url}" if message else "報告チャンネルが見つかりませんでした。")
 
 
 bot.tree.add_command(link_block_group)
