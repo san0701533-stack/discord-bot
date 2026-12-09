@@ -24,6 +24,7 @@ import cheat_guide
 import ai_support
 import data_backup
 import invite_campaign
+import alt_guard
 
 
 # ==========================================
@@ -269,6 +270,7 @@ class SupportBot(commands.Bot):
         _order_store = None
         _ai_knowledge = None
         invite_store.reset()
+        alt_store.reset()
         _jisseki_count["pending"] = None   # 戻したファイルから読み直す
         _jisseki_count["counted"] = None
 
@@ -1127,6 +1129,7 @@ def _view(items):
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ORDER_STORE_PATH = os.path.join(BASE_DIR, "data", "orders.json")
 INVITE_STORE_PATH = os.path.join(BASE_DIR, "data", "invites.json")   # 招待キャンペーン：誰の招待リンクか
+VERIFY_STORE_PATH = os.path.join(BASE_DIR, "data", "verify.json")   # 認証したときのIP・端末の形（サブ垢さがし）
 JISSEKI_COUNT_PATH = os.path.join(BASE_DIR, "data", "jisseki_count.json")  # 実績チャンネルの名前にまだ足していない数
 ORDER_FOOTER_RE = re.compile(r"ORDER #([0-9A-F]{4,16})")
 # 画面右上のRSGYロゴ。環境変数で差し替えられる
@@ -4507,10 +4510,12 @@ data_store = data_backup.DataBackup(
     bot,
     NUKE_BACKUP_USER_ID,
     {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH, "invites": INVITE_STORE_PATH,
-     "jisseki": JISSEKI_COUNT_PATH},
+     "jisseki": JISSEKI_COUNT_PATH, "verify": VERIFY_STORE_PATH},
 )
 # 招待キャンペーンの記録（誰の招待で入ったか・クーポン）。書き換えたらDMにもバックアップする
 invite_store = invite_campaign.InviteStore(INVITE_STORE_PATH, on_save=lambda: data_store.schedule())
+# 認証したときのIP・端末の形・目印と、BANした人（サブ垢さがし）
+alt_store = alt_guard.AltGuard(VERIFY_STORE_PATH, on_save=lambda: data_store.schedule())
 
 
 AI_MUTE_KEEP_DAYS = 60          # 止めたチケットの記録を残す日数（チケットはその前に消えている）
@@ -6254,6 +6259,19 @@ async def on_link_block_message(message):
     await handle_link_block_hit(message.guild, message.author, message.channel.id, message.content, matched)
 
 
+async def ban_with_dm(guild, user_id, reason, member=None):
+    """先にDMを送ってからBANする（BANしたあとはDMが届かない）。直近1日の書き込みも消す。DMが届いたか返す。"""
+    dm_sent = False
+    try:
+        target = member or await bot.fetch_user(user_id)
+        await target.send(LINK_BLOCK_BAN_DM)
+        dm_sent = True
+    except discord.HTTPException:
+        pass
+    await guild.ban(discord.Object(id=user_id), reason=reason, delete_message_seconds=86400)
+    return dm_sent
+
+
 async def _link_block_close(interaction, result):
     """報告のボタンを消して、結果を書く。"""
     lines = []
@@ -6302,16 +6320,7 @@ async def on_link_block_button(interaction):
             await member.timeout(None, reason=f"リンク禁止の解除（{interaction.user}）")
             await _link_block_close(interaction, f"🔓 **タイムアウトを解除しました**（担当 {who}）")
             return
-        # BAN：先にDMを送る（BANしたあとはDMが届かない）
-        dm_sent = False
-        try:
-            target = member or await bot.fetch_user(user_id)
-            await target.send(LINK_BLOCK_BAN_DM)
-            dm_sent = True
-        except discord.HTTPException:
-            pass
-        await guild.ban(discord.Object(id=user_id), reason=f"禁止リンク（{interaction.user}）",
-                        delete_message_seconds=86400)   # 直近1日の書き込みも消す
+        dm_sent = await ban_with_dm(guild, user_id, f"禁止リンク（{interaction.user}）", member)
         await _link_block_close(
             interaction,
             f"🔨 **BANしました**（担当 {who}）\n-# 直近1日の書き込みも消しました"
@@ -6625,6 +6634,224 @@ async def link_block_check_command(interaction: discord.Interaction):
 
 
 bot.tree.add_command(link_block_group)
+
+
+# ---- サブ垢さがし：BANした人と、認証のときのIP・端末の形・ブラウザの目印を見比べる ----
+# 認証のWebページ（後で作る）が、長押しが終わったら handle_verification を呼ぶ。
+# 一致したら認証を通さずに LINK_BLOCK_REVIEW_CHANNEL_ID に報告し、運営が「BAN」「無視（認証を通す）」を押す。
+# 本物のIP・端末の形は、報告の「詳しく見る」から COMMAND_OWNER_ID にだけ見せる。
+VERIFIED_ROLE_NAME = "認証済み"
+ALT_BAN_PREFIX = "alt:ban:"     # + 入ってきた人のID:BANした人のID
+ALT_OK_PREFIX = "alt:ok:"
+ALT_INFO_PREFIX = "alt:info:"
+ALT_LEVEL_TEXT = {
+    alt_guard.LEVEL_SURE: "**確実**（同じブラウザの目印）",
+    alt_guard.LEVEL_LIKELY: "**あやしい**（端末の形とIPが同じ）",
+    alt_guard.LEVEL_IP: "**IPだけ同じ**（スマホの回線は大勢で同じIPなので、別人のこともあります）",
+}
+
+
+@bot.listen("on_member_ban")
+async def remember_banned(guild, user):
+    """BANされた人を覚える（Botが押したBANでも、手でしたBANでも）。"""
+    reason = ""
+    try:
+        reason = (await guild.fetch_ban(user)).reason or ""
+    except discord.HTTPException:
+        pass
+    alt_store.mark_banned(user.id, reason, str(user))
+
+
+@bot.listen("on_member_unban")
+async def forget_banned(guild, user):
+    alt_store.unmark_banned(user.id)
+
+
+async def grant_verified_role(member):
+    """認証済みのロールを付ける（なければ作る）。"""
+    role = discord.utils.get(member.guild.roles, name=VERIFIED_ROLE_NAME)
+    if role is None:
+        role = await member.guild.create_role(name=VERIFIED_ROLE_NAME, reason="認証済みのロール")
+    if role not in member.roles:
+        await member.add_roles(role, reason="認証OK")
+
+
+def _ago(when):
+    if when is None:
+        return "不明"
+    seconds = max(0, (discord.utils.utcnow() - when).total_seconds())
+    if seconds < 3600:
+        return f"**{int(seconds // 60)}分**"
+    if seconds < 86400 * 2:
+        return f"**{int(seconds // 3600)}時間**"
+    return f"**{int(seconds // 86400)}日**"
+
+
+def render_alt_report(member, banned_id, result=None, others=0):
+    """「BANした人のサブ垢かもしれません」の報告。result があれば決めたあとの形（ボタンは「詳しく見る」だけ）。"""
+    cmp = alt_store.compare(member.id, banned_id)
+    banned = alt_store.banned_info(banned_id) or {}
+    entry = alt_store.user(member.id) or {}
+    fps = entry.get("fps", {})
+    other_fps = (alt_store.user(banned_id) or {}).get("fps", {})
+    shared = [h for h in fps if h in other_fps]
+    fp_text = alt_guard.describe_fp(fps[shared[0]] if shared else (list(fps.values())[-1] if fps else None))
+    banned_when = f"<t:{banned['ts']}:D>に BAN" if banned.get("ts") else "BAN済み"
+    mark = lambda same: "✅" if same else "➖"
+    lines = [
+        "## ⚠️ BANした人のサブ垢かもしれません",
+        f"**入ってきた人**：{member.mention}（`{member}`・ID `{member.id}`）",
+        f"-# アカウントを作ってから {_ago(member.created_at)}　·　サーバーに入ってから {_ago(getattr(member, 'joined_at', None))}",
+        f"**似ている人**：<@{banned_id}>（`{banned.get('name') or banned_id}`）",
+        f"-# {banned_when}" + (f"（{banned['reason'][:60]}）" if banned.get("reason") else ""),
+    ]
+    found = [
+        "### 🔍 一致したもの",
+        f"{mark(cmp['ip'])} **IP**　{'同じ' if cmp['ip'] else '違う'}",
+        f"{mark(cmp['fp'])} **端末の形**　{'同じ' if cmp['fp'] else '違う'}（{fp_text}）",
+        f"{mark(cmp['marker'])} **ブラウザの目印**　{'同じ' if cmp['marker'] else 'なし・違う'}",
+        f"-# 判定：{ALT_LEVEL_TEXT.get(cmp['level'], '一致なし')}",
+    ]
+    if others:
+        found.append(f"-# ほかにもBANした人 {others}人と一致しています")
+    info = discord.ui.Button(label="詳しく見る（りなだけ）", emoji="🔒", style=discord.ButtonStyle.secondary,
+                             custom_id=f"{ALT_INFO_PREFIX}{member.id}:{banned_id}")
+    items = [_text("\n".join(lines)), _sep(), _text("\n".join(found)), _sep()]
+    if result is None:
+        items += [
+            _text("-# 認証はまだ通していません（このままだと話せません）"),
+            _row(
+                discord.ui.Button(label="BAN", emoji="🔨", style=discord.ButtonStyle.danger,
+                                  custom_id=f"{ALT_BAN_PREFIX}{member.id}:{banned_id}"),
+                discord.ui.Button(label="無視（認証を通す）", emoji="✅", style=discord.ButtonStyle.secondary,
+                                  custom_id=f"{ALT_OK_PREFIX}{member.id}:{banned_id}"),
+                info,
+            ),
+        ]
+        accent = discord.Colour.red() if cmp["level"] == alt_guard.LEVEL_SURE else discord.Colour.orange()
+    else:
+        items += [_text(result), _row(info)]
+        accent = discord.Colour.dark_grey()
+    return _layout(*items, accent=accent)
+
+
+async def _review_channel(guild):
+    channel = guild.get_channel(LINK_BLOCK_REVIEW_CHANNEL_ID)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(LINK_BLOCK_REVIEW_CHANNEL_ID)
+        except discord.HTTPException as error:
+            log_http_error("報告チャンネル", error)
+    return channel
+
+
+async def handle_verification(guild, user_id, ip=None, fp=None, marker=None):
+    """認証のWebページで長押しが終わったときに呼ぶ。
+    戻り値："ok"（認証を通した）・"hold"（サブ垢かもしれないので報告して止めた）・"banned"・"no_member"。"""
+    if alt_store.is_banned(user_id):
+        return "banned"
+    member = guild.get_member(user_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(user_id)
+        except discord.HTTPException:
+            return "no_member"
+    alt_store.record(user_id, ip=ip, fp=fp, marker=marker, name=str(member))
+    found = [] if (is_staff(member) or is_command_owner(member)) else alt_store.matches(user_id)
+    if not found:
+        await grant_verified_role(member)
+        return "ok"
+    banned_id, _ = found[0]
+    channel = await _review_channel(guild)
+    if channel is not None:
+        await safe_send(channel, None, view=render_alt_report(member, banned_id, others=len(found) - 1),
+                        allowed_mentions=discord.AllowedMentions.none())
+    return "hold"
+
+
+def _fp_lines(fp):
+    keys = [("device", "機種"), ("os", "OS"), ("browser", "ブラウザ"), ("screen", "画面"), ("tz", "時間帯"),
+            ("lang", "言語"), ("cores", "CPU"), ("memory", "メモリ"), ("gpu", "GPU")]
+    return "　".join(f"{label} `{fp.get(k)}`" for k, label in keys if fp.get(k) not in (None, ""))
+
+
+def render_alt_details(member_id, banned_id):
+    """オーナーにだけ見せる、本物のIP・端末の形。"""
+    me, other = alt_store.user(member_id) or {}, alt_store.user(banned_id) or {}
+    same_ips = set(me.get("ips", [])) & set(other.get("ips", []))
+    same_fps = set(me.get("fps", {})) & set(other.get("fps", {}))
+    out = ["🔒 **詳しい情報**（りなにだけ見えています）"]
+    for title, uid, entry in (("入ってきた人", member_id, me), ("似ている人（BAN）", banned_id, other)):
+        out.append(f"\n**{title}**：<@{uid}>")
+        ips = entry.get("ips", [])
+        out.append("IP：" + ("、".join(f"`{ip}`" + ("✅" if ip in same_ips else "") for ip in ips[-5:]) if ips else "記録なし"))
+        fps = list(entry.get("fps", {}).items())[-3:]
+        if not fps:
+            out.append("端末の形：記録なし")
+        for h, fp in fps:
+            out.append(("✅ " if h in same_fps else "・ ") + (_fp_lines(fp) or "不明"))
+        out.append(f"-# ブラウザの目印 {len(entry.get('markers', []))}個")
+    out.append("\n-# ✅ は2人で同じもの")
+    return "\n".join(out)[:1990]
+
+
+@bot.listen("on_interaction")
+async def on_alt_button(interaction):
+    if interaction.type != discord.InteractionType.component:
+        return
+    custom_id = (interaction.data or {}).get("custom_id") or ""
+    if not custom_id.startswith((ALT_BAN_PREFIX, ALT_OK_PREFIX, ALT_INFO_PREFIX)):
+        return
+    try:
+        member_id, banned_id = (int(x) for x in custom_id.split(":")[2:4])
+    except ValueError:
+        return
+    if custom_id.startswith(ALT_INFO_PREFIX):
+        if not is_command_owner(interaction.user):
+            await _ephemeral(interaction, "この情報はりなだけが見られます。")
+            return
+        await _ephemeral(interaction, render_alt_details(member_id, banned_id))
+        return
+    if not (is_staff(interaction.user) or is_command_owner(interaction.user)):
+        await _ephemeral(interaction, "このボタンは運営だけが使えます。")
+        return
+    guild = interaction.guild
+    member = guild.get_member(member_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(member_id)
+        except discord.HTTPException:
+            member = None
+    if member is not None and (is_staff(member) or is_command_owner(member)):
+        await _ephemeral(interaction, "スタッフ・従業員はBAN・認証の対象にしません。")
+        return
+    who = interaction.user.mention
+    shown = member or discord.Object(id=member_id)
+    try:
+        if custom_id.startswith(ALT_BAN_PREFIX):
+            dm_sent = await ban_with_dm(guild, member_id, f"サブ垢（<@{banned_id}>）（{interaction.user}）", member)
+            result = (f"🔨 **BANしました**（担当 {who}）\n-# 直近1日の書き込みも消しました"
+                      + ("　·　DMを送りました" if dm_sent else "　·　DMは届きませんでした（DMを閉じている人）"))
+        else:
+            alt_store.ignore(member_id, banned_id)
+            if member is None:
+                result = f"✅ 無視しました（もうサーバーにいません）（担当 {who}）"
+            else:
+                await grant_verified_role(member)
+                result = f"✅ **無視して、認証を通しました**（担当 {who}）\n-# この2人の組み合わせはもう報告しません"
+        if member is None:
+            await interaction.response.edit_message(view=_layout(_text(result)), allowed_mentions=discord.AllowedMentions.none())
+        else:
+            await interaction.response.edit_message(view=render_alt_report(shown, banned_id, result=result),
+                                                    allowed_mentions=discord.AllowedMentions.none())
+    except discord.Forbidden:
+        await _ephemeral(interaction, "Botの権限が足りません（「メンバーをBAN」「ロールの管理」、ロールの順番を確認してください）。")
+    except discord.HTTPException as error:
+        log_http_error("サブ垢の報告のボタン", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("サブ垢の報告のボタン", error)
+        await _ephemeral(interaction, "エラーが発生しました。")
 
 
 # ---- /貼る <名前> でチャンネルに貼るもの ----
