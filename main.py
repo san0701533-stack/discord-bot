@@ -6047,7 +6047,7 @@ LINK_BLOCK_TELEGRAM_NAMES = (
 # AutoModの正規表現（Rust）とPythonの両方で使える書き方にする。大文字・小文字は区別しない
 LINK_BLOCK_PATTERNS = [
     r"(?i)(" + "|".join(LINK_BLOCK_TELEGRAM_NAMES) + r")",
-    r"(?i)t(elegram)?\.me/bsre1",
+    r"(?i)\bt(elegram)?\.me(/|\s|$)",   # テレグラムのリンクは全部（t.me/… ・telegram.me/…）
     r"(?i)(discord\.gg|discord(app)?\.com/invite)/regeared",
 ]
 _link_block_state = {"rule_id": None, "recent": {}}
@@ -6353,7 +6353,7 @@ def _link_block_done_text(rule, timed, keywords):
     lines = [
         "🔗 **止めるリンク**（スタッフ・従業員以外が貼ると、送る前に止まります。チケットの中は止めません）",
         "・いつも止めるもの：テレグラムの " + "・".join(f"`{n}`" for n in LINK_BLOCK_TELEGRAM_NAMES)
-        + "、`t.me/bsre1`、`discord.gg/regeared`",
+        + "、`t.me` のリンク全部、`discord.gg/regeared`",
     ]
     lines += [f"・`{link_block_label(k)}`" for k in sorted(keywords)]
     if rule is not None:
