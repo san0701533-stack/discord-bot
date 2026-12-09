@@ -6837,6 +6837,12 @@ async def handle_verification(guild, user_id, ip=None, fp=None, marker=None):
         if channel is not None:
             await safe_send(channel, None, view=render_alt_report(member, banned_id, others=len(found) - 1),
                             allowed_mentions=discord.AllowedMentions.none())
+        role = discord.utils.get(guild.roles, name=VERIFIED_ROLE_NAME)
+        if role is not None and role in member.roles:   # 前から持っていた「メンバー」も、運営が決めるまで外す
+            try:
+                await member.remove_roles(role, reason="サブ垢かもしれないので確認中")
+            except discord.HTTPException as error:
+                log_http_error("確認中の人の「メンバー」を外す", error)
     else:
         await grant_verified_role(member)
     log_channel = await private_channel(MEMBER_LOG_CHANNEL_ID)
@@ -7017,6 +7023,130 @@ def verify_done_route():
         log_unexpected_error("認証", error)
         status = "error"
     return jsonify(status=status)
+
+
+# ---- /認証 状況|未認証からメンバーを外す（オーナー用） ----
+verify_group = app_commands.Group(
+    name="認証", description="認証した人・まだの人（オーナー用）",
+    guild_only=True, default_permissions=discord.Permissions(administrator=True),
+)
+_verify_purge = {"running": False}
+
+
+def verify_exempt(member, guild):
+    """「メンバー」を外さない人：Bot・スタッフ・従業員・オーナー・サーバーの持ち主・管理者。"""
+    return (member.bot or is_staff(member) or is_command_owner(member) or member.id == guild.owner_id
+            or member.guild_permissions.administrator)
+
+
+async def verify_split(guild):
+    """(「メンバー」ロール, 認証した人, まだの人, 外さない人)。"""
+    if not guild.chunked:
+        await guild.chunk()
+    role = discord.utils.get(guild.roles, name=VERIFIED_ROLE_NAME)
+    done, pending, exempt = [], [], []
+    for member in guild.members:
+        if verify_exempt(member, guild):
+            exempt.append(member)
+        elif alt_store.user(member.id):
+            done.append(member)
+        else:
+            pending.append(member)
+    return role, done, pending, exempt
+
+
+@verify_group.command(name="状況", description="認証した人とまだの人の人数を見る")
+async def verify_status_command(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    role, done, pending, exempt = await verify_split(interaction.guild)
+    with_role = sum(1 for m in pending if role is not None and role in m.roles)
+    await _reply(interaction, "\n".join([
+        "🔐 **認証の状況**",
+        f"✅ 認証した人：**{len(done)}人**",
+        f"⏳ まだの人：**{len(pending)}人**（そのうち「{VERIFIED_ROLE_NAME}」を持っている人：**{with_role}人**）",
+        f"➖ 対象外（Bot・スタッフ・従業員・管理者）：{len(exempt)}人",
+        "-# まだの人から「メンバー」を外すには `/認証 未認証からメンバーを外す`" if with_role else "",
+    ]).strip())
+
+
+async def purge_unverified(guild, members, role):
+    """まだ認証していない人から「メンバー」を少しずつ外す。(外せた人数, 外せなかった人数)。"""
+    removed = failed = 0
+    for member in members:
+        if alt_store.user(member.id) or role not in member.roles:   # 途中で認証した人は外さない
+            continue
+        try:
+            await member.remove_roles(role, reason="期限までに認証しなかった（/認証 未認証からメンバーを外す）")
+            removed += 1
+        except discord.HTTPException as error:
+            failed += 1
+            log_http_error("未認証の人の「メンバー」を外す", error)
+        await asyncio.sleep(0.5)   # Discordに止められないよう、少しずつ
+    return removed, failed
+
+
+@verify_group.command(name="未認証からメンバーを外す", description="まだ認証していない人から「メンバー」ロールを外す（スタッフ・従業員・Botは外さない）")
+async def verify_purge_command(interaction: discord.Interaction):
+    if not await _owner_only(interaction):
+        return
+    if _verify_purge["running"]:
+        await _reply(interaction, "⏳ いま外している途中です。終わるまで待ってください。")
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    guild = interaction.guild
+    role, done, pending, exempt = await verify_split(guild)
+    if role is None:
+        await _reply(interaction, f"「{VERIFIED_ROLE_NAME}」ロールが見つかりません。")
+        return
+    targets = [m for m in pending if role in m.roles]
+    if not targets:
+        await _reply(interaction, f"✅ 「{VERIFIED_ROLE_NAME}」を持っていて、まだ認証していない人はいません。")
+        return
+    if role >= guild.me.top_role:
+        await _reply(interaction, f"⚠️ 「{VERIFIED_ROLE_NAME}」ロールがBotのロールより上にあるので外せません。ロールの順番でBotを上にしてください。")
+        return
+
+    view = discord.ui.View(timeout=120)
+    go = discord.ui.Button(label=f"{len(targets)}人から外す", style=discord.ButtonStyle.danger, emoji="⚠️")
+    stop = discord.ui.Button(label="やめる", style=discord.ButtonStyle.secondary)
+
+    async def on_go(button_interaction):
+        if not is_command_owner(button_interaction.user) or _verify_purge["running"]:
+            await button_interaction.response.defer()
+            return
+        _verify_purge["running"] = True
+        view.stop()
+        await button_interaction.response.edit_message(
+            content=f"⏳ {len(targets)}人から「{VERIFIED_ROLE_NAME}」を外しています…（1人0.5秒ほど。終わったらここに出します）", view=None)
+        try:
+            removed, failed = await purge_unverified(guild, targets, role)
+        finally:
+            _verify_purge["running"] = False
+        text = (f"✅ **{removed}人**から「{VERIFIED_ROLE_NAME}」を外しました。"
+                + (f"\n⚠️ {failed}人は外せませんでした（ログを見てください）。" if failed else "")
+                + "\n-# 外れた人も、認証のチャンネルで「認証する」を押せばすぐ戻ります。")
+        try:
+            await button_interaction.edit_original_response(content=text)
+        except discord.HTTPException:   # 15分を過ぎて書き換えられないときはDMで
+            owner = bot.get_user(COMMAND_OWNER_ID) or await bot.fetch_user(COMMAND_OWNER_ID)
+            await owner.send(text)
+
+    async def on_stop(button_interaction):
+        view.stop()
+        await button_interaction.response.edit_message(content="やめました。", view=None)
+
+    go.callback, stop.callback = on_go, on_stop
+    view.add_item(go)
+    view.add_item(stop)
+    await interaction.followup.send(
+        f"⚠️ **まだ認証していない {len(targets)}人** から「{VERIFIED_ROLE_NAME}」を外します。\n"
+        f"-# 認証した人（{len(done)}人）と、スタッフ・従業員・Bot・管理者（{len(exempt)}人）は外しません。",
+        view=view, ephemeral=True)
+
+
+bot.tree.add_command(verify_group)
 
 
 def clean_fp(fp):
