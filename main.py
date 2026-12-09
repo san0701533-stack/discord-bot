@@ -6701,7 +6701,7 @@ bot.tree.add_command(link_block_group)
 # ・認証した人は全員、情報用サーバーの MEMBER_LOG_CHANNEL_ID に機種・IPを出す
 # ・BANした人と一致したら認証を通さず、ALT_REVIEW_CHANNEL_ID に報告し、「BAN」「無視（認証を通す）」を押す
 #   （情報用サーバーで押しても、本サーバーでBAN・認証する）
-VERIFIED_ROLE_NAME = "認証済み"
+VERIFIED_ROLE_NAME = os.getenv("VERIFIED_ROLE_NAME", "メンバー")   # 認証が通った人に付けるロール（今ある「メンバー」。なければ作る）
 ALT_BAN_PREFIX = "alt:ban:"     # + 本サーバーのID:入ってきた人のID:BANした人のID
 ALT_OK_PREFIX = "alt:ok:"
 ALT_LEVEL_TEXT = {
@@ -6734,7 +6734,7 @@ async def grant_verified_role(member):
     """認証済みのロールを付ける（なければ作る）。"""
     role = discord.utils.get(member.guild.roles, name=VERIFIED_ROLE_NAME)
     if role is None:
-        role = await member.guild.create_role(name=VERIFIED_ROLE_NAME, reason="認証済みのロール")
+        role = await member.guild.create_role(name=VERIFIED_ROLE_NAME, reason="認証が通った人のロール")
     if role not in member.roles:
         await member.add_roles(role, reason="認証OK")
 
@@ -6935,7 +6935,9 @@ async def on_verify_start(interaction):
     if (interaction.data or {}).get("custom_id") != VERIFY_START_ID:
         return
     member = interaction.user
-    if any(getattr(r, "name", None) == VERIFIED_ROLE_NAME for r in getattr(member, "roles", [])):
+    # 「メンバー」を前から持っている人も、まだこの認証をしていなければ認証できる（IP・機種を記録するため）
+    if (any(getattr(r, "name", None) == VERIFIED_ROLE_NAME for r in getattr(member, "roles", []))
+            and alt_store.user(member.id)):
         await _ephemeral(interaction, "✅ もう認証済みです。")
         return
     if not VERIFY_BASE_URL:
