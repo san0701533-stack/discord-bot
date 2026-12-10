@@ -2059,16 +2059,19 @@ def _guide_image(step):
     return path if os.path.exists(path) else None
 
 
-def guide_files(state):
-    """導入の案内を送るときに添付する画像（そのステップに画像があるときだけ）。"""
-    _, _, _, step = _guide_step(state)
+def _step_files(step):
     path = _guide_image(step)
     return [discord.File(path, filename="guide_step.jpg")] if path else []
 
 
-def render_guide(state, *, mention=False):
-    """チートの導入の案内（1ステップ分）。画像があれば guide_files() を一緒に添付して送る。"""
-    guide, steps, idx, step = _guide_step(state)
+def guide_files(state):
+    """導入の案内を送るときに添付する画像（そのステップに画像があるときだけ）。"""
+    return _step_files(_guide_step(state)[3])
+
+
+def _guide_step_items(kicker, steps, idx):
+    """案内の1ステップ分の中身（見出し・本文・ボタンのリンク・画像・うまくいかないとき）。"""
+    step = steps[idx]
     # 長くなっても1行に収まるよう、10を超えたら棒の長さで進み具合を出す
     if len(steps) <= 10:
         dots = "◆" * (idx + 1) + "◇" * (len(steps) - idx - 1)
@@ -2077,20 +2080,27 @@ def render_guide(state, *, mention=False):
         dots = "▰" * filled + "▱" * (10 - filled)
     section = f"\n-# {step['section']}" if step.get("section") else ""
     items = [
-        _head(_kicker(state), f"**導入 {idx + 1} / {len(steps)}**　{dots}{section}", f"## {step['title']}"),
+        _head(kicker, f"**導入 {idx + 1} / {len(steps)}**　{dots}{section}", f"## {step['title']}"),
         _sep(),
         _text(step["body"]),
     ]
-    if _guide_image(step):
-        items.append(discord.ui.MediaGallery(discord.MediaGalleryItem("attachment://guide_step.jpg")))
-        items.append(_text("-# 赤い枠のところをタップします"))
-    if step.get("tip"):
-        items.append(_text(f"-# 💡 {step['tip']}"))
     if step["links"]:
         items.append(_row(*[
             discord.ui.Button(label=label, url=url, style=discord.ButtonStyle.link)
             for label, url in step["links"]
         ]))
+    if _guide_image(step):
+        items.append(discord.ui.MediaGallery(discord.MediaGalleryItem("attachment://guide_step.jpg")))
+        items.append(_text("-# 赤い枠のところをタップします"))
+    if step.get("tip"):
+        items.append(_text(f"-# 💡 {step['tip']}"))
+    return items
+
+
+def render_guide(state, *, mention=False):
+    """チートの導入の案内（1ステップ分）。画像があれば guide_files() を一緒に添付して送る。"""
+    guide, steps, idx, step = _guide_step(state)
+    items = _guide_step_items(_kicker(state), steps, idx)
     items.append(_sep())
     if guide.get("finished"):
         items.append(_text("### 🎉 導入お疲れさまでした！\nスタッフが確認して、注文を完了にします。"))
@@ -2149,6 +2159,97 @@ async def handle_guide_action(interaction, state, action):
             channel,
             f"✅ <@{state['owner_id']}> さんの導入が終わりました。確認して「完了」を押してください。"
             f"　{order_staff_mentions(channel.guild, state)}",
+            allowed_mentions=STAFF_NOTIFY_MENTIONS,
+        )
+
+
+# ---- /チート で出す、チートの買い方の案内（注文とは別。スタッフがチケットに出す） ----
+# ボタンの custom_id に、案内の種類・端末・ステップ・相手を全部入れる（再起動しても続きから押せる）
+# cg:<操作>:<案内>:<端末>:<ステップ>:<相手のID（0＝だれでも）>
+CHEAT_GUIDE_PREFIX = "cg:"
+
+
+def render_cheat_command_guide(guide_key, device, idx, target_id, *, finished=False, mention=False):
+    steps = cheat_guide.command_guide_steps(guide_key, device)
+    idx = max(0, min(idx, len(steps) - 1))
+    label = cheat_guide.COMMAND_GUIDES[guide_key]["label"]
+    device_label = "Android" if cheat_guide.is_android(device) else "iPhone"
+    items = _guide_step_items(f"-# RSGY　/　{label} の買い方（{device_label}）", steps, idx)
+    items.append(_sep())
+    tail = f"{guide_key}:{device}:{idx}:{target_id}"
+    if finished:
+        items.append(_text(f"### 🎉 お疲れさまでした！\n{label} の購入まで終わりました。スタッフが確認します。"))
+    else:
+        items.append(_row(
+            _btn("戻る", f"{CHEAT_GUIDE_PREFIX}back:{tail}", emoji="◀️", disabled=idx == 0),
+            _btn("できた", f"{CHEAT_GUIDE_PREFIX}next:{tail}", style=discord.ButtonStyle.success, emoji="✅"),
+            _btn("うまくいかない", f"{CHEAT_GUIDE_PREFIX}help:{tail}", emoji="🆘"),
+        ))
+        items.append(_text("-# 分からないことは、このチャンネルにそのまま書き込んでください。スタッフがお答えします"))
+    return _layout(*items, outside=f"<@{target_id}>" if mention and target_id else None)
+
+
+def cheat_command_guide_files(guide_key, device, idx):
+    steps = cheat_guide.command_guide_steps(guide_key, device)
+    return _step_files(steps[max(0, min(idx, len(steps) - 1))])
+
+
+@bot.listen("on_interaction")
+async def on_cheat_guide_interaction(interaction):
+    if interaction.type != discord.InteractionType.component:
+        return
+    custom_id = (interaction.data or {}).get("custom_id", "")
+    if not custom_id.startswith(CHEAT_GUIDE_PREFIX):
+        return
+    parts = custom_id.split(":")
+    try:
+        action, guide_key, device, idx, target_id = parts[1], parts[2], parts[3], int(parts[4]), int(parts[5])
+    except (IndexError, ValueError):
+        return await _ephemeral(interaction, "不明な操作です。")
+    if guide_key not in cheat_guide.COMMAND_GUIDES or device not in ("ios", "android"):
+        return await _ephemeral(interaction, "この案内はもう使えません。スタッフにお知らせください。")
+    user = interaction.user
+    if target_id and user.id != target_id and not is_staff(user) and not is_command_owner(user):
+        return await _ephemeral(interaction, f"この案内は <@{target_id}> さん専用です。")
+    channel = interaction.channel
+    steps = cheat_guide.command_guide_steps(guide_key, device)
+    idx = max(0, min(idx, len(steps) - 1))
+    label = cheat_guide.COMMAND_GUIDES[guide_key]["label"]
+    if action == "help":
+        await _ephemeral(interaction, "スタッフを呼びました。少しお待ちください。")
+        await safe_send(
+            channel,
+            f"🆘 {user.mention} さんが {label} の買い方の「{steps[idx]['title']}」でつまずいています。　<@{CHEAT_STAFF_USER_ID}>",
+            allowed_mentions=STAFF_NOTIFY_MENTIONS,
+        )
+        return
+    finished = False
+    if action == "back":
+        idx = max(0, idx - 1)
+    elif action == "next":
+        if idx >= len(steps) - 1:
+            finished = True
+        else:
+            idx += 1
+    else:
+        return await _ephemeral(interaction, "不明な操作です。")
+    # 前のステップの画面を消して、次のステップを出す
+    await _ack(interaction)
+    try:
+        await channel.send(view=render_cheat_command_guide(guide_key, device, idx, target_id, finished=finished),
+                           files=[] if finished else cheat_command_guide_files(guide_key, device, idx),
+                           allowed_mentions=PANEL_MENTIONS)
+    except discord.HTTPException as error:
+        log_http_error("チートの買い方の案内の送信", error)
+        return await _ephemeral(interaction, "画面を更新できませんでした。もう一度お試しください。")
+    try:
+        await interaction.message.delete()
+    except discord.HTTPException as error:
+        log_http_error("前のチートの買い方の案内の削除", error)
+    if finished:
+        await safe_send(
+            channel,
+            f"✅ {user.mention} さんが {label} の購入まで終わりました。確認をお願いします。　<@{CHEAT_STAFF_USER_ID}>",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
 
@@ -5233,6 +5334,40 @@ async def jisseki(interaction: discord.Interaction):
         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
     )
     await _reply(interaction, "実績のお願いを出しました。" if sent else "チケットに送れませんでした。もう一度お試しください。")
+
+
+@bot.tree.command(name="チート", description="チートの買い方を、1ステップずつボタンで進む案内で出す（スタッフ用）")
+@app_commands.guild_only()
+@app_commands.describe(種類="出す案内", 端末="お客様の端末（Androidは支払いのステップだけ変わる）",
+                       相手="ボタンを押せる人（チケットの中なら、なしでチケットを開いた人）")
+@app_commands.choices(
+    種類=[app_commands.Choice(name=g["label"], value=k) for k, g in cheat_guide.COMMAND_GUIDES.items()],
+    端末=[app_commands.Choice(name="iPhone", value="ios"), app_commands.Choice(name="Android", value="android")],
+)
+async def cheat_command(interaction: discord.Interaction, 種類: app_commands.Choice[str],
+                        端末: app_commands.Choice[str] = None, 相手: discord.Member = None):
+    if not (is_staff(interaction.user) or is_command_owner(interaction.user)):
+        await _reply(interaction, "このコマンドはスタッフだけが使えます。")
+        return
+    guide_key = 種類.value
+    if guide_key not in cheat_guide.COMMAND_GUIDES:
+        await _reply(interaction, "その案内はありません。")
+        return
+    device = 端末.value if 端末 else "ios"
+    target_id = 相手.id if 相手 else (get_ticket_owner(interaction.channel) or 0)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        await interaction.channel.send(
+            view=render_cheat_command_guide(guide_key, device, 0, target_id, mention=True),
+            files=cheat_command_guide_files(guide_key, device, 0),
+            allowed_mentions=PANEL_MENTIONS,
+        )
+    except discord.HTTPException as error:
+        log_http_error("/チート の案内", error)
+        await _reply(interaction, "案内を出せませんでした。Botがこのチャンネルに書き込めるか確かめてください。")
+        return
+    who = f"<@{target_id}> さん" if target_id else "だれでも"
+    await _reply(interaction, f"{種類.name} の買い方（{'Android' if device == 'android' else 'iPhone'}）を出しました。ボタンを押せるのは {who} とスタッフです。")
 
 
 # ---- 実績チャンネルの名前の数字（【🏆】実績-122 → 123 …）を、書き込みの数に合わせて増やす・減らす ----

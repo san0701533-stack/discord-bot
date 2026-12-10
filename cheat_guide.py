@@ -238,12 +238,13 @@ SHOP_STEPS = {
         },
         {
             "section": "支払って購入を完了する",
-            "title": "製品を購入する",
+            "title": "残高で tale＋ を購入する",
             "body": (
-                "ホームに戻って、さっきと同じように **Tale Stars Plus** の **購入** を押し、"
-                "同じ期間を選んで購入を完了させてください。今度は残高が足りているので、そのまま買えます。"
+                "チャージした残高で、**tale＋**（**Tale Stars Plus**）を買います。\n"
+                "ホームに戻って **Tale Stars Plus** の **購入** を押し、さっきと同じ期間を選んで、"
+                "いちばん下の **購入** を押してください。今度は残高が足りているので、そのまま買えます。"
             ),
-            "image": "tale_guide/05.jpg",
+            "image": "tale_guide/04.jpg",
             "tip": "まだ「残高不足」と出るとき：チャージがまだ終わっていないか、足りていません。足りない分をチャージしてください。",
             "links": [],
         },
@@ -255,6 +256,15 @@ SHOP_STEPS = {
         },
     ],
 }
+
+# /チート で出す案内（チケットの注文とは関係なく、スタッフがその場に出す）。
+# 証明書のことはスタッフが別で済ませる前提で、チートの買い方だけを出す。
+# steps : SHOP_STEPS のキー
+COMMAND_GUIDES = {
+    "taleplus": {"label": "tale＋", "steps": "tale"},
+    # 通常の tale はあとで足す（手順が届いたら SHOP_STEPS に書いて、ここに1行足す）
+}
+
 
 # 最後. アプリ化する
 FINAL_STEP = {
@@ -298,6 +308,11 @@ def guide_steps(product_key, device=None):
     else:
         steps = [CERT_STEP, *SIGN_SETUP_STEPS, *shop, FINAL_STEP]
         file_text = IOS_FILE_TEXT.get(product["shop"], "ファイル")
+    return _fill(steps, device, product.get("search") or "商品", file_text)
+
+
+def _fill(steps, device, search, file_text):
+    """手順の文の {…} を埋めて、画面に出す形にする。"""
     filled = []
     for step in steps:
         if is_android(device) and step.get("android"):
@@ -307,7 +322,7 @@ def guide_steps(product_key, device=None):
             "body": step["body"].format(
                 bundle_id=BUNDLE_ID,
                 password=CERT_PASSWORD,
-                search=product.get("search") or "商品",
+                search=search,
                 file=file_text,
             ),
             "links": list(step["links"]),
@@ -329,6 +344,13 @@ PAID_ONLY_TERMS = [
 def contains_paid_only_info(text):
     text = (text or "").lower()
     return any(term.lower() in text for term in PAID_ONLY_TERMS)
+
+
+def command_guide_steps(guide_key, device=None):
+    """/チート で出す案内の手順の一覧（チートの買い方だけ）。"""
+    shop = SHOP_STEPS[COMMAND_GUIDES[guide_key]["steps"]]
+    file_text = "ファイル" if is_android(device) else IOS_FILE_TEXT.get(COMMAND_GUIDES[guide_key]["steps"], "ファイル")
+    return _fill(shop, device, "商品", file_text)
 
 
 def guide_text_for_order(product_key, device):
