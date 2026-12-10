@@ -39,6 +39,7 @@ PRODUCTS = {
         "emoji": "📘",
         "description": "¥3,000（証明書込み）／コスパ◎・楽しむ専用",
         "shop": "tale",
+        "guide": "tale_ipa",   # 入金後の案内は通常の tale の入れ方（TALE_IPA_STEPS）。tale＋の買い方（SHOP_STEPS["tale"]）は /チート だけ
         "search": "",
         "price": 3000,
     },
@@ -392,6 +393,21 @@ TALE_IPA_STEPS = [
 ]
 
 
+# チケットで tale を買った人の案内：UDID → 通常の tale の入れ方
+# 証明書は zip で届き、保存のしかたは TALE_IPA_STEPS の「3.」で案内するので、最後の文だけ変える
+TALE_CERT_STEP = {
+    **CERT_STEP,
+    "body": CERT_STEP["body"].split("証明書のファイル（")[0]
+            + "証明書（**zip**）がこのチケットに届いたら「できた」を押してください（保存のしかたは、このあと案内します）。",
+}
+# Android の tale は入れ方がまだないので、スタッフが案内する
+TALE_ANDROID_STEP = {
+    "title": "スタッフがご案内します",
+    "body": "Android での tale の入れ方は、スタッフがこのチケットでご案内します。少しお待ちください。",
+    "links": [],
+}
+
+
 # /チート で出す案内（チケットの注文とは関係なく、スタッフがその場に出す）。
 # label    : 一覧に出す名前
 # what     : 「〇〇の買い方」「〇〇の入れ方」の〇〇のあと
@@ -446,6 +462,9 @@ def is_android(device):
 def guide_steps(product_key, device=None):
     """商品と端末に合わせた手順の一覧を返す。"""
     product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
+    if product.get("guide") == "tale_ipa":
+        steps = [TALE_ANDROID_STEP] if is_android(device) else [TALE_CERT_STEP, *TALE_IPA_STEPS]
+        return _fill(steps, device, "商品", "ファイル")
     shop = SHOP_STEPS[product["shop"]]
     if is_android(device):
         steps = [*shop, ANDROID_FINAL_STEP]
