@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<!-- 常連・VIPの案内（/貼る 常連）に出すカードの画像。render.js が ?tier=regular|vip で開いて撮る -->
+<style>
+  :root { --w: 1600px; --h: 600px; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: var(--w); height: var(--h); background: #050506; overflow: hidden; }
+  body.regular {
+    --hi: #ffffff; --m1: #dfe5ee; --m2: #8a95a6; --m3: #f1f4f8; --m4: #5d6675;
+    --glow: 170, 190, 220; --line: rgba(205, 215, 230, .55); --soft: rgba(205, 215, 230, .16);
+    --ink: #c9d2de;
+  }
+  body.vip {
+    --hi: #fff8d6; --m1: #f3d681; --m2: #b07f25; --m3: #f8e6a6; --m4: #7d5a17;
+    --glow: 222, 174, 70; --line: rgba(226, 190, 104, .6); --soft: rgba(226, 190, 104, .17);
+    --ink: #e2c88a;
+  }
+  .card {
+    position: relative; width: var(--w); height: var(--h); overflow: hidden;
+    background:
+      radial-gradient(900px 520px at 78% 8%, rgba(var(--glow), .20), transparent 62%),
+      radial-gradient(700px 480px at 6% 108%, rgba(var(--glow), .13), transparent 60%),
+      linear-gradient(135deg, #131316 0%, #09090b 46%, #0f0f12 100%);
+    font-family: "Cinzel", serif; color: var(--ink);
+  }
+  /* 細い斜めの線（彫った金属の地） */
+  .card::before {
+    content: ""; position: absolute; inset: 0;
+    background: repeating-linear-gradient(118deg, rgba(255,255,255,.028) 0 1px, transparent 1px 9px);
+  }
+  /* 斜めに走る光 */
+  .card::after {
+    content: ""; position: absolute; top: -40%; left: 38%; width: 230px; height: 180%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.055), transparent);
+    transform: rotate(24deg);
+  }
+  .frame { position: absolute; inset: 22px; border: 1.5px solid var(--line); border-radius: 26px; }
+  .frame2 { position: absolute; inset: 34px; border: 1px solid var(--soft); border-radius: 18px; }
+  .rings { position: absolute; right: -150px; top: 50%; width: 900px; height: 900px; transform: translateY(-50%); opacity: .5; }
+  .metal {
+    background: linear-gradient(180deg, var(--hi) 0%, var(--m1) 26%, var(--m2) 52%, var(--m3) 70%, var(--m4) 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 3px 0 rgba(0,0,0,.55)) drop-shadow(0 0 26px rgba(var(--glow), .28));
+  }
+  .top { position: absolute; left: 84px; right: 84px; top: 66px; display: flex; justify-content: space-between;
+         font-size: 25px; font-weight: 600; letter-spacing: .46em; color: var(--ink); }
+  .top .brand b { font-weight: 800; color: var(--hi); }
+  .top .dot { margin: 0 .5em; opacity: .55; }
+  .left { position: absolute; left: 84px; top: 132px; width: 800px; }
+  .name { font-weight: 900; line-height: 1; white-space: nowrap; }
+  .regular .name { font-family: "Noto Serif JP", serif; font-size: 236px; letter-spacing: .06em; margin-left: -8px; }
+  .vip .name { font-size: 236px; letter-spacing: .1em; margin-top: 6px; }
+  .sub { display: flex; align-items: center; gap: 26px; margin-top: 26px; font-size: 30px; font-weight: 700;
+         letter-spacing: .5em; color: var(--ink); }
+  .regular .sub { margin-top: 12px; }
+  .vip .sub { margin-top: 18px; }
+  .sub i { display: block; width: 92px; height: 1.5px; background: var(--line); }
+  .tag { position: absolute; left: 84px; bottom: 72px; font-family: "Noto Serif JP", serif; font-weight: 600;
+         font-size: 31px; letter-spacing: .26em; color: var(--ink); opacity: .92; }
+  .bar { position: absolute; left: 905px; top: 150px; bottom: 96px; width: 1.5px;
+         background: linear-gradient(180deg, transparent, var(--line) 18%, var(--line) 82%, transparent); }
+  .right { position: absolute; left: 905px; right: 60px; top: 126px; bottom: 60px;
+           display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .forever { font-family: "Noto Serif JP", serif; font-weight: 700; font-size: 37px; letter-spacing: .62em;
+             margin-right: -.62em; color: var(--hi); }
+  .off { display: flex; align-items: center; justify-content: center; margin-top: 10px; }
+  .num { font-weight: 800; font-size: 232px; line-height: 1; letter-spacing: .01em; }
+  .unit { display: flex; flex-direction: column; align-items: flex-start; margin-left: 18px; }
+  .pct { font-weight: 700; font-size: 104px; line-height: 1; }
+  .word { font-size: 56px; font-weight: 800; letter-spacing: .2em; line-height: 1.15; }
+  .scope { margin-top: 14px; font-family: "Noto Serif JP", serif; font-weight: 600; font-size: 27px;
+           letter-spacing: .3em; margin-right: -.3em; color: var(--ink); }
+</style>
+<body>
+<div class="card">
+  <svg class="rings" viewBox="0 0 900 900" fill="none" id="rings"></svg>
+  <div class="frame"></div><div class="frame2"></div>
+  <div class="top">
+    <div class="brand"><b>RSGY</b><span class="dot">/</span>MEMBERSHIP</div>
+    <div id="tier"></div>
+  </div>
+  <div class="left">
+    <div class="name metal" id="name"></div>
+    <div class="sub"><i></i><span id="sub"></span></div>
+  </div>
+  <div class="tag" id="tag"></div>
+  <div class="bar"></div>
+  <div class="right">
+    <div class="forever">永久割引</div>
+    <div class="off">
+      <span class="num metal" id="num"></span>
+      <span class="unit"><span class="pct metal">%</span><span class="word metal">OFF</span></span>
+    </div>
+    <div class="scope">代行・チート すべての注文</div>
+  </div>
+</div>
+<script>
+  const TIERS = {
+    regular: { tier: "TIER 01", name: "常連", sub: "REGULAR", tag: "通うほど、得になる。" },
+    vip: { tier: "TIER 02", name: "VIP", sub: "THE TOP TIER", tag: "常連の、さらに上へ。" },
+  };
+  const q = new URLSearchParams(location.search);
+  const key = q.get("tier") === "vip" ? "vip" : "regular";
+  const t = TIERS[key];
+  document.body.className = key;
+  for (const id of ["tier", "name", "sub", "tag"]) document.getElementById(id).textContent = t[id];
+  document.getElementById("num").textContent = q.get("percent") || (key === "vip" ? "10" : "5");
+  // 右奥の輪（細い線を重ねた模様）
+  const stroke = getComputedStyle(document.body).getPropertyValue("--line");
+  let rings = "";
+  for (let r = 60; r <= 440; r += 20) {
+    rings += `<circle cx="450" cy="450" r="${r}" stroke="${stroke}" stroke-width="${r % 100 === 0 ? 1.4 : 0.6}" opacity="${0.14 + (r % 100 === 0 ? 0.2 : 0)}"/>`;
+  }
+  for (let a = 0; a < 360; a += 6) {
+    const x = Math.cos(a * Math.PI / 180), y = Math.sin(a * Math.PI / 180);
+    rings += `<line x1="${450 + x * 400}" y1="${450 + y * 400}" x2="${450 + x * 440}" y2="${450 + y * 440}" stroke="${stroke}" stroke-width="1" opacity=".3"/>`;
+  }
+  document.getElementById("rings").innerHTML = rings;
+</script>
+</body>
+</html>

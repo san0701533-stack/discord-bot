@@ -1366,6 +1366,47 @@ def cheat_fixed_price(state):
     return product.get("price")
 
 
+# ---- 常連・VIP（ロールを持っている人は、代行・チートがずっと割引） ----
+# ロールは運営が手で付ける（何回買ったら付くかは決めていない。お客様にも数字は出さない）。
+# ロールは環境変数 REGULAR_ROLE_ID・VIP_ROLE_ID があればそのID、なければ名前（「常連」「VIP」）で探す。
+# 割引の%を変えたら、案内のカードの画像も作り直す（tools/loyalty_cards）。
+LOYALTY_TIERS = (   # 上にあるものほど強い（両方持っている人には VIP の割引を当てる）
+    {"key": "vip", "label": "VIP", "en": "VIP", "emoji": "👑", "percent": 10, "colour": 0xD4AF37,
+     "role_id": _parse_int_env("VIP_ROLE_ID"), "role_name": os.getenv("VIP_ROLE_NAME", "").strip() or "VIP"},
+    {"key": "regular", "label": "常連", "en": "REGULAR", "emoji": "⚜️", "percent": 5, "colour": 0xC3CCD8,
+     "role_id": _parse_int_env("REGULAR_ROLE_ID"), "role_name": os.getenv("REGULAR_ROLE_NAME", "").strip() or "常連"},
+)
+LOYALTY_BY_KEY = {tier["key"]: tier for tier in LOYALTY_TIERS}
+
+
+def loyalty_role(guild, tier):
+    """そのサーバーの常連・VIPのロール（なければ None）。"""
+    if tier["role_id"]:
+        return guild.get_role(tier["role_id"])
+    return discord.utils.get(guild.roles, name=tier["role_name"])
+
+
+def loyalty_tier_of(user_id):
+    """その人が持っている常連・VIPのうち、一番上のもの（持っていなければ None）。"""
+    for guild in bot.guilds:
+        if is_private_guild(guild):
+            continue
+        member = guild.get_member(user_id)
+        if member is None:
+            continue
+        held = {role.id for role in member.roles}
+        for tier in LOYALTY_TIERS:
+            role = loyalty_role(guild, tier)
+            if role is not None and role.id in held:
+                return tier
+    return None
+
+
+def loyalty_text(tier):
+    """例：👑 VIP 10%OFF"""
+    return f"{tier['emoji']} {tier['label']} {tier['percent']}%OFF"
+
+
 def order_base_amount(state):
     """割引の前の金額。"""
     if state["answers"].get("category") == "cheat":
@@ -1374,23 +1415,28 @@ def order_base_amount(state):
 
 
 def order_amount(state):
-    """お客様が払う金額（注文を確定したときに決めた招待の割引を当てたあと）。"""
+    """お客様が払う金額（注文を確定したときに決めた割引（常連・VIP、招待、クーポン）を当てたあと）。"""
     return invite_campaign.apply_discount(order_base_amount(state), (state.get("meta") or {}).get("discount"))
 
 
 def draft_discount(state):
-    """確定前の確認画面で当てる割引（招待された人の初回割引・選んだクーポン）。なければ None。"""
+    """確定前の確認画面で当てる割引（常連・VIP、招待された人の初回割引、選んだクーポン）。なければ None。"""
     if order_base_amount(state) is None:
         return None   # 金額が決まっていない注文には割引を当てない
     return invite_store.discount_for(
         state["owner_id"], state["order_id"], state["answers"].get("category"),
         (state.get("meta") or {}).get("coupon_choice"),
+        loyalty=loyalty_tier_of(state["owner_id"]),
     )
 
 
 def discount_notes(base, discount):
-    """割引の内訳（例：🎁 招待特典 −¥150）。"""
+    """割引の内訳（例：👑 VIP 10%OFF −¥500、🎁 招待特典 −¥150）。"""
     notes = []
+    tier = LOYALTY_BY_KEY.get((discount or {}).get("loyalty"))
+    if tier and discount.get("loyalty_percent"):
+        notes.append(f"{tier['emoji']} {tier['label']} {discount['loyalty_percent']}%OFF"
+                     f" −¥{invite_campaign.loyalty_off(base, discount):,}")
     if discount and discount.get("referral"):
         notes.append(f"🎁 招待特典 −¥{discount['referral']:,}")
     if discount and discount.get("coupon_id"):
@@ -2611,10 +2657,19 @@ def build_staff_embed(state, ticket_channel, title, panel_url=None, handled_by=N
     if invite_campaign.has_discount(discount):
         base = order_base_amount(state)
         embed.add_field(
-            name="招待の割引",
+            name="割引",
             value=box(f"{' / '.join(discount_notes(base, discount))}（元の金額 ¥{base:,}）"),
             inline=False,
         )
+    elif order_base_amount(state) is None and state["answers"].get("category") in invite_campaign.DISCOUNT_CATEGORIES:
+        # 金額をスタッフが案内する注文は、自動では引けないので知らせる
+        tier = loyalty_tier_of(state.get("owner_id"))
+        if tier:
+            embed.add_field(
+                name="割引",
+                value=box(f"{loyalty_text(tier)} のお客様です（ご案内する金額から引いてください）"),
+                inline=False,
+            )
         embed.add_field(
             name="お支払い方法",
             value=box(PAYMENT_LABELS.get(state["answers"].get("payment"), EMPTY)),
@@ -3010,7 +3065,7 @@ async def handle_customer_action(interaction, parts):
         if first_incomplete(state) != "confirm":
             return await _ephemeral(interaction, "未入力の項目があります。")
         is_cheat = state["answers"].get("category") == "cheat"
-        # 招待の割引（初回割引・選んだクーポン）を、この注文の分として押さえる
+        # 割引（常連・VIP、初回割引、選んだクーポン）を、この注文の分として決める（クーポンなどは押さえる）
         discount = draft_discount(state)
         if discount:
             if not invite_store.reserve(owner_id, state["order_id"], discount):
@@ -4917,6 +4972,12 @@ def build_ai_system_prompt(state, question=""):
             f"状態：{STATUS_TEXT.get(state['status'], state['status'])}",
             f"金額：{f'¥{amount:,}' if amount else 'スタッフが案内'}",
         ]
+        tier = loyalty_tier_of(state.get("owner_id"))
+        if tier:
+            order_lines.append(
+                f"会員：{tier['label']}（代行・チートがずっと{tier['percent']}%OFF。料金表の金額から"
+                f"{tier['percent']}%引いた金額になる。お支払いの画面で自動で引かれる）"
+            )
         if guide:
             steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
             idx = min(guide.get("step", 0), len(steps) - 1)
@@ -4939,7 +5000,7 @@ def build_ai_system_prompt(state, question=""):
 - 分かる部分は答えたうえで、分からない部分だけ担当を呼んでよい（担当の答えは次から自動で覚える）。
 
 # 守ること
-- 料金は下の料金表のとおり。チートの料金も料金表のとおり（証明書込み）。値引き・返金・完了日の約束はしない。
+- 料金は下の料金表のとおり。チートの料金も料金表のとおり（証明書込み）。値引き・返金・完了日の約束はしない（一番下の「このお客様の注文」に「会員」と書かれている割引だけは伝えてよい）。
 - 返金、トラブル、クレーム、料金の交渉、上の「答え方」で答えられない質問、何度説明しても解決しないときは「スタッフをお呼びしますね」と伝え、返事の最後に {AI_STAFF_MARK} と書く。
 - パスワードは絶対に聞かない。メールアドレスと認証コードは、チャットに書かずに画面の専用ボタンから入力するよう案内する。
 - PayPayリンクはチャットに貼らず、お支払い画面のフォームから送るよう案内する。
@@ -5045,8 +5106,9 @@ async def start_ai_purchase(channel, owner_id, product, device):
             if first_incomplete(state) != "confirm" or not cheat_fixed_price(state):
                 return False
             state.setdefault("meta", {})["submitted_at"] = time.time()
-            # 確認画面を通らないので、クーポンは選べない。招待された人の初回割引だけ当てる
-            discount = invite_store.discount_for(owner_id, state["order_id"], "cheat")
+            # 確認画面を通らないので、クーポンは選べない。常連・VIPの割引と、招待された人の初回割引だけ当てる
+            discount = invite_store.discount_for(owner_id, state["order_id"], "cheat",
+                                                 loyalty=loyalty_tier_of(owner_id))
             if discount and invite_store.reserve(owner_id, state["order_id"], discount):
                 state["meta"]["discount"] = discount
         elif state["status"] == "submitted" and answers.get("payment") == "paypay":
@@ -6090,6 +6152,12 @@ def render_coupon_view(user):
             f"🎁 **招待特典**：初めての注文が **{INVITE_NEW_MEMBER_DISCOUNT}円引き**（使えます）\n"
             "-# 注文の確認画面で自動で引かれます"
         )]
+    tier = loyalty_tier_of(user.id)
+    if tier:
+        items += [_sep(), _text(
+            f"{tier['emoji']} **{tier['label']}**：代行・チートのすべての注文が **永久{tier['percent']}%OFF**\n"
+            "-# 注文の確認画面で自動で引かれます（クーポンと一緒に使えます）"
+        )]
     items.append(_sep())
     if info["joined"] == 0:
         items.append(_text("-# まだ招待した友達はいません。下のボタンで招待リンクを作って、友達に送ってみてください"))
@@ -6123,6 +6191,109 @@ async def on_coupon_view_interaction(interaction):
     except Exception as error:
         log_unexpected_error("クーポンの画面", error)
         await _ephemeral(interaction, "エラーが発生しました。スタッフにお問い合わせください。")
+
+
+# ---- 常連・VIPの案内（/貼る 常連） ----
+# 枠は上から、見出し・常連（銀）・VIP（金）・割引の受け取り方。常連とVIPの枠には、黒いカードの画像を出す。
+# カードの画像は tools/loyalty_cards で作る（assets/loyalty/regular.jpg・vip.jpg。割引の%を変えたら作り直す）。
+LOYALTY_CARD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "loyalty")
+LOYALTY_BOARD_LEADS = {
+    "regular": "**常連ロール**が付いた方は、代行・チートの**すべての注文が、永久に{percent}%割引**になります。",
+    "vip": "常連の**さらに上**。**VIPロール**が付いた方は、代行・チートの**すべての注文が{percent}%割引**になります。",
+}
+
+
+def _loyalty_card_path(tier):
+    return os.path.join(LOYALTY_CARD_DIR, f"{tier['key']}.jpg")
+
+
+def _loyalty_card_name(tier):
+    return f"loyalty_{tier['key']}.jpg"
+
+
+def loyalty_card_files():
+    """案内を送るときに添付するカードの画像。"""
+    return [discord.File(_loyalty_card_path(tier), filename=_loyalty_card_name(tier))
+            for tier in LOYALTY_TIERS if os.path.exists(_loyalty_card_path(tier))]
+
+
+def _loyalty_tier_box(guild, tier, number):
+    role = loyalty_role(guild, tier)
+    has_card = os.path.exists(_loyalty_card_path(tier))
+    lines = [
+        f"-# T I E R　0 {number}　　/　　{' '.join(tier['en'])}",
+        f"## {tier['emoji']}　{tier['label']}" + (f"　{role.mention}" if role else ""),
+    ]
+    if not has_card:   # カードの画像がないときは、文で大きく出す
+        lines.append(f"# 永久 {tier['percent']}% OFF")
+    lines.append(LOYALTY_BOARD_LEADS[tier["key"]].format(percent=tier["percent"]))
+    return _container(
+        discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{_loyalty_card_name(tier)}")) if has_card else None,
+        _text("\n".join(lines)),
+        accent=tier["colour"],
+    )
+
+
+def render_loyalty_board(guild):
+    """常連・VIPの案内（/貼る 常連）。何回買ったら付くかの数字は出さない。"""
+    ticket_url = f"https://discord.com/channels/{guild.id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
+    regular, vip = LOYALTY_BY_KEY["regular"], LOYALTY_BY_KEY["vip"]
+    return _board_view(
+        _container(
+            _head(
+                "-# R S G Y　　/　　M E M B E R S H I P",
+                "# 常連・VIP 特典",
+                "ロールが付いたその日から、**ずっと割引**。",
+            ),
+            accent=COLOR_CHAMPAGNE,
+        ),
+        _loyalty_tier_box(guild, regular, 1),
+        _loyalty_tier_box(guild, vip, 2),
+        _container(
+            _icon_section(
+                "### 割引の受け取り方\n"
+                "何もしなくてOK。注文の**確認画面で、自動で**引かれます。\n"
+                "-# ・ロールを持っている間、何回注文してもずっと割引です\n"
+                "-# ・招待特典・クーポンと一緒に使えます\n"
+                "-# ・ロールは、いつもご利用いただいている方へ運営からお贈りします",
+                "wallet",
+            ),
+            _row(discord.ui.Button(label="依頼する・質問する", emoji="🎫", style=discord.ButtonStyle.link, url=ticket_url)),
+            accent=COLOR_CHAMPAGNE,
+        ),
+    )
+
+
+async def loyalty_command(interaction: discord.Interaction):
+    """/貼る 常連：このチャンネルに常連・VIPの案内を出す。ロールがまだなければ作る。"""
+    guild = interaction.guild
+    notes = []
+    for tier in reversed(LOYALTY_TIERS):
+        if loyalty_role(guild, tier) is not None:
+            continue
+        if tier["role_id"]:
+            notes.append(f"⚠️ {tier['label']}のロール（ID {tier['role_id']}）が見つかりません。")
+            continue
+        try:
+            role = await guild.create_role(
+                name=tier["role_name"], colour=discord.Colour(tier["colour"]),
+                reason=f"{tier['label']}の割引（{tier['percent']}%OFF）のロール",
+            )
+        except discord.HTTPException as error:
+            log_http_error(f"{tier['label']}ロールの作成", error)
+            notes.append(f"⚠️ 「{tier['role_name']}」ロールを作れませんでした（Botに「ロールの管理」の権限が必要です）。"
+                         "同じ名前のロールを作ってから、もう一度貼ってください。")
+        else:
+            notes.append(f"「{role.name}」ロールを作りました。")
+    await interaction.channel.send(
+        view=render_loyalty_board(guild), files=loyalty_card_files(),
+        allowed_mentions=discord.AllowedMentions.none(),   # 案内の中のロールのメンションは鳴らさない
+    )
+    return "\n".join([
+        "常連・VIPの案内を出しました。", *notes,
+        "ロールを付けた人は、次の注文から確認画面で自動で割引になります（"
+        + "・".join(f"{t['label']} {t['percent']}%" for t in reversed(LOYALTY_TIERS)) + "）。",
+    ])
 
 
 # ---- 誰の招待で入ったかを数える ----
@@ -7560,6 +7731,7 @@ POST_ACTIONS = {
     "注文パネル": order_panel,            # このチケットに注文の受付パネルを出し直す
     "ルール": rules_command,              # このチャンネルにルール・利用規約（前のものは消す）
     "チュートリアル": tutorial_command,   # チケット操作方法の動画を、決まったチャンネルに出し直す
+    "常連": loyalty_command,              # このチャンネルに常連・VIPの割引の案内（ロールがなければ作る）
 }
 
 

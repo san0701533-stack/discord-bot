@@ -7,6 +7,8 @@ Discord とのやり取り（招待の数え方・画面・DM）は main.py が�
 - 招待した人：買ってくれた友達の人数が MILESTONES の人数に届くたびに、割引クーポンを1枚（達成型）
 - 数えるのは、招待した友達の初めての注文（代行・チート）だけ。同じ友達が何回買っても1人
 - クーポンは1回の注文で1枚まで。代行・チートの両方に使える
+- 常連・VIPのロールの割引（誰が持っているかは main.py が見る）も、ここで金額に当てる。
+  ロールの割引・クーポン・初回割引は重ねて使える（どれも元の金額から引く）
 
 保存の形（data/invites.json）
   links     : {招待コード: {"user_id", "guild_id", "channel_id", "created"}}
@@ -35,8 +37,15 @@ def apply_discount(base, discount):
     """元の金額に割引を当てた金額。割引がなければそのまま。"""
     if base is None or not discount:
         return base
-    total = base - coupon_off(base, discount) - int(discount.get("referral") or 0)
+    total = (base - loyalty_off(base, discount) - coupon_off(base, discount)
+             - int(discount.get("referral") or 0))
     return max(total, 0)
+
+
+def loyalty_off(base, discount):
+    """常連・VIPのロールで引く金額（円未満は切り捨て）。"""
+    percent = int((discount or {}).get("loyalty_percent") or 0)
+    return base * percent // 100 if base else 0
 
 
 def coupon_off(base, discount):
@@ -46,7 +55,8 @@ def coupon_off(base, discount):
 
 
 def has_discount(discount):
-    return bool(discount and (discount.get("referral") or discount.get("coupon_id")))
+    return bool(discount and (discount.get("referral") or discount.get("coupon_id")
+                              or discount.get("loyalty_percent")))
 
 
 def next_milestone(count):
@@ -182,11 +192,19 @@ class InviteStore:
         return bool(ref and not ref.get("bought_at") and not ref.get("discount_used_at")
                     and ref.get("discount_order") in (None, order_id))
 
-    def discount_for(self, owner_id, order_id, category, coupon_id=None):
-        """この注文に当たる割引（{"referral", "coupon_id", "coupon_percent"}）。何もなければ None。"""
+    def discount_for(self, owner_id, order_id, category, coupon_id=None, loyalty=None):
+        """この注文に当たる割引。何もなければ None。
+
+        {"referral", "coupon_id", "coupon_percent", "loyalty", "loyalty_percent"}
+        loyalty は、その人が持っている常連・VIPのロール（{"key", "percent"}。なければ None）。
+        """
         if category not in DISCOUNT_CATEGORIES:
             return None
-        discount = {"referral": 0, "coupon_id": None, "coupon_percent": None}
+        discount = {"referral": 0, "coupon_id": None, "coupon_percent": None,
+                    "loyalty": None, "loyalty_percent": None}
+        if loyalty and loyalty.get("percent"):
+            discount["loyalty"] = loyalty["key"]
+            discount["loyalty_percent"] = int(loyalty["percent"])
         if self.referral_discount_available(owner_id, order_id):
             discount["referral"] = NEW_MEMBER_DISCOUNT
         if coupon_id:
