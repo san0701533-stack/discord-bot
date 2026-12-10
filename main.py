@@ -5359,10 +5359,19 @@ async def cheat_command(interaction: discord.Interaction, 種類: app_commands.C
         return
     device = 端末.value if 端末 else "ios"
     guide = cheat_guide.COMMAND_GUIDES[guide_key]
-    if guide.get("ios_only") and device != "ios":
-        await _reply(interaction, f"{guide['label']} の{guide['what']}は iPhone だけです。")
-        return
     target_id = 相手.id if 相手 else (get_ticket_owner(interaction.channel) or 0)
+    if guide.get("ios_only") and device != "ios":
+        # iPhone だけの案内で Android を選んだ → 案内は出さずに、りなを呼ぶ
+        who = f"<@{target_id}> さん、" if target_id else ""
+        sent = await safe_send(
+            interaction.channel,
+            f"🆘 {who}{guide['label']} の Android での{guide['what']}は、スタッフがご案内します。少しお待ちください。"
+            f"　<@{CHEAT_STAFF_USER_ID}>",
+            allowed_mentions=STAFF_NOTIFY_MENTIONS,
+        )
+        await _reply(interaction, f"{guide['label']} の{guide['what']}は iPhone だけなので、案内は出さずにスタッフを呼びました。"
+                     if sent is not None else "スタッフを呼べませんでした。Botがこのチャンネルに書き込めるか確かめてください。")
+        return
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         await interaction.channel.send(
