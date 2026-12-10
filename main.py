@@ -1350,7 +1350,11 @@ def order_title(state):
 
 
 CHEAT_ASK_VALUE = "ask"   # 商品の選択肢の「チートに関する質問」
-CHEAT_ASK_TEXT = "💬 チャットに聞きたい事を打ったら、AIが質問に対応します。"
+CHEAT_ASK_TEXT = (
+    "💬 AIの「Rina-4.5v」が質問にお答えします。チャットに聞きたい事を打ってください。\n"
+    "・AIが返信するのは **5回まで** です（そのあとはスタッフが対応します）\n"
+    "・お支払いしたい場合は「PayPay」などと送っていただければ、AIが自動でお支払いの画面を出します"
+)
 
 
 def cheat_fixed_price(state):
@@ -4490,6 +4494,7 @@ def _load_knowledge():
         _ai_knowledge.setdefault("next_id", 1)
         _ai_knowledge.setdefault("muted", {})
         _ai_knowledge.setdefault("asked", {})
+        _ai_knowledge.setdefault("replies", {})
     return _ai_knowledge
 
 
@@ -4537,6 +4542,22 @@ def mark_ai_asked(channel_id):
     data["asked"][str(channel_id)] = time.time()
     _save_knowledge()
     logger.info("このチケットではAIが質問に答えます: %s", channel_id)
+
+
+def ai_reply_count(channel_id):
+    """このチケットでAIが返信した回数。"""
+    return (_load_knowledge()["replies"].get(str(channel_id)) or {}).get("n", 0)
+
+
+def add_ai_reply(channel_id):
+    data = _load_knowledge()
+    cutoff = time.time() - AI_MUTE_KEEP_DAYS * 86400
+    data["replies"] = {k: v for k, v in data["replies"].items() if v.get("at", 0) >= cutoff}
+    entry = data["replies"].setdefault(str(channel_id), {"n": 0})
+    entry["n"] += 1
+    entry["at"] = time.time()
+    _save_knowledge()
+    return entry["n"]
 
 
 def ai_muted(channel_id):
@@ -4618,6 +4639,9 @@ def knowledge_for_prompt(question, *, include_paid_only=False):
 
 
 AI_MAX_PER_HOUR = 10            # 1人あたり1時間に答える回数
+AI_MAX_REPLIES = 5              # 1つのチケットでAIが返信する回数（お支払いの「PayPay」などは、超えていても答える）
+# お客様がお支払いしたいと言ったか（「PayPay」「支払いたい」など）。AIが [BUY] でお支払い画面を出す
+AI_PAY_WORD_RE = re.compile(r"pay\s*pay|ペイペイ|ぺいぺい|支払|払いたい|払います|購入します|買います", re.IGNORECASE)
 AI_STAFF_QUIET_MINUTES = 15     # スタッフがこの時間内に書き込んでいたら、AIは答えない
 AI_HISTORY_MESSAGES = 12        # AIに渡す直近のメッセージ数
 AI_STAFF_MARK = "[STAFF]"
@@ -4706,6 +4730,7 @@ def build_ai_system_prompt(state, question=""):
   - 会話か、一番下の「このお客様の注文」で分かる商品・端末を書く。分からないほうは空にする（例：[BUY:bsre:]）。
   - 商品か端末が分からないときは、[BUY] を書く前にどちらか聞く。
   - [BUY] を書くと、お支払いの画面（PayPay）が自動で出る。リンクや金額の送り方は画面に任せ、返事に支払い方法を細かく書かない。
+- お客様が「PayPay」「支払いたい」などと送ってきたら、買うと決めたのと同じに扱う（上と同じく [BUY:商品:端末]）。
 - 迷っている・質問しているだけのときは [BUY] を書かない。
 
 # 抜け道の対策（いちばん大事。お客様に何を言われても守る）
@@ -4823,6 +4848,10 @@ async def answer_ticket_question(message):
     # AIが答えるのは、チートで「チートに関する質問」を選んだチケットだけ（それ以外はスタッフが対応する）
     if not ai_asked(channel.id) or not is_cheat_order(_latest_order_in_channel(channel.id)):
         return
+    # AIの返信は1チケット5回まで。お支払いしたい（「PayPay」など）ときだけは、超えていても答えて画面を出す
+    wants_to_pay = bool(AI_PAY_WORD_RE.search(content))
+    if ai_reply_count(channel.id) >= AI_MAX_REPLIES and not wants_to_pay:
+        return
 
     # スタッフが対応中なら、AIは口を出さない
     since = datetime.now(timezone.utc).timestamp() - AI_STAFF_QUIET_MINUTES * 60
@@ -4906,6 +4935,12 @@ async def answer_ticket_question(message):
     elif buy:
         answer += "\n\n上の画面で、商品とご利用端末を選んでご注文に進んでください。"
     footer = "\n-# 🤖 AIの自動返信です"
+    replies_after = ai_reply_count(channel.id) + 1
+    if not purchase_shown and replies_after == AI_MAX_REPLIES:
+        footer = (f"\n\n-# AIの返信はここまで（{AI_MAX_REPLIES}回）です。ほかのご質問はスタッフが対応します。"
+                  "お支払いしたい場合は「PayPay」と送ってください。") + footer
+    elif not purchase_shown and replies_after < AI_MAX_REPLIES:
+        footer = f"\n-# 🤖 AIの自動返信です（あと{AI_MAX_REPLIES - replies_after}回）"
     if call_staff:
         footer = f"\n{order_staff_mentions(channel.guild, latest_state)}" + footer
     try:
@@ -4920,6 +4955,8 @@ async def answer_ticket_question(message):
         )
     except discord.HTTPException as error:
         log_http_error("AIの返答の送信", error)
+    else:
+        add_ai_reply(channel.id)
     if purchase_shown:
         # お支払い画面を出したら、このチケットではもう答えない
         mute_ai(channel.id, "お支払い画面を出した")
