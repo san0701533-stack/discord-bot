@@ -2069,7 +2069,7 @@ def guide_files(state):
     return _step_files(_guide_step(state)[3])
 
 
-def _guide_step_items(kicker, steps, idx):
+def _guide_step_items(kicker, steps, idx, extra_buttons=()):
     """案内の1ステップ分の中身（見出し・本文・ボタンのリンク・画像・うまくいかないとき）。"""
     step = steps[idx]
     # 長くなっても1行に収まるよう、10を超えたら棒の長さで進み具合を出す
@@ -2084,11 +2084,11 @@ def _guide_step_items(kicker, steps, idx):
         _sep(),
         _text(step["body"]),
     ]
-    if step["links"]:
+    if step["links"] or extra_buttons:
         items.append(_row(*[
             discord.ui.Button(label=label, url=url, style=discord.ButtonStyle.link)
             for label, url in step["links"]
-        ]))
+        ], *extra_buttons))
     if _guide_image(step):
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem("attachment://guide_step.jpg")))
         items.append(_text(f"-# {step.get('image_note') or '赤い枠のところをタップします'}"))
@@ -2100,7 +2100,14 @@ def _guide_step_items(kicker, steps, idx):
 def render_guide(state, *, mention=False):
     """チートの導入の案内（1ステップ分）。画像があれば guide_files() を一緒に添付して送る。"""
     guide, steps, idx, step = _guide_step(state)
-    items = _guide_step_items(_kicker(state), steps, idx)
+    udid = state.get("meta", {}).get("udid")
+    extra = ()
+    if step.get("udid") and not guide.get("finished"):
+        extra = (_btn("UDIDを送り直す" if udid else "UDIDを送る", "ord:udid",
+                      style=discord.ButtonStyle.primary, emoji="📱"),)
+    items = _guide_step_items(_kicker(state), steps, idx, extra)
+    if step.get("udid") and udid:
+        items.append(_text(f"-# ✅ 送ったUDID：`{udid}`（スタッフが証明書を用意しています）"))
     items.append(_sep())
     if guide.get("finished"):
         items.append(_text("### 🎉 導入お疲れさまでした！\nスタッフが確認して、注文を完了にします。"))
@@ -2159,6 +2166,87 @@ async def handle_guide_action(interaction, state, action):
             channel,
             f"✅ <@{state['owner_id']}> さんの導入が終わりました。確認して「完了」を押してください。"
             f"　{order_staff_mentions(channel.guild, state)}",
+            allowed_mentions=STAFF_NOTIFY_MENTIONS,
+        )
+
+
+# ---- 導入の案内の「UDIDを送る」：お客様が入れたUDIDを、りなのDMに送る ----
+UDID_STAFF_USER_ID = CHEAT_STAFF_USER_ID      # UDIDの送り先（証明書を用意する人）
+# iPhoneのUDID：新しい機種は「8桁-16桁」、古い機種は40桁（どちらも0〜9とA〜F）
+UDID_RE = re.compile(r"^(?:[0-9A-F]{8}-[0-9A-F]{16}|[0-9A-F]{40})$")
+
+
+def normalize_udid(text):
+    """貼り付けたUDIDを整える（全角・空白・改行を取り、大文字にする）。形が違えば None。"""
+    udid = re.sub(r"\s", "", unicodedata.normalize("NFKC", text or "")).upper()
+    udid = udid.replace("ー", "-").replace("−", "-")
+    return udid if UDID_RE.match(udid) else None
+
+
+def build_udid_modal():
+    modal = discord.ui.Modal(title="UDIDを送る", custom_id="ord:udidm", timeout=600)
+    modal.add_item(discord.ui.TextInput(
+        label="UDID（サイトでコピーした英数字）", custom_id="udid",
+        placeholder="例：00000000-0000000000000000",
+        required=True, max_length=60,
+    ))
+    return modal
+
+
+async def handle_udid_action(interaction, state, submitted):
+    guide = state.get("meta", {}).get("guide")
+    if state["status"] != "paid" or guide is None or guide.get("finished"):
+        return await _ephemeral(interaction, "現在、UDIDは受け付けていません。")
+    if not submitted:
+        await open_modal(interaction, build_udid_modal())
+        return
+    raw = modal_values(interaction.data).get("udid")
+    udid = normalize_udid(raw)
+    if udid is None:
+        return await _ephemeral(
+            interaction,
+            "UDIDの形が違うようです。サイトに出ている `00000000-0000000000000000` のような英数字を、"
+            "そのままコピーして貼り付けてください。",
+        )
+    channel = interaction.channel
+    state.setdefault("meta", {})["udid"] = udid
+    update_order(state)
+    # りなのDMへ：1通目に注文の情報、2通目にUDIDだけ（長押し → コピーですぐ写せるように）
+    product = display_value(state, "product") or "チート"
+    info = (
+        f"<@{UDID_STAFF_USER_ID}>\n"
+        "📱 **UDIDが届きました**（証明書の用意をお願いします）\n"
+        f"注文ID：#{state['order_id']}\n"
+        f"商品：{product}（{display_value(state, 'device') or 'iPhone'}）\n"
+        f"チケット：{channel.mention}（{channel.name}）\n"
+        f"お客様：<@{state['owner_id']}>（ID: {state['owner_id']}）\n"
+        "-# 次のメッセージがUDIDです。長押しでコピーできます"
+    )
+    sent = False
+    try:
+        staff = bot.get_user(UDID_STAFF_USER_ID) or await bot.fetch_user(UDID_STAFF_USER_ID)
+        await staff.send(info, allowed_mentions=discord.AllowedMentions(users=True))
+        await staff.send(udid)
+        sent = True
+    except discord.HTTPException as error:
+        log_http_error("UDIDのDM送信", error)
+    logger.info("UDIDを受付: #%s（DM %s）", state["order_id"], "OK" if sent else "失敗")
+    # 案内の画面を書き換えて、送ったUDIDを見せる
+    try:
+        await _edit_panel(interaction, render_guide(state))
+    except discord.HTTPException as error:
+        log_http_error("UDID送信後の案内の更新", error)
+    if sent:
+        await safe_send(
+            channel,
+            f"📱 <@{state['owner_id']}> さんのUDIDを受け付けました。スタッフが証明書を用意しますので、少しお待ちください。",
+            allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False),
+        )
+    else:
+        # DMに送れなかったときは、チケットでりなを呼んでUDIDを見せる
+        await safe_send(
+            channel,
+            f"📱 UDIDを受け付けました：`{udid}`　<@{UDID_STAFF_USER_ID}> 証明書の用意をお願いします。",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
 
@@ -2770,6 +2858,8 @@ async def handle_customer_action(interaction, parts):
         return await handle_account_action(interaction, state, parts[2] if len(parts) > 2 else "", action == "acctm")
     if action == "guide":               # チートの導入の案内
         return await handle_guide_action(interaction, state, parts[2] if len(parts) > 2 else "")
+    if action in ("udid", "udidm"):     # 導入の案内：UDIDを送る（フォームを開く・送る）
+        return await handle_udid_action(interaction, state, action == "udidm")
     if _ticket_closed_for(channel, owner_id):
         await _ephemeral(interaction, "このチケットはクローズされています。")
         return
@@ -3615,7 +3705,7 @@ def _opens_modal(interaction, parts):
     if interaction.type != discord.InteractionType.component:
         return False
     action = parts[1] if len(parts) > 1 else ""
-    return action in ("open", "acct") or (action == "pay" and len(parts) > 2 and parts[2] == "paypay")
+    return action in ("open", "acct", "udid") or (action == "pay" and len(parts) > 2 and parts[2] == "paypay")
 
 
 async def _edit_panel(interaction, view):
