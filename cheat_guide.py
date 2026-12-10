@@ -34,8 +34,8 @@ PRODUCTS = {
         "search": "bsre",  # 未定：bsクラックの商品名が違う場合はここを直す
         "price": 5000,
     },
-    "tale": {
-        "label": "tale",
+    "tale": {   # キーは前の注文を読めるように "tale" のまま。お客様に見せる名前は tale＋
+        "label": "tale＋",
         "emoji": "📘",
         "description": "¥3,000（証明書込み）／コスパ◎・楽しむ専用",
         "shop": "tale",
