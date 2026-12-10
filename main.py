@@ -5053,6 +5053,11 @@ def build_ai_system_prompt(state, question=""):
 # 料金表
 {price_table_text()}
 
+# 常連・VIP（ロールの割引）
+- 代行・チートなどを買えば買うほど、ロールがもらえる。常連ロールは代行・チートのすべての注文が永久{LOYALTY_BY_KEY["regular"]["percent"]}%OFF、その上のVIPロールは{LOYALTY_BY_KEY["vip"]["percent"]}%OFF。
+- 何回買えばもらえるかは決まっていない。回数・金額などの数字は答えず、「買えば買うほどもらえます。ロールは運営が付けます」とだけ伝える。「もうすぐもらえる」などの約束もしない。
+- 割引は、ロールを持っている人だけ、お支払いの画面で自動で引かれる。
+
 # チートの導入手順
 {guide_text}
 
@@ -6235,7 +6240,7 @@ def _loyalty_tier_box(guild, tier, number):
 
 
 def render_loyalty_board(guild):
-    """常連・VIPの案内（/貼る 常連）。何回買ったら付くかの数字は出さない。"""
+    """常連・VIPの案内（/貼る 常連）。「買えば買うほどもらえる」とだけ書き、何回買ったら付くかの数字は出さない。"""
     ticket_url = f"https://discord.com/channels/{guild.id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
     regular, vip = LOYALTY_BY_KEY["regular"], LOYALTY_BY_KEY["vip"]
     return _board_view(
@@ -6243,6 +6248,7 @@ def render_loyalty_board(guild):
             _head(
                 "-# R S G Y　　/　　M E M B E R S H I P",
                 "# 常連・VIP 特典",
+                "代行・チートなどを**買えば買うほど**、ロールがもらえます。\n"
                 "ロールが付いたその日から、**ずっと割引**。",
             ),
             accent=COLOR_CHAMPAGNE,
@@ -6254,8 +6260,7 @@ def render_loyalty_board(guild):
                 "### 割引の受け取り方\n"
                 "何もしなくてOK。注文の**確認画面で、自動で**引かれます。\n"
                 "-# ・ロールを持っている間、何回注文してもずっと割引です\n"
-                "-# ・招待特典・クーポンと一緒に使えます\n"
-                "-# ・ロールは、いつもご利用いただいている方へ運営からお贈りします",
+                "-# ・招待特典・クーポンと一緒に使えます",
                 "wallet",
             ),
             _row(discord.ui.Button(label="依頼する・質問する", emoji="🎫", style=discord.ButtonStyle.link, url=ticket_url)),
