@@ -2044,18 +2044,48 @@ def update_order(state):
         save_order(state, entry["channel_id"], entry["message_id"])
 
 
-def render_guide(state, *, mention=False):
-    """チートの導入の案内（1ステップ分）。"""
+def _guide_step(state):
     guide = state.get("meta", {}).get("guide", {})
     steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
     idx = min(guide.get("step", 0), len(steps) - 1)
-    step = steps[idx]
-    dots = "◆" * (idx + 1) + "◇" * (len(steps) - idx - 1)
+    return guide, steps, idx, steps[idx]
+
+
+def _guide_image(step):
+    """そのステップの画像（assets/ の中）。ファイルがなければ None。"""
+    if not step.get("image"):
+        return None
+    path = os.path.join(BASE_DIR, "assets", step["image"])
+    return path if os.path.exists(path) else None
+
+
+def guide_files(state):
+    """導入の案内を送るときに添付する画像（そのステップに画像があるときだけ）。"""
+    _, _, _, step = _guide_step(state)
+    path = _guide_image(step)
+    return [discord.File(path, filename="guide_step.jpg")] if path else []
+
+
+def render_guide(state, *, mention=False):
+    """チートの導入の案内（1ステップ分）。画像があれば guide_files() を一緒に添付して送る。"""
+    guide, steps, idx, step = _guide_step(state)
+    # 長くなっても1行に収まるよう、10を超えたら棒の長さで進み具合を出す
+    if len(steps) <= 10:
+        dots = "◆" * (idx + 1) + "◇" * (len(steps) - idx - 1)
+    else:
+        filled = round((idx + 1) / len(steps) * 10)
+        dots = "▰" * filled + "▱" * (10 - filled)
+    section = f"\n-# {step['section']}" if step.get("section") else ""
     items = [
-        _head(_kicker(state), f"**導入 {idx + 1} / {len(steps)}**　{dots}", f"## {step['title']}"),
+        _head(_kicker(state), f"**導入 {idx + 1} / {len(steps)}**　{dots}{section}", f"## {step['title']}"),
         _sep(),
         _text(step["body"]),
     ]
+    if _guide_image(step):
+        items.append(discord.ui.MediaGallery(discord.MediaGalleryItem("attachment://guide_step.jpg")))
+        items.append(_text("-# 赤い枠のところをタップします"))
+    if step.get("tip"):
+        items.append(_text(f"-# 💡 {step['tip']}"))
     if step["links"]:
         items.append(_row(*[
             discord.ui.Button(label=label, url=url, style=discord.ButtonStyle.link)
@@ -2106,7 +2136,7 @@ async def handle_guide_action(interaction, state, action):
     # 前のステップの画面を消して、次のステップを出す
     await _ack(interaction)
     try:
-        await channel.send(view=render_guide(state), allowed_mentions=PANEL_MENTIONS)
+        await channel.send(view=render_guide(state), files=guide_files(state), allowed_mentions=PANEL_MENTIONS)
     except discord.HTTPException as error:
         log_http_error("導入の案内の送信", error)
         return await _ephemeral(interaction, "画面を更新できませんでした。もう一度お試しください。")
@@ -3365,7 +3395,7 @@ async def apply_status_change(channel, panel, state, new_status):
             # チートは導入の案内を始める（iPhone は最初にりなが証明書を送るのを待つ）
             state.setdefault("meta", {})["guide"] = {"step": 0, "finished": False}
             update_order(state)
-            await channel.send(view=render_guide(state, mention=True), allowed_mentions=PANEL_MENTIONS)
+            await channel.send(view=render_guide(state, mention=True), files=guide_files(state), allowed_mentions=PANEL_MENTIONS)
             if cheat_guide.is_android(state["answers"].get("device")):
                 await notify_staff(channel.guild, channel, panel, state,
                                    "🤖 入金を確認しました（Android・証明書なし）。導入の案内を始めています。")

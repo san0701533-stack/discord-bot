@@ -3,6 +3,8 @@
 文を直したいときは、このファイルだけ書き換えればよい。
 - PRODUCTS     : チケットのメニューに出す商品
 - 各ステップは {"title": 見出し, "body": 本文, "links": [(ボタンの文字, URL), ...]}
+  あってもなくてもよいもの："section"（まとまりの名前）・"image"（assets/ の中の画像）・
+  "tip"（うまくいかないとき）・"android"（Android だけ差し替える title・body・image）
 - 本文の中の {bundle_id} {password} {search} {file} は自動で置き換わる
 - Android は証明書と署名サイトがいらないので、Telegram の手順から始まる
 """
@@ -113,23 +115,144 @@ SHOP_STEPS = {
             "links": [],
         },
     ],
+    # tale：TalePay（Telegramのミニアプリ）で Telegram Stars を買って残高にチャージし、製品を買う。
+    # 手順と画像はオーナーの「TalePay 購入手順ガイド」（PDF）のとおり。画像は assets/tale_guide/
     "tale": [
         {
             "title": "Telegramを入れる",
-            "body": "**Telegram** のアプリをダウンロードして、ログインしてください。",
+            "body": (
+                "**Telegram** のアプリをダウンロードして、ログインしてください。\n"
+                "ここから先は **TalePay**（Telegramの中のお店）でチートを買います。3〜5分ほどで終わります。\n"
+                "-# お金の流れ：円 → Telegram Stars（★）→ TalePay の残高（コイン）→ 製品。★1 = 1コイン"
+            ),
             "links": [],
         },
         {
-            "title": "チートを買う",
-            "body": (
-                "下のボタンからリンクを開くとチャットに飛びます。\n"
-                "左下の **オープン** を押して、「製品」の所の **購入** をタップします。\n"
-                "何日分買うか決めたら **残高チャージ** → **テレグラムスター** をタップし、"
-                "値段分のスターを選んで **Confirm and Pay** をタップしてください。"
-            ),
+            "section": "TalePayを開く",
+            "title": "リンクをタップ",
+            "body": "下の **TalePayを開く** をタップします。Telegramが開きます。",
             "links": [("TalePayを開く", "https://talepay.bot/ref/RDN5JLU")],
         },
         {
+            "section": "TalePayを開く",
+            "title": "/start を送信",
+            "body": (
+                "入力欄に「**/start**」と入力して、送信ボタン（青い紙飛行機）を押します。\n"
+                "-# 下に「開始」「START」のボタンが出ているときは、それを押しても同じです"
+            ),
+            "image": "tale_guide/02.jpg",
+            "links": [],
+        },
+        {
+            "section": "TalePayを開く",
+            "title": "「Open Menu」をタップ",
+            "body": "返ってきたメッセージの下の、緑色の **Open Menu** を押すと、TalePayが開きます。",
+            "image": "tale_guide/03.jpg",
+            "tip": "「Open Menu」が出ないとき：/start がちゃんと送信されたか確認して、もう一度送ってください。",
+            "links": [],
+        },
+        {
+            "section": "製品とプランを選ぶ",
+            "title": "製品の「購入」をタップ",
+            "body": "「製品」から **Tale Stars Plus** を探して、青い **購入** を押します。",
+            "image": "tale_guide/04.jpg",
+            "links": [],
+        },
+        {
+            "section": "製品とプランを選ぶ",
+            "title": "期間とデバイス数を選ぶ",
+            "body": (
+                "期間の欄をタップして選び、デバイス数は **1** のままにします。\n"
+                "・1か月（いちばんお得）：**500**コイン\n・2週間：**350**コイン\n・1週間：**250**コイン\n"
+                "残高が0のときは「**残高不足**」と出ますが、そのまま次へ進んでください。"
+            ),
+            "image": "tale_guide/05.jpg",
+            "links": [],
+        },
+        {
+            "section": "製品とプランを選ぶ",
+            "title": "「残高チャージ」をタップ",
+            "body": (
+                "「**合計**」の数字を覚えておいて（例：2週間なら **350**）、"
+                "いちばん下の **残高チャージ** を押します。"
+            ),
+            "image": "tale_guide/06.jpg",
+            "links": [],
+        },
+        {
+            "section": "残高をチャージする",
+            "title": "「Telegram Stars」を選ぶ",
+            "body": "チャージの方法から **Telegram Stars** を押します。カード・Google Pay・Apple Pay で払えます。",
+            "image": "tale_guide/07.jpg",
+            "links": [],
+        },
+        {
+            "section": "残高をチャージする",
+            "title": "チャージ額を選ぶ",
+            "body": "さっき覚えた「**合計**」と同じ数字を選びます。例：2週間なら **350**、1か月なら **500**。",
+            "image": "tale_guide/08.jpg",
+            "tip": "チャージ額を間違えたとき：足りない分をあとから追加でチャージすれば買えます。",
+            "links": [],
+        },
+        {
+            "section": "残高をチャージする",
+            "title": "「確認して支払う」をタップ",
+            "body": "「**購入を確認**」が出たら数字を確かめて、青い **確認して支払う** を押します。",
+            "image": "tale_guide/09.jpg",
+            "links": [],
+        },
+        {
+            "section": "支払って購入を完了する",
+            "title": "スターを買う",
+            "body": (
+                "スターを持っていないと「〇〇スターが必要です」と出ます。"
+                "**いちばん上**（必要な分ちょうど）を選びます。\n"
+                "・350スター：1,100円\n・500スター：1,580円\n・1,000スター：3,180円\n"
+                "-# 円の値段は、この案内を作ったときのものです"
+            ),
+            "image": "tale_guide/10.jpg",
+            "tip": "支払いの画面が閉じてしまったとき：「チャージ額を選ぶ」からやり直してください。承認する前なら、お金はかかっていません。",
+            "links": [],
+        },
+        {
+            "section": "支払って購入を完了する",
+            "title": "Appleで支払う",
+            "body": (
+                "「**アプリ内購入**」が出たら、iPhoneの右側の **サイドボタンを2回** 押して承認します"
+                "（Face ID またはパスコード）。"
+            ),
+            "image": "tale_guide/11.jpg",
+            "tip": "支払いの画面が閉じてしまったとき：「チャージ額を選ぶ」からやり直してください。承認する前なら、お金はかかっていません。",
+            "android": {
+                "title": "Google Playで支払う",
+                "body": "お支払いの画面が出たら、画面の案内に従って支払います（Google Play に登録したカードなど）。",
+                "image": None,
+            },
+            "links": [],
+        },
+        {
+            "section": "支払って購入を完了する",
+            "title": "もう一度「確認して支払う」",
+            "body": (
+                "スターを買い終わると「**購入を確認**」に戻ります。"
+                "もう一度 **確認して支払う** を押すと、TalePay の残高に入ります。"
+            ),
+            "image": "tale_guide/12.jpg",
+            "links": [],
+        },
+        {
+            "section": "支払って購入を完了する",
+            "title": "製品を購入する",
+            "body": (
+                "ホームに戻って、さっきと同じように **Tale Stars Plus** の **購入** を押し、"
+                "同じ期間を選んで購入を完了させてください。今度は残高が足りているので、そのまま買えます。"
+            ),
+            "image": "tale_guide/05.jpg",
+            "tip": "まだ「残高不足」と出るとき：チャージがまだ終わっていないか、足りていません。足りない分をチャージしてください。",
+            "links": [],
+        },
+        {
+            "section": "支払って購入を完了する",
             "title": "ファイルを保存する",
             "body": "購入すると{file}が届くので、スマホにダウンロードしてください。",
             "links": [],
@@ -181,6 +304,8 @@ def guide_steps(product_key, device=None):
         file_text = IOS_FILE_TEXT.get(product["shop"], "ファイル")
     filled = []
     for step in steps:
+        if is_android(device) and step.get("android"):
+            step = {**step, **step["android"]}      # Android だけ違う手順（支払い方など）
         filled.append({
             "title": step["title"],
             "body": step["body"].format(
@@ -190,6 +315,9 @@ def guide_steps(product_key, device=None):
                 file=file_text,
             ),
             "links": list(step["links"]),
+            "section": step.get("section"),
+            "image": step.get("image"),     # assets/ の中の画像（赤枠がタップする場所）
+            "tip": step.get("tip"),
         })
     return filled
 
@@ -215,7 +343,8 @@ def guide_text_for_order(product_key, device):
     for i, step in enumerate(guide_steps(product_key, device), 1):
         body = step["body"].replace("**", "")
         links = "".join(f"\n（{label}：{url}）" for label, url in step["links"])
-        lines.append(f"{i}. {step['title']}\n{body}{links}")
+        tip = f"\n（うまくいかないとき：{step['tip']}）" if step.get("tip") else ""
+        lines.append(f"{i}. {step['title']}\n{body}{links}{tip}")
     return "\n".join(lines)
 
 
