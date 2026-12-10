@@ -32,9 +32,26 @@ const PROXY_HOPS = Math.max(1, Number(process.env.VERIFY_PROXY_HOPS || 1));
 function readOr(name, fallback) {
   try { return fs.readFileSync(path.join(DIR, name), 'utf8'); } catch (e) { return fallback; }
 }
-const TEMPLATE = fs.readFileSync(path.join(DIR, 'page.html'), 'utf8');
-const MESSAGES = JSON.parse(fs.readFileSync(path.join(DIR, 'messages.json'), 'utf8'));
-const LOGO = fs.existsSync(path.join(DIR, 'logo.jpg')) ? fs.readFileSync(path.join(DIR, 'logo.jpg')) : null;
+// ページの中身。ファイルを上書きしたら、サイトを再起動しなくても次に開いたときから新しいものを出す
+const _files = {};
+function fresh(name, parse) {
+  const file = path.join(DIR, name);
+  let stat = null;
+  try { stat = fs.statSync(file); } catch (e) {}
+  const key = stat ? stat.mtimeMs + ':' + stat.size : 'none';
+  const old = _files[name];
+  if (old && old.key === key) return old.value;
+  let value = old ? old.value : null;
+  try { value = stat ? parse(fs.readFileSync(file)) : null; } catch (e) { console.error(name + ' を読めません', e.message); }
+  _files[name] = { key, value };
+  return value;
+}
+const template = () => fresh('page.html', b => b.toString('utf8'));
+const messages = () => fresh('messages.json', b => JSON.parse(b.toString('utf8')));
+const logoBytes = () => fresh('logo.jpg', b => b);
+// 今出しているページの版（ヘッダー X-Page-Version で見られる。入れ替わったかの確認用）
+const pageVersion = () => crypto.createHash('sha256').update(template() || '').digest('hex').slice(0, 8);
+if (!template() || !messages()) { console.error('page.html か messages.json がありません: ' + DIR); process.exit(1); }
 
 // ---- 印（verify_web.make_token と同じ形） ----
 function unb64(s) { return Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64'); }
@@ -83,15 +100,15 @@ function render(token, name, avatar, initial) {
       ? `<img class="av" src="${esc(avatar)}" alt="" onerror="this.outerHTML='<div class=&quot;av ph&quot;></div>'">` : '<div class="av ph"></div>';
     who = `<div class="who">${av}<div><div class="nm">${esc(name)} さん</div><div class="sm">本人の確認をします</div></div></div>`;
   }
-  const logo = LOGO ? '<img class="logo" src="/verify/logo.jpg" alt="">' : '<div class="logo ph"></div>';
-  return TEMPLATE
+  const logo = logoBytes() ? '<img class="logo" src="/verify/logo.jpg" alt="">' : '<div class="logo ph"></div>';
+  return template()
     .split('__BRAND__').join(esc(BRAND))
     .split('__LOGO__').join(logo)
     .split('__WHO__').join(who)
     .split('__TOKEN__').join(JSON.stringify(token))
     .split('__HOLD__').join(String(HOLD_MS))
     .split('__INITIAL__').join(JSON.stringify(initial))
-    .split('__MSG__').join(JSON.stringify(MESSAGES));
+    .split('__MSG__').join(JSON.stringify(messages()));
 }
 const PAGE_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
@@ -154,13 +171,13 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && url.pathname === '/verify') {
       const info = tokenInfo(url.searchParams.get('t') || '');
-      if (!info) { res.writeHead(400, PAGE_HEADERS); return res.end(render(null, null, null, 'expired')); }
-      res.writeHead(200, PAGE_HEADERS);
+      if (!info) { res.writeHead(400, {...PAGE_HEADERS, 'X-Page-Version': pageVersion()}); return res.end(render(null, null, null, 'expired')); }
+      res.writeHead(200, {...PAGE_HEADERS, 'X-Page-Version': pageVersion()});
       return res.end(render(url.searchParams.get('t'), info.name, info.avatar, null));
     }
-    if (req.method === 'GET' && url.pathname === '/verify/logo.jpg' && LOGO) {
+    if (req.method === 'GET' && url.pathname === '/verify/logo.jpg' && logoBytes()) {
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
-      return res.end(LOGO);
+      return res.end(logoBytes());
     }
     if (req.method === 'POST' && url.pathname === '/verify/done') {
       const ip = clientIp(req);
@@ -196,7 +213,7 @@ const server = http.createServer(async (req, res) => {
       lastBotSeen = Date.now();
       const data = await readBody(req);
       const done = waiting.get(String(data.id || ''));
-      if (done) done(MESSAGES[data.status] ? data.status : 'error');
+      if (done) done(messages()[data.status] ? data.status : 'error');
       return json(res, 200, { ok: !!done });
     }
     if (req.method === 'GET' && url.pathname === '/') {
