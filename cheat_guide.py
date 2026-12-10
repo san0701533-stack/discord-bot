@@ -257,6 +257,35 @@ SHOP_STEPS = {
     ],
 }
 
+# 通常の tale のファイル（1.3GBあってDiscordでは送れないので、MEGAに置いたものをリンクで渡す）
+# iPhone は大きいファイルをブラウザだけでは落とせないので、MEGAのアプリを入れてもらう
+TALE_FILE_URL = "https://mega.nz/file/MEUFzLTL#hMVwRU4gA0ecC-HM47eylXsfn1UAgaIitz00o2uYJcw"
+MEGA_STEPS = [
+    {
+        "section": "ファイルをダウンロードする",
+        "title": "MEGAのアプリを入れる",
+        "body": (
+            "**App Store**（Androidは **Google Play**）で「**MEGA**」と検索して、アプリを入れてください"
+            "（赤い丸に白い **M** のアイコン）。\n"
+            "アプリを開いたら **アカウントを作成** を押して、名前・メールアドレス・パスワードを入れます。\n"
+            "届いた確認のメールの中のリンクを押したら、アプリでログインしてください。"
+        ),
+        "tip": "確認のメールが来ないとき：迷惑メールのフォルダも見てください。",
+        "links": [],
+    },
+    {
+        "section": "ファイルをダウンロードする",
+        "title": "ファイルをダウンロード",
+        "body": (
+            "下の **ファイルを開く** を押すと、MEGAのアプリでファイルが開きます。\n"
+            "**ダウンロード** を押して、終わるまで待ってください（1.3GBあるので、Wi-Fiがおすすめです）。"
+        ),
+        "tip": "Safariで開いてしまったとき：「アプリで開く」を押すか、リンクをコピーしてMEGAのアプリに貼ってください。",
+        "links": [("ファイルを開く", TALE_FILE_URL)],
+    },
+]
+
+
 # /チート で出す案内（チケットの注文とは関係なく、スタッフがその場に出す）。
 # 証明書のことはスタッフが別で済ませる前提で、チートの買い方だけを出す。
 # steps : SHOP_STEPS のキー
@@ -335,8 +364,8 @@ def _fill(steps, device, search, file_text):
 
 # 購入前のお客様に出してはいけない言葉（購入先・署名サイト・設定値）。AIの返事にこれが入っていたら止める
 PAID_ONLY_TERMS = [
-    "regear", "talepay", "ipasign", BUNDLE_ID,
-    *{url.split("/")[2] for steps in (SIGN_SETUP_STEPS, *SHOP_STEPS.values(), [FINAL_STEP])
+    "regear", "talepay", "ipasign", BUNDLE_ID, TALE_FILE_URL.split("/")[-1].split("#")[0],   # tale のファイル（MEGA）も購入前は出さない
+    *{url.split("/")[2] for steps in (SIGN_SETUP_STEPS, *SHOP_STEPS.values(), [FINAL_STEP], MEGA_STEPS)
       for step in steps for _, url in step["links"]},
 ]
 
