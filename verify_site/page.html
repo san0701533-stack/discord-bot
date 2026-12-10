@@ -53,6 +53,17 @@ transform:translateZ(18px)}
 .coin .ic{width:42px;height:42px;margin-bottom:4px;opacity:.85}
 .coin .lb{font-size:19px;font-weight:900;letter-spacing:.08em;text-shadow:0 1px 0 rgba(255,245,215,.6)}
 .coin .pc{font-size:12px;font-weight:800;margin-top:2px;opacity:.7;font-variant-numeric:tabular-nums}
+#gl{position:absolute;inset:-14px;width:calc(100% + 28px);height:calc(100% + 28px);pointer-events:none;display:none}
+.coin.gl{background:transparent;box-shadow:0 22px 60px rgba(0,0,0,.55),0 10px 46px rgba(201,169,110,.22)}
+.coin.gl::before,.coin.gl::after,.coin.gl .ic{display:none}
+.coin.gl #gl{display:block}
+.coin.gl .face{justify-content:flex-end;padding-bottom:21%;transform:none}
+.coin.gl .lb{font-size:17px;color:#3b2a0f;text-shadow:0 1px 0 rgba(255,236,190,.55),0 -1px 0 rgba(70,45,10,.35)}
+.coin.gl .pc{color:#4a3613;opacity:.75}
+.coin.gl .face{opacity:0}
+.badge.glb{position:relative;width:150px;height:150px;background:none;border:none;box-shadow:0 0 70px -12px currentColor}
+.badge.glb svg{display:none}.badge.glb #gl{display:block}
+.coin.gl.press{box-shadow:0 14px 40px rgba(0,0,0,.5),0 0 70px rgba(232,207,154,.45)}
 .coin.press{box-shadow:0 6px 24px rgba(201,169,110,.55),0 0 60px rgba(232,207,154,.5),0 -6px 18px rgba(80,55,20,.6) inset,0 6px 14px rgba(255,250,230,.3) inset}
 .coin.shake{animation:shake .45s}
 @keyframes shake{20%{transform:translateX(-9px)}40%{transform:translateX(8px)}60%{transform:translateX(-5px)}80%{transform:translateX(3px)}}
@@ -102,6 +113,7 @@ box-shadow:0 8px 30px rgba(232,207,154,.35)}
           <circle class="prog" id="prog" cx="118" cy="118" r="102"/>
         </svg>
         <button class="coin" id="coin" type="button" aria-label="長押しで認証">
+          <canvas id="gl"></canvas>
           <div class="face">
             <svg class="ic" viewBox="0 0 48 48" fill="none" stroke="#3a2a12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M24 5c-5 4-11 6-17 6 0 15 6 26 17 32 11-6 17-17 17-32-6 0-12-2-17-6z"/><path d="M17 24.5l5 5 9.5-10"/></svg>
@@ -175,15 +187,191 @@ function draw(now) {
   }
   list.sort((a, b) => b[2] - a[2]);
   const fade = burst ? Math.max(0, 1 - burst / 2.2) : 1;
+  const spr = sprite();
+  cx.globalCompositeOperation = 'lighter';         // 光が重なると明るくなる（本物の光の粒のように）
   for (const [x, y, z, s, isRing] of list) {
     const depth = Math.max(0, Math.min(1.4, (1 - z) / 2));   // 手前ほど大きく明るく
-    const a = Math.min(1, (.15 + depth * .85) * (isRing ? .55 : 1) * fade);
-    const rad = Math.max(.2, (isRing ? .7 : .8) + depth * (1.6 + energy * 1.2) + (s > .97 ? 1.2 : 0));
+    let a = Math.min(1, (.12 + depth * .7) * (isRing ? .55 : 1) * fade);
+    let rad = Math.max(.3, (isRing ? .7 : .8) + depth * (1.5 + energy * 1.2) + (s > .97 ? 1.2 : 0));
+    if (z < -1.4) { const b = Math.min(1, (-1.4 - z) / .8); rad *= 1 + b * 5; a *= 1 - b * .75; }  // カメラに近い粒はぼける
     if (a <= 0.01) continue;
-    cx.fillStyle = `rgba(${tint},${a})`; cx.beginPath(); cx.arc(x, y, rad, 0, 7); cx.fill();
+    const g = rad * 3.2;
+    cx.globalAlpha = a; cx.drawImage(spr, x - g, y - g, g * 2, g * 2);
   }
+  cx.globalAlpha = 1; cx.globalCompositeOperation = 'source-over';
   if (burst) burst += dt;
+  coin3d(now, dt);
   requestAnimationFrame(draw);
+}
+let _spr = null, _sprTint = '';
+function sprite() {                                // 光の粒の絵（芯が白く、まわりが金色ににじむ）
+  const key = String(tint);
+  if (_spr && _sprTint === key) return _spr;
+  const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+  const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,250,235,1)'); g.addColorStop(.16, `rgba(${tint},.95)`);
+  g.addColorStop(.36, `rgba(${tint},.22)`); g.addColorStop(1, `rgba(${tint},0)`);
+  x.fillStyle = g; x.fillRect(0, 0, 64, 64); _spr = c; _sprTint = key; return c;
+}
+
+/* ---------- 真ん中の金貨（WebGL。光の映り込み・盾の浮き彫り・縁のギザギザ） ---------- */
+const GL = (() => {
+  const cvs = $('gl'); let gl = null;
+  try { gl = cvs.getContext('webgl', {alpha: true, premultipliedAlpha: true, antialias: false}); } catch (e) {}
+  if (!gl || reduce) return null;
+  const hp = gl.getShaderPrecisionFormat && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
+  const prec = hp && hp.precision > 0 ? 'highp' : 'mediump';
+  const vs = 'attribute vec2 a;varying vec2 uv;void main(){uv=a;gl_Position=vec4(a,0.,1.);}';
+  const fs = `precision ${prec} float;
+varying vec2 uv;
+uniform mat3 uInv;uniform float uEnv,uEnergy,uTime,uPx;uniform vec2 uSh[12];uniform vec2 uCk[3];uniform sampler2D uTx;uniform float uEm;uniform vec3 uGlow;
+const float R=1.,T=.085,RB=.05,D=4.,K=.29,S=.25;
+float sdCoin(vec3 p){vec2 d=vec2(length(p.xy)-(R-RB),abs(p.z)-(T-RB));return min(max(d.x,d.y),0.)+length(max(d,0.))-RB;}
+float sdSeg(vec2 p,vec2 a,vec2 b){vec2 pa=p-a,ba=b-a;float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);return length(pa-ba*h);}
+float sdShield(vec2 p){
+  float d=dot(p-uSh[0],p-uSh[0]);float s=1.;vec2 vj=uSh[11];
+  for(int i=0;i<12;i++){vec2 vi=uSh[i];vec2 e=vj-vi;vec2 w=p-vi;vec2 b=w-e*clamp(dot(w,e)/dot(e,e),0.,1.);d=min(d,dot(b,b));
+    bool c1=p.y>=vi.y,c2=p.y<vj.y,c3=e.x*w.y>e.y*w.x;if((c1&&c2&&c3)||(!c1&&!c2&&!c3))s*=-1.;vj=vi;}
+  return s*sqrt(d);}
+float H(vec2 q,out float gr){
+  float r=length(q);float h=0.;
+  h+=smoothstep(.83,.86,r)*(1.-smoothstep(.925,.95,r));
+  float ring=exp(-pow((r-.795)/.008,2.));h-=ring*.6;gr=ring;
+  vec2 ep=(q-vec2(0.,.30))/S;float sd=sdShield(ep)*S;
+  float sh=smoothstep(.012,-.012,sd)*uEm;h+=sh*.85;
+  float bd=exp(-pow((sd+.03)/.005,2.))*sh;h-=bd*.75;gr=max(gr,bd);
+  float ck=min(sdSeg(ep,uCk[0],uCk[1]),sdSeg(ep,uCk[1],uCk[2]))*S;
+  float cg=(1.-smoothstep(.009,.018,ck))*sh;h-=cg*.7;gr=max(gr,cg);
+  float field=(1.-smoothstep(.76,.785,r))*(1.-sh);
+  float band=smoothstep(.2,.1,abs(q.y+.3))*smoothstep(.62,.5,abs(q.x));
+  h+=field*.045*sin(atan(q.y,q.x)*72.)*smoothstep(.12,.5,r)*(1.-.8*band);
+  float tx=texture2D(uTx,vec2(q.x,-q.y)*.5+.5).r*(1.-sh);
+  h-=tx*.9;gr=max(gr,tx*.85);
+  return h;}
+float box(vec3 d,vec3 L,float w,float hh){
+  float k=dot(d,L);if(k<=0.)return 0.;
+  vec3 X=normalize(cross(vec3(0.,1.,0.),L)),Y=cross(L,X);
+  vec2 q=abs(vec2(dot(d,X),dot(d,Y))/k)-vec2(w,hh);
+  float dd=length(max(q,0.))+min(max(q.x,q.y),0.);return 1.-smoothstep(-.03,.07,dd);}
+vec3 env(vec3 d){
+  float c=cos(uEnv),s=sin(uEnv);d=vec3(c*d.x+s*d.z,d.y,-s*d.x+c*d.z);
+  vec3 col=mix(vec3(.02,.016,.012),vec3(.085,.07,.055),smoothstep(-.6,.9,d.y));
+  col+=vec3(.30,.19,.08)*smoothstep(-.1,-.75,d.y)*.7;
+  col+=box(d,normalize(vec3(-.5,.6,.9)),.34,.22)*vec3(4.4,4.,3.4);
+  col+=box(d,normalize(vec3(.78,-.12,.7)),.09,.32)*vec3(2.4,2.,1.5);
+  col+=exp(-pow((d.y-.16)/.03,2.))*smoothstep(0.,.5,d.z)*vec3(1.5,1.35,1.1);
+  col+=box(d,normalize(vec3(.15,.95,-.3)),.3,.3)*vec3(1.6,1.45,1.25);
+  return col;}
+vec3 aces(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}
+void main(){
+  vec3 ro=uInv*vec3(0.,0.,D),rd=uInv*normalize(vec3(uv*K,-1.));
+  float t=D-1.4,md=1e3,tm=t;bool hit=false;
+  for(int i=0;i<80;i++){vec3 p=ro+rd*t;float d=sdCoin(p);if(d<md){md=d;tm=t;}if(d<.0004){hit=true;break;}t+=d;if(t>D+1.4)break;}
+  float px=uPx*D*K*1.2;
+  float al=hit?1.:1.-smoothstep(0.,px,md);
+  if(al<=0.){gl_FragColor=vec4(0.);return;}
+  vec3 p=ro+rd*(hit?t:tm);
+  vec2 e=vec2(.0008,-.0008);
+  vec3 n=normalize(e.xyy*sdCoin(p+e.xyy)+e.yyx*sdCoin(p+e.yyx)+e.yxy*sdCoin(p+e.yxy)+e.xxx*sdCoin(p+e.xxx));
+  float gr=0.,h=0.;float r=length(p.xy);
+  if(abs(n.z)>.96&&r<.95){
+    float sg=sign(n.z);vec2 q=vec2(p.x*sg,p.y);float g2;float ee=.004;
+    h=H(q,gr);float hx=H(q+vec2(ee,0.),g2),hy=H(q+vec2(0.,ee),g2);
+    vec3 nf=normalize(vec3(-(hx-h)/ee*.02,-(hy-h)/ee*.02,1.));
+    n=vec3(nf.x*sg,nf.y,nf.z*sg);
+  }else if(abs(n.z)<.6){
+    float a=atan(p.y,p.x);vec3 tg=vec3(-sin(a),cos(a),0.);
+    n=normalize(n+tg*cos(a*150.)*.35*(1.-abs(n.z)));
+  }
+  vec3 nw=n*uInv,vw=-normalize(vec3(uv*K,-1.)),rw=reflect(-vw,nw);
+  vec3 F0=vec3(1.,.74,.32);float cs=clamp(dot(nw,vw),0.,1.);
+  vec3 F=F0+(1.-F0)*pow(1.-cs,5.);
+  float ao=mix(1.,.35,gr)*(.86+.14*clamp(h,0.,1.));
+  vec3 col=env(rw)*F*ao+vec3(.05,.032,.012)*ao;
+  col+=uEnergy*gr*uGlow*(1.2+.35*sin(uTime*7.));
+  col*=1.+uEnergy*.25;
+  col=pow(aces(col*1.15),vec3(1./2.2));
+  gl_FragColor=vec4(col*al,al);
+}`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  let prog;
+  try {
+    prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  } catch (e) { console.warn('coin', e); return null; }
+  gl.useProgram(prog);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const U = n => gl.getUniformLocation(prog, n);
+  // 盾の形（ボタンのアイコンと同じ線を、点でなぞったもの）とチェックの線
+  const icon = [[24, 5], [15.9, 9.5], [7, 11], [8.1, 21.5], [11.4, 30.4], [16.7, 37.6], [24, 43], [31.3, 37.6], [36.6, 30.4], [39.9, 21.5], [41, 11], [32.1, 9.5]];
+  const nz = ([x, y]) => [(x - 24) / 19, -(y - 24) / 19];
+  gl.uniform2fv(U('uSh'), new Float32Array(icon.map(nz).flat()));
+  gl.uniform2fv(U('uCk'), new Float32Array([[17, 24.5], [22, 29.5], [31.5, 19.5]].map(nz).flat()));
+  // 金貨に彫る文字（「長押し」と%）。字が変わったときだけ描き直す
+  const tc = document.createElement('canvas'); tc.width = tc.height = 512; const tx = tc.getContext('2d');
+  const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T].forEach(k => gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  let lastText = null;
+  const font = '-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP","Noto Sans CJK JP",sans-serif';
+  function setText(main, sub) {
+    const key = main + '|' + sub; if (key === lastText) return; lastText = key;
+    tx.fillStyle = '#000'; tx.fillRect(0, 0, 512, 512);
+    tx.fillStyle = '#fff'; tx.shadowColor = '#fff'; tx.shadowBlur = 5; tx.textAlign = 'center'; tx.textBaseline = 'middle';
+    tx.font = `900 58px ${font}`; tx.fillText(main, 256, 312, 340);
+    tx.font = `800 31px ${font}`; tx.fillText(sub, 256, 368, 220);
+    gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, gl.LUMINANCE, gl.UNSIGNED_BYTE, tc);
+  }
+  setText('長押し', 'HOLD');
+  function setMark(d) {                                // 結果のマーク（✓・時計・✕・!）を、金貨の真ん中に大きく彫る
+    lastText = 'mark:' + d;
+    tx.shadowBlur = 0; tx.fillStyle = '#000'; tx.fillRect(0, 0, 512, 512);
+    tx.save(); tx.translate(256, 256); tx.scale(5.4, 5.4); tx.translate(-28, -28);
+    tx.strokeStyle = '#fff'; tx.lineWidth = 5.5; tx.lineCap = tx.lineJoin = 'round';
+    tx.shadowColor = '#fff'; tx.shadowBlur = 6; tx.stroke(new Path2D(d)); tx.restore();
+    gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, gl.LUMINANCE, gl.UNSIGNED_BYTE, tc);
+  }
+  gl.uniform1f(U('uEm'), 1); gl.uniform3f(U('uGlow'), 1.4, .95, .4);
+  const u = {inv: U('uInv'), env: U('uEnv'), en: U('uEnergy'), time: U('uTime'), px: U('uPx')};
+  let size = 0, scale = Math.min(2.5, devicePixelRatio || 1);
+  return {
+    slower() { if (scale <= 1) return false; scale = scale > 1.4 ? 1.3 : 1; size = 0; return true; },
+    setText, setMark,
+    result(rgb) { gl.uniform1f(U('uEm'), 0); gl.uniform3f(U('uGlow'), rgb[0] / 120, rgb[1] / 120, rgb[2] / 120); size = 0; },
+    resize() {
+      const s = Math.round(cvs.offsetWidth * scale);
+      if (s && s !== size) { size = s; cvs.width = cvs.height = s; gl.viewport(0, 0, s, s); gl.uniform1f(u.px, 2 / s); }
+    },
+    draw(rx, ry, envA, en, time) {
+      if (!size) this.resize(); if (!size) return;
+      const cX = Math.cos(rx), sX = Math.sin(rx), cY = Math.cos(ry), sY = Math.sin(ry);
+      // 金貨の向き（Y軸のまわり → X軸のまわり）を戻す行列。WebGLへは列ごとに渡す
+      const m = [cY, sX * sY, -cX * sY, 0, cX, sX, sY, -sX * cY, cX * cY];
+      gl.uniformMatrix3fv(u.inv, false, new Float32Array([m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]));
+      gl.uniform1f(u.env, envA); gl.uniform1f(u.en, en); gl.uniform1f(u.time, time);
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    },
+  };
+})();
+if (GL) { $('coin').classList.add('gl'); addEventListener('resize', () => GL.resize()); }
+let envA = .3, curTX = 0, curTY = 0, flip = 0, flipV = 0, settleTo = null, slowT = 0, slowN = 0;
+function coin3d(now, dt) {
+  if (!GL) return;
+  const res = settleTo != null;
+  slowT += dt; slowN++;                               // 重い端末では、金貨の細かさを下げて滑らかに動かす
+  if (slowN >= 45) { if (slowT / slowN > .028) GL.slower(); slowT = 0; slowN = 0; }
+  envA += dt * (.32 + (res ? 0 : energy * 3.2));                // 光の映り込みが流れる（押している間は速く）
+  const t = now / 1000;
+  const idleX = Math.sin(t * .7) * .10, idleY = Math.cos(t * .55) * .07;
+  curTX += (tiltX * .32 + idleX - curTX) * Math.min(1, dt * 5);
+  curTY += (tiltY * .32 + idleY - curTY) * Math.min(1, dt * 5);
+  if (settleTo == null) flip += flipV * dt;
+  else flip += (settleTo - flip) * Math.min(1, dt * 2.6);   // 結果が出たら、表を向いてゆっくり止まる
+  if (settleTo == null) GL.setText($('lb').textContent, $('pc').textContent);
+  GL.draw(-curTY, curTX + flip, envA, res ? .7 : energy, t);
 }
 function explode(rgb) {
   tint = rgb; burst = .001; target = 0;
@@ -264,12 +452,12 @@ function tick(now) {
 function down(e) {
   if (done || !TOKEN) return; e.preventDefault();
   try { coin.setPointerCapture && e.pointerId !== undefined && coin.setPointerCapture(e.pointerId); } catch (x) {}
-  holding = true; start = performance.now(); coin.classList.add('press'); coin.classList.remove('shake');
+  holding = true; start = performance.now(); coin.classList.add('press'); if (GL) coin.style.transform = 'scale(.96)'; coin.classList.remove('shake');
   $('hint').classList.remove('warn'); $('hint').textContent = 'そのまま押し続けてください';
   buzz(15); raf = requestAnimationFrame(tick);
 }
 function up() {
-  if (done || !holding) return; holding = false; cancelAnimationFrame(raf); coin.classList.remove('press');
+  if (done || !holding) return; holding = false; cancelAnimationFrame(raf); coin.classList.remove('press'); if (GL) coin.style.transform = '';
   prog.style.transition = 'stroke-dashoffset .35s'; setP(0); $('lb').textContent = '長押し'; $('pc').textContent = 'HOLD';
   setTimeout(() => { prog.style.transition = ''; }, 360);
   void coin.offsetWidth; coin.classList.add('shake');
@@ -286,7 +474,16 @@ addEventListener('pointermove', e => {           // ボタンが指の方に少�
   const r = coin.getBoundingClientRect();
   tiltX = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / 160));
   tiltY = Math.max(-1, Math.min(1, (e.clientY - (r.top + r.height / 2)) / 160));
-  coin.style.transform = `rotateY(${tiltX * 14}deg) rotateX(${-tiltY * 14}deg)` + (holding ? ' scale(.95)' : '');
+  coin.style.transform = GL ? (holding ? 'scale(.96)' : '')            // 金貨は3Dの中で傾ける
+    : `rotateY(${tiltX * 14}deg) rotateX(${-tiltY * 14}deg)` + (holding ? ' scale(.95)' : '');
+});
+addEventListener('pointerup', () => { if (GL && !done) { tiltX = tiltY = 0; coin.style.transform = ''; } });
+let ori0 = null;                                     // Android はスマホを傾けると金貨も傾く（許可がいらない端末だけ）
+addEventListener('deviceorientation', e => {
+  if (done || e.beta == null || /iPhone|iPad/.test(navigator.userAgent)) return;
+  if (!ori0) ori0 = [e.beta, e.gamma];
+  tiltX = Math.max(-1, Math.min(1, (e.gamma - ori0[1]) / 25));
+  tiltY = Math.max(-1, Math.min(1, (e.beta - ori0[0]) / 25));
 });
 
 const MARKS = {
@@ -304,10 +501,18 @@ function show(kind) {
   $('back').style.display = kind === 'ok' ? 'inline-block' : 'none';
   $('main').classList.add('hide'); $('result').classList.add('show');
   $('s2').className = 'st done'; $('s3').className = kind === 'ok' ? 'st on' : 'st';
+  if (GL) {                                            // 回っていた金貨を結果の場所へ移し、マークを彫って止める
+    $('badge').classList.add('glb'); $('badge').appendChild($('gl'));
+    GL.result(rgb); GL.setMark(d);
+    settleTo = (Math.floor(flip / (2 * Math.PI)) + (flipV ? 2 : 1)) * 2 * Math.PI;
+    tiltX = tiltY = 0;
+  }
   explode(rgb);
 }
 async function finish() {
   done = true; holding = false; coin.classList.remove('press'); $('lb').textContent = '送信中'; $('pc').textContent = '';
+  flipV = 9; target = .6; coin.style.transform = '';   // 送っている間、金貨が回る
+  if (GL) { coin.classList.add('spin'); $('hint').classList.remove('warn'); $('hint').textContent = '確認しています…'; }
   buzz([30, 60, 90]);
   let kind = 'error';
   try {
