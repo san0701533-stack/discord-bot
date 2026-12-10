@@ -2091,7 +2091,7 @@ def _guide_step_items(kicker, steps, idx):
         ]))
     if _guide_image(step):
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem("attachment://guide_step.jpg")))
-        items.append(_text("-# 赤い枠のところをタップします"))
+        items.append(_text(f"-# {step.get('image_note') or '赤い枠のところをタップします'}"))
     if step.get("tip"):
         items.append(_text(f"-# 💡 {step['tip']}"))
     return items
@@ -2170,15 +2170,16 @@ CHEAT_GUIDE_PREFIX = "cg:"
 
 
 def render_cheat_command_guide(guide_key, device, idx, target_id, *, finished=False, mention=False):
+    device = cheat_guide.command_guide_device(guide_key, device)
     steps = cheat_guide.command_guide_steps(guide_key, device)
     idx = max(0, min(idx, len(steps) - 1))
-    label = cheat_guide.COMMAND_GUIDES[guide_key]["label"]
+    guide = cheat_guide.COMMAND_GUIDES[guide_key]
     device_label = "Android" if cheat_guide.is_android(device) else "iPhone"
-    items = _guide_step_items(f"-# RSGY　/　{label} の買い方（{device_label}）", steps, idx)
+    items = _guide_step_items(f"-# RSGY　/　{guide['label']} の{guide['what']}（{device_label}）", steps, idx)
     items.append(_sep())
     tail = f"{guide_key}:{device}:{idx}:{target_id}"
     if finished:
-        items.append(_text(f"### 🎉 お疲れさまでした！\n{label} の購入まで終わりました。スタッフが確認します。"))
+        items.append(_text(f"### 🎉 お疲れさまでした！\n{guide['done']}"))
     else:
         items.append(_row(
             _btn("戻る", f"{CHEAT_GUIDE_PREFIX}back:{tail}", emoji="◀️", disabled=idx == 0),
@@ -2212,14 +2213,16 @@ async def on_cheat_guide_interaction(interaction):
     if target_id and user.id != target_id and not is_staff(user) and not is_command_owner(user):
         return await _ephemeral(interaction, f"この案内は <@{target_id}> さん専用です。")
     channel = interaction.channel
+    device = cheat_guide.command_guide_device(guide_key, device)
     steps = cheat_guide.command_guide_steps(guide_key, device)
     idx = max(0, min(idx, len(steps) - 1))
-    label = cheat_guide.COMMAND_GUIDES[guide_key]["label"]
+    guide = cheat_guide.COMMAND_GUIDES[guide_key]
+    label = f"{guide['label']} の{guide['what']}"
     if action == "help":
         await _ephemeral(interaction, "スタッフを呼びました。少しお待ちください。")
         await safe_send(
             channel,
-            f"🆘 {user.mention} さんが {label} の買い方の「{steps[idx]['title']}」でつまずいています。　<@{CHEAT_STAFF_USER_ID}>",
+            f"🆘 {user.mention} さんが {label}の「{steps[idx]['title']}」でつまずいています。　<@{CHEAT_STAFF_USER_ID}>",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
         return
@@ -2249,7 +2252,7 @@ async def on_cheat_guide_interaction(interaction):
     if finished:
         await safe_send(
             channel,
-            f"✅ {user.mention} さんが {label} の購入まで終わりました。確認をお願いします。　<@{CHEAT_STAFF_USER_ID}>",
+            f"✅ {user.mention} さんが {label}を最後まで終えました。確認をお願いします。　<@{CHEAT_STAFF_USER_ID}>",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
 
@@ -5337,9 +5340,9 @@ async def jisseki(interaction: discord.Interaction):
     await _reply(interaction, "実績のお願いを出しました。" if sent else "チケットに送れませんでした。もう一度お試しください。")
 
 
-@bot.tree.command(name="チート", description="チートの買い方を、1ステップずつボタンで進む案内で出す（スタッフ用）")
+@bot.tree.command(name="チート", description="チートの買い方・入れ方を、1ステップずつボタンで進む案内で出す（スタッフ用）")
 @app_commands.guild_only()
-@app_commands.describe(種類="出す案内", 端末="お客様の端末（Androidは支払いのステップだけ変わる）",
+@app_commands.describe(種類="出す案内（tale＋は買い方、taleは入れ方）", 端末="お客様の端末（taleはiPhoneだけ。tale＋のAndroidは支払いのステップだけ変わる）",
                        相手="ボタンを押せる人（チケットの中なら、なしでチケットを開いた人）")
 @app_commands.choices(
     種類=[app_commands.Choice(name=g["label"], value=k) for k, g in cheat_guide.COMMAND_GUIDES.items()],
@@ -5355,6 +5358,10 @@ async def cheat_command(interaction: discord.Interaction, 種類: app_commands.C
         await _reply(interaction, "その案内はありません。")
         return
     device = 端末.value if 端末 else "ios"
+    guide = cheat_guide.COMMAND_GUIDES[guide_key]
+    if guide.get("ios_only") and device != "ios":
+        await _reply(interaction, f"{guide['label']} の{guide['what']}は iPhone だけです。")
+        return
     target_id = 相手.id if 相手 else (get_ticket_owner(interaction.channel) or 0)
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
@@ -5368,7 +5375,7 @@ async def cheat_command(interaction: discord.Interaction, 種類: app_commands.C
         await _reply(interaction, "案内を出せませんでした。Botがこのチャンネルに書き込めるか確かめてください。")
         return
     who = f"<@{target_id}> さん" if target_id else "だれでも"
-    await _reply(interaction, f"{種類.name} の買い方（{'Android' if device == 'android' else 'iPhone'}）を出しました。ボタンを押せるのは {who} とスタッフです。")
+    await _reply(interaction, f"{guide['label']} の{guide['what']}（{'Android' if device == 'android' else 'iPhone'}）を出しました。ボタンを押せるのは {who} とスタッフです。")
 
 
 # ---- 実績チャンネルの名前の数字（【🏆】実績-122 → 123 …）を、書き込みの数に合わせて増やす・減らす ----

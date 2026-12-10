@@ -4,7 +4,7 @@
 - PRODUCTS     : チケットのメニューに出す商品
 - 各ステップは {"title": 見出し, "body": 本文, "links": [(ボタンの文字, URL), ...]}
   あってもなくてもよいもの："section"（まとまりの名前）・"image"（assets/ の中の画像）・
-  "tip"（うまくいかないとき）・"android"（Android だけ差し替える title・body・image）
+  "tip"（うまくいかないとき）・"image_note"（画像の下の一言）・"android"（Android だけ差し替える title・body・image）
 - 本文の中の {bundle_id} {password} {search} {file} は自動で置き換わる
 - Android は証明書と署名サイトがいらないので、Telegram の手順から始まる
 """
@@ -257,41 +257,150 @@ SHOP_STEPS = {
     ],
 }
 
-# 通常の tale のファイル（1.3GBあってDiscordでは送れないので、MEGAに置いたものをリンクで渡す）
+# 通常の tale の入れ方（iPhone だけ。オーナーの手順と動画どおり）
+# ファイルは1.3GBあってDiscordでは送れないので、MEGAに置いたものをリンクで渡す。
 # iPhone は大きいファイルをブラウザだけでは落とせないので、MEGAのアプリを入れてもらう
 TALE_FILE_URL = "https://mega.nz/file/MEUFzLTL#hMVwRU4gA0ecC-HM47eylXsfn1UAgaIitz00o2uYJcw"
-MEGA_STEPS = [
+ORANGE_NOTE = "オレンジの枠のところを押します"
+FORM_NOTE = "①〜⑦の順に入れていきます"
+TALE_IPA_STEPS = [
     {
-        "section": "ファイルをダウンロードする",
+        "section": "準備",
+        "title": "空き容量を確かめる",
+        "body": (
+            "ファイルが大きい（約1.3GB）ので、iPhoneの空き容量が **2GB以上** あるか確かめてください。\n"
+            "**設定** → **一般** → **iPhoneストレージ** で見られます。"
+        ),
+        "tip": "足りないときは、使っていないアプリや写真・動画を消して空けてください。",
+        "links": [],
+    },
+    {
+        "section": "準備",
         "title": "MEGAのアプリを入れる",
         "body": (
-            "**App Store**（Androidは **Google Play**）で「**MEGA**」と検索して、アプリを入れてください"
-            "（赤い丸に白い **M** のアイコン）。\n"
-            "アプリを開いたら **アカウントを作成** を押して、名前・メールアドレス・パスワードを入れます。\n"
+            "**App Store** で「**MEGA**」と検索して、アプリを入れてください（赤い丸に白い **M** のアイコン）。\n"
+            "アプリを開いて **アカウントを作成** を押し、名前・メールアドレス・パスワードを入れます。\n"
             "届いた確認のメールの中のリンクを押したら、アプリでログインしてください。"
         ),
         "tip": "確認のメールが来ないとき：迷惑メールのフォルダも見てください。",
         "links": [],
     },
     {
-        "section": "ファイルをダウンロードする",
-        "title": "ファイルをダウンロード",
-        "body": (
-            "下の **ファイルを開く** を押すと、MEGAのアプリでファイルが開きます。\n"
-            "**ダウンロード** を押して、終わるまで待ってください（1.3GBあるので、Wi-Fiがおすすめです）。"
-        ),
-        "tip": "Safariで開いてしまったとき：「アプリで開く」を押すか、リンクをコピーしてMEGAのアプリに貼ってください。",
+        "section": "1. ipaをダウンロード",
+        "title": "MEGAのリンクを押す",
+        "body": "送られたMEGAのリンク（下の **ファイルを開く** と同じもの）を押してください。",
+        "image": "tale_ipa_guide/01.jpg", "image_note": ORANGE_NOTE,
         "links": [("ファイルを開く", TALE_FILE_URL)],
+    },
+    {
+        "section": "1. ipaをダウンロード",
+        "title": "「サイトを見る」を押す",
+        "body": "「**Discordを退出**」と出たら、**サイトを見る** を押します。\nMEGAのアプリが開きます。",
+        "image": "tale_ipa_guide/02.jpg", "image_note": ORANGE_NOTE,
+        "tip": "Safariで開いてしまったとき：「アプリで開く」を押すか、リンクをコピーしてMEGAのアプリに貼ってください。",
+        "links": [],
+    },
+    {
+        "section": "1. ipaをダウンロード",
+        "title": "「…」→「ダウンロード」",
+        "body": "MEGAのアプリが開いたら、右上の **…** → **ダウンロード** を押します。",
+        "image": "tale_ipa_guide/03.jpg", "image_note": ORANGE_NOTE,
+        "links": [],
+    },
+    {
+        "section": "1. ipaをダウンロード",
+        "title": "100%になるまで待つ",
+        "body": (
+            "右上の **⇅** マークを押すと、進み具合が見られます。\n"
+            "⚠️ **100%になるまで、MEGAのアプリを開いたまま待ってください。**\n"
+            "ホーム画面に戻ったり画面を消したりすると、止まることがあります。"
+        ),
+        "image": "tale_ipa_guide/04.jpg", "image_note": ORANGE_NOTE,
+        "tip": "Wi-Fiがおすすめです。止まってしまったときは、もう一度 **…** → **ダウンロード** を押してください。",
+        "links": [],
+    },
+    {
+        "section": "2. ipaを「ファイル」アプリに移す",
+        "title": "ipaを「ファイル」に保存",
+        "body": (
+            "ダウンロードしたipaはまだMEGAのアプリの中にあるだけなので、「**ファイル**」アプリに移します。\n"
+            "① MEGAのアプリのホーム画面で **オフライン** を開く\n"
+            "② ダウンロードしたipaの右の **…** → **エクスポート**（または **共有**）→ **\"ファイル\"に保存**\n"
+            "③ **このiPhone内** を選んで、右上の **保存**"
+        ),
+        "links": [],
+    },
+    {
+        "section": "3. 証明書を「ファイル」アプリに入れる",
+        "title": "証明書を保存",
+        "body": (
+            "送られた証明書（**zip**）を開いて、共有ボタン → **\"ファイル\"に保存** → "
+            "**このiPhone内** に保存してください。"
+        ),
+        "links": [],
+    },
+    {
+        "section": "3. 証明書を「ファイル」アプリに入れる",
+        "title": "証明書を解凍する",
+        "body": (
+            "「ファイル」アプリでzipを **1回タップ** すると、自動で解凍されてフォルダになります。\n"
+            "フォルダの中に「**〜.p12**」と「**〜.mobileprovision**」の2つがあればOKです。"
+        ),
+        "links": [],
+    },
+    {
+        "section": "4. アプリ化",
+        "title": "署名サイトを開く",
+        "body": (
+            "下の **署名サイトを開く** を押して、下にスクロールし、"
+            "「**Step 1: Select your files**」まで進んでください。\n"
+            "このあとファイルを選ぶときは、**Browse** → **ファイルを選択** → **このiPhone内** から選びます。"
+        ),
+        "image": "tale_ipa_guide/05.jpg", "image_note": "この画面まで進みます（入れ方は次のステップで）",
+        "links": [("署名サイトを開く", SIGN_SITE_URL)],
+    },
+    {
+        "section": "4. アプリ化",
+        "title": "ファイルとパスワードを入れる",
+        "body": (
+            "① **IPA File** → さっき保存したipa\n"
+            "② **P12 Certificate File** → 証明書フォルダの中の「**.p12**」\n"
+            "③ **P12 Certificate Password** → 「**{password}**」と入力\n"
+            "④ **Provisioning Profile** → 証明書フォルダの中の「**.mobileprovision**」（p12じゃない方）"
+        ),
+        "image": "tale_ipa_guide/05.jpg", "image_note": FORM_NOTE,
+        "links": [],
+    },
+    {
+        "section": "4. アプリ化",
+        "title": "「Sign it now!」を押す",
+        "body": (
+            "⑤ **Bundle ID** → 好きなものでOK\n"
+            "⑥ **App Name** → 好きな名前でOK\n"
+            "⑦ 最後に **Sign it now!** を押せば、アプリ化できます。"
+        ),
+        "image": "tale_ipa_guide/05.jpg", "image_note": FORM_NOTE,
+        "links": [],
     },
 ]
 
 
 # /チート で出す案内（チケットの注文とは関係なく、スタッフがその場に出す）。
-# 証明書のことはスタッフが別で済ませる前提で、チートの買い方だけを出す。
-# steps : SHOP_STEPS のキー
+# label    : 一覧に出す名前
+# what     : 「〇〇の買い方」「〇〇の入れ方」の〇〇のあと
+# steps    : 手順の一覧
+# file     : {file} を何と呼ぶか（IOS_FILE_TEXT のキー）
+# ios_only : iPhone だけの案内（Android を選んでも出さない）
+# done     : 最後まで進んだときの文
 COMMAND_GUIDES = {
-    "taleplus": {"label": "tale＋", "steps": "tale"},
-    # 通常の tale はあとで足す（手順が届いたら SHOP_STEPS に書いて、ここに1行足す）
+    "taleplus": {
+        "label": "tale＋", "what": "買い方", "steps": SHOP_STEPS["tale"], "file": "tale",
+        "done": "tale＋ の購入まで終わりました。スタッフが確認します。",
+    },
+    "tale": {
+        "label": "tale", "what": "入れ方", "steps": TALE_IPA_STEPS, "ios_only": True,
+        "done": "tale のアプリ化まで終わりました。ホーム画面にアプリが出ているか確かめてください。スタッフも確認します。",
+    },
 }
 
 
@@ -358,6 +467,7 @@ def _fill(steps, device, search, file_text):
             "section": step.get("section"),
             "image": step.get("image"),     # assets/ の中の画像（赤枠がタップする場所）
             "tip": step.get("tip"),
+            "image_note": step.get("image_note"),   # 画像の下の一言（なければ「赤い枠のところをタップします」）
         })
     return filled
 
@@ -365,7 +475,7 @@ def _fill(steps, device, search, file_text):
 # 購入前のお客様に出してはいけない言葉（購入先・署名サイト・設定値）。AIの返事にこれが入っていたら止める
 PAID_ONLY_TERMS = [
     "regear", "talepay", "ipasign", BUNDLE_ID, TALE_FILE_URL.split("/")[-1].split("#")[0],   # tale のファイル（MEGA）も購入前は出さない
-    *{url.split("/")[2] for steps in (SIGN_SETUP_STEPS, *SHOP_STEPS.values(), [FINAL_STEP], MEGA_STEPS)
+    *{url.split("/")[2] for steps in (SIGN_SETUP_STEPS, *SHOP_STEPS.values(), [FINAL_STEP], TALE_IPA_STEPS)
       for step in steps for _, url in step["links"]},
 ]
 
@@ -375,11 +485,17 @@ def contains_paid_only_info(text):
     return any(term.lower() in text for term in PAID_ONLY_TERMS)
 
 
+def command_guide_device(guide_key, device):
+    """iPhone だけの案内なら、端末は iPhone にそろえる。"""
+    return "ios" if COMMAND_GUIDES[guide_key].get("ios_only") else device
+
+
 def command_guide_steps(guide_key, device=None):
-    """/チート で出す案内の手順の一覧（チートの買い方だけ）。"""
-    shop = SHOP_STEPS[COMMAND_GUIDES[guide_key]["steps"]]
-    file_text = "ファイル" if is_android(device) else IOS_FILE_TEXT.get(COMMAND_GUIDES[guide_key]["steps"], "ファイル")
-    return _fill(shop, device, "商品", file_text)
+    """/チート で出す案内の手順の一覧。"""
+    guide = COMMAND_GUIDES[guide_key]
+    device = command_guide_device(guide_key, device)
+    file_text = "ファイル" if is_android(device) else IOS_FILE_TEXT.get(guide.get("file"), "ファイル")
+    return _fill(guide["steps"], device, "商品", file_text)
 
 
 def guide_text_for_order(product_key, device):
