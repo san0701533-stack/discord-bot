@@ -275,6 +275,10 @@ class SupportBot(commands.Bot):
         alt_store.reset()
         _jisseki_count["pending"] = None   # 戻したファイルから読み直す
         _jisseki_count["counted"] = None
+        try:
+            seed_loyalty_purchases()   # 常連・VIP：前の注文を、買った回数に1回だけ数える
+        except Exception as error:
+            log_unexpected_error("常連・VIPの回数の読み込み", error)
 
         self.add_view(TicketPanel())
         self.add_view(OpenTicketView())
@@ -1367,13 +1371,17 @@ def cheat_fixed_price(state):
 
 
 # ---- 常連・VIP（ロールを持っている人は、代行・チートがずっと割引） ----
-# ロールは運営が手で付ける（何回買ったら付くかは決めていない。お客様にも数字は出さない）。
+# ロールは、代行・チートの入金を確認した回数が auto_at に届いたら自動で付く（運営が手で付けてもよい）。
+# 何回で付くかは、お客様には出さない（案内・AIは「買えば買うほどもらえる」とだけ言う）。
+# 回数は環境変数 REGULAR_AUTO_AT・VIP_AUTO_AT でも変えられる。
 # ロールは環境変数 REGULAR_ROLE_ID・VIP_ROLE_ID があればそのID、なければ名前（「常連」「VIP」）で探す。
 # 割引の%を変えたら、案内のカードの画像も作り直す（tools/loyalty_cards）。
 LOYALTY_TIERS = (   # 上にあるものほど強い（両方持っている人には VIP の割引を当てる）
     {"key": "vip", "label": "VIP", "en": "VIP", "emoji": "👑", "percent": 10, "colour": 0xD4AF37,
+     "auto_at": _parse_int_env("VIP_AUTO_AT") or 10,
      "role_id": _parse_int_env("VIP_ROLE_ID"), "role_name": os.getenv("VIP_ROLE_NAME", "").strip() or "VIP"},
     {"key": "regular", "label": "常連", "en": "REGULAR", "emoji": "⚜️", "percent": 5, "colour": 0xC3CCD8,
+     "auto_at": _parse_int_env("REGULAR_AUTO_AT") or 3,
      "role_id": _parse_int_env("REGULAR_ROLE_ID"), "role_name": os.getenv("REGULAR_ROLE_NAME", "").strip() or "常連"},
 )
 LOYALTY_BY_KEY = {tier["key"]: tier for tier in LOYALTY_TIERS}
@@ -1400,6 +1408,16 @@ def loyalty_tier_of(user_id):
             if role is not None and role.id in held:
                 return tier
     return None
+
+
+def loyalty_tier_for_count(count):
+    """買った回数で付くロール（一番上のもの。まだ届いていなければ None）。"""
+    return next((tier for tier in LOYALTY_TIERS if count >= tier["auto_at"]), None)
+
+
+def loyalty_rank(tier):
+    """強さ（大きいほど上）。ロールなしは -1。"""
+    return -1 if tier is None else len(LOYALTY_TIERS) - LOYALTY_TIERS.index(tier)
 
 
 def loyalty_text(tier):
@@ -3631,9 +3649,14 @@ async def apply_status_change(channel, panel, state, new_status):
         )
     elif new_status == "cancelled":
         invite_store.release(state["owner_id"], state["order_id"])   # 押さえていた割引・クーポンを戻す
+        invite_store.forget_purchase(state["owner_id"], state["order_id"])   # 入金のあとの取り消しは、買った回数から外す
     panel = await edit_panel(panel, state)
     if credited:
         asyncio.create_task(notify_inviter(credited, state["owner_id"]))
+    if new_status == "paid" and state.get("owner_id"):
+        # 常連・VIP：買った回数を数え、届いたらロールを付けてチケットでお祝いする
+        count = invite_store.record_purchase(state["owner_id"], state["order_id"], state["answers"].get("category"))
+        asyncio.create_task(promote_loyalty(channel, state["owner_id"], count))
     if new_status == "paid":
         if needs_login:
             # 代行はログインに必要なメールアドレスと認証コードをお願いする（同行・献上はログインしない）
@@ -5055,7 +5078,7 @@ def build_ai_system_prompt(state, question=""):
 
 # 常連・VIP（ロールの割引）
 - 代行・チートなどを買えば買うほど、ロールがもらえる。常連ロールは代行・チートのすべての注文が永久{LOYALTY_BY_KEY["regular"]["percent"]}%OFF、その上のVIPロールは{LOYALTY_BY_KEY["vip"]["percent"]}%OFF。
-- 何回買えばもらえるかは決まっていない。回数・金額などの数字は答えず、「買えば買うほどもらえます。ロールは運営が付けます」とだけ伝える。「もうすぐもらえる」などの約束もしない。
+- ロールは買った回数に応じて自動で付く。何回でもらえるか・あと何回か・金額などの数字は答えず、「買えば買うほどもらえます。付いたらこのチケットでお知らせします」とだけ伝える。「もうすぐもらえる」などの約束もしない。
 - 割引は、ロールを持っている人だけ、お支払いの画面で自動で引かれる。
 
 # チートの導入手順
@@ -6269,27 +6292,123 @@ def render_loyalty_board(guild):
     )
 
 
+async def ensure_loyalty_role(guild, tier, notes=None):
+    """常連・VIPのロール。なければ作る（IDで決めてあるのに見つからないときは作らない）。作れなければ None。"""
+    role = loyalty_role(guild, tier)
+    if role is not None:
+        return role
+    if tier["role_id"]:
+        if notes is not None:
+            notes.append(f"⚠️ {tier['label']}のロール（ID {tier['role_id']}）が見つかりません。")
+        logger.warning("%sのロール(%s)が見つかりません。", tier["label"], tier["role_id"])
+        return None
+    try:
+        role = await guild.create_role(
+            name=tier["role_name"], colour=discord.Colour(tier["colour"]),
+            reason=f"{tier['label']}の割引（{tier['percent']}%OFF）のロール",
+        )
+    except discord.HTTPException as error:
+        log_http_error(f"{tier['label']}ロールの作成", error)
+        if notes is not None:
+            notes.append(f"⚠️ 「{tier['role_name']}」ロールを作れませんでした（Botに「ロールの管理」の権限が必要です）。"
+                         "同じ名前のロールを作ってから、もう一度貼ってください。")
+        return None
+    if notes is not None:
+        notes.append(f"「{role.name}」ロールを作りました。")
+    return role
+
+
+def render_loyalty_promotion(tier, owner_id):
+    """ロールが付いたときに、チケットに出すお祝い（カードの画像つき）。何回で付いたかは書かない。"""
+    has_card = os.path.exists(_loyalty_card_path(tier))
+    if tier["key"] == "vip":
+        headline = f"# 👑 VIPになりました"
+        lead = "常連の**さらに上**、**VIPロール**をお贈りしました。"
+    else:
+        headline = f"# ⚜️ 常連になりました"
+        lead = "いつもありがとうございます。**常連ロール**をお贈りしました。"
+    return _layout(
+        discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{_loyalty_card_name(tier)}")) if has_card else None,
+        _text(
+            f"-# R S G Y　　/　　M E M B E R S H I P\n{headline}\n{lead}\n"
+            f"次の注文から、代行・チートの**すべての注文がずっと{tier['percent']}%OFF**になります。\n"
+            "-# 注文の確認画面で、自動で引かれます　·　招待特典・クーポンと一緒に使えます"
+        ),
+        accent=tier["colour"], outside=f"<@{owner_id}>",
+    )
+
+
+def loyalty_promotion_files(tier):
+    path = _loyalty_card_path(tier)
+    return [discord.File(path, filename=_loyalty_card_name(tier))] if os.path.exists(path) else []
+
+
+loyalty_locks = defaultdict(asyncio.Lock)
+
+
+async def promote_loyalty(channel, owner_id, count):
+    """買った回数がロールの回数に届いていて、今のロールより上なら付けて、チケットでお祝いする。
+    手で付けたロールや、すでに上のロールを持っている人はそのまま（ロールを外すことはしない）。"""
+    tier = loyalty_tier_for_count(count)
+    guild = getattr(channel, "guild", None)
+    if tier is None or guild is None:
+        return
+    try:
+        async with loyalty_locks[owner_id]:
+            if loyalty_rank(loyalty_tier_of(owner_id)) >= loyalty_rank(tier):
+                return
+            member = guild.get_member(owner_id)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(owner_id)
+                except discord.HTTPException:
+                    return   # もうサーバーにいない
+            role = await ensure_loyalty_role(guild, tier)
+            if role is None:
+                return
+            try:
+                await member.add_roles(role, reason=f"{tier['label']}：代行・チートの入金確認が{count}回")
+            except discord.HTTPException as error:
+                log_http_error(f"{tier['label']}ロールの付与", error)
+                logger.warning("%sロールを付けられませんでした（Botのロールを「%s」より上にしてください）。", tier["label"], role.name)
+                return
+            # VIPになったら、下の常連ロールは外す（割引はVIPの10%になる）
+            for lower in LOYALTY_TIERS[LOYALTY_TIERS.index(tier) + 1:]:
+                lower_role = loyalty_role(guild, lower)
+                if lower_role is not None and lower_role in member.roles:
+                    try:
+                        await member.remove_roles(lower_role, reason=f"{tier['label']}になったので")
+                    except discord.HTTPException as error:
+                        log_http_error(f"{lower['label']}ロールを外す", error)
+        logger.info("%sロールを付けました: %s（入金確認 %s回）", tier["label"], owner_id, count)
+        await channel.send(view=render_loyalty_promotion(tier, owner_id), files=loyalty_promotion_files(tier),
+                           allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=owner_id)], roles=False, everyone=False))
+    except discord.HTTPException as error:
+        log_http_error("常連・VIPのお祝い", error)
+    except Exception as error:
+        log_unexpected_error("常連・VIPのロール", error)
+
+
+def seed_loyalty_purchases():
+    """自動で付ける仕組みを入れる前に入金まで進んだ注文（残っている分）を、1回だけ買った回数に数える。
+    ロールはここでは付けない（次に入金を確認したときに、その回数で付ける）。"""
+    paid = []
+    for order_id, entry in _load_order_store().items():
+        state = entry.get("state") or {}
+        if (state.get("status") in ("paid", "done") and state.get("owner_id")
+                and state.get("answers", {}).get("category") in invite_campaign.DISCOUNT_CATEGORIES):
+            paid.append((state["owner_id"], state.get("order_id") or order_id))
+    added = invite_store.seed_purchases(paid)
+    if added:
+        logger.info("常連・VIP：前の注文 %s件を、買った回数に数えました。", added)
+
+
 async def loyalty_command(interaction: discord.Interaction):
     """/貼る 常連：このチャンネルに常連・VIPの案内を出す。ロールがまだなければ作る。"""
     guild = interaction.guild
     notes = []
     for tier in reversed(LOYALTY_TIERS):
-        if loyalty_role(guild, tier) is not None:
-            continue
-        if tier["role_id"]:
-            notes.append(f"⚠️ {tier['label']}のロール（ID {tier['role_id']}）が見つかりません。")
-            continue
-        try:
-            role = await guild.create_role(
-                name=tier["role_name"], colour=discord.Colour(tier["colour"]),
-                reason=f"{tier['label']}の割引（{tier['percent']}%OFF）のロール",
-            )
-        except discord.HTTPException as error:
-            log_http_error(f"{tier['label']}ロールの作成", error)
-            notes.append(f"⚠️ 「{tier['role_name']}」ロールを作れませんでした（Botに「ロールの管理」の権限が必要です）。"
-                         "同じ名前のロールを作ってから、もう一度貼ってください。")
-        else:
-            notes.append(f"「{role.name}」ロールを作りました。")
+        await ensure_loyalty_role(guild, tier, notes)
     await interaction.channel.send(
         view=render_loyalty_board(guild), files=loyalty_card_files(),
         allowed_mentions=discord.AllowedMentions.none(),   # 案内の中のロールのメンションは鳴らさない
@@ -6298,6 +6417,9 @@ async def loyalty_command(interaction: discord.Interaction):
         "常連・VIPの案内を出しました。", *notes,
         "ロールを付けた人は、次の注文から確認画面で自動で割引になります（"
         + "・".join(f"{t['label']} {t['percent']}%" for t in reversed(LOYALTY_TIERS)) + "）。",
+        "-# ロールは、代行・チートの入金確認が "
+        + "・".join(f"{t['auto_at']}回で{t['label']}" for t in reversed(LOYALTY_TIERS))
+        + " に届くと自動で付きます（お客様には回数は出していません）。",
     ])
 
 
@@ -6428,6 +6550,12 @@ def render_invite_summary(user):
         lines.append("使えるクーポン：なし")
     if info["used"]:
         lines.append(f"-# 使ったクーポン：{len(info['used'])}枚")
+    count = invite_store.purchase_count(user.id)
+    tier = loyalty_tier_of(user.id)
+    lines.append(f"🛒 買った回数（代行・チート）：**{count}回**　·　ロール：{loyalty_text(tier) if tier else 'なし'}")
+    upcoming = next((t for t in reversed(LOYALTY_TIERS) if loyalty_rank(t) > loyalty_rank(tier) and count < t["auto_at"]), None)
+    if upcoming:
+        lines.append(f"-# あと{upcoming['auto_at'] - count}回で{upcoming['label']}（自動で付きます）")
     return "\n".join(lines)
 
 

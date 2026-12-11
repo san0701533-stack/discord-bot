@@ -15,6 +15,8 @@ Discord とのやり取り（招待の数え方・画面・DM）は main.py が�
   referrals : {参加した人のID: {"inviter_id", "code", "guild_id", "joined_at", "manual",
                                "discount_order", "discount_used_at", "bought_at", "bought_order"}}
   coupons   : {持ち主のID: [{"id", "percent", "milestone", "reason", "created", "order_id", "used_at"}]}
+  purchases : {お客様のID: [入金を確認した注文ID（代行・チート）]}（常連・VIPのロールを自動で付けるために数える）
+  purchases_seeded : purchases を、これを入れる前の注文の記録から数え終えたか
   ID はJSONのキーになるので文字列で持つ。
 """
 
@@ -90,7 +92,7 @@ class InviteStore:
             except (OSError, ValueError) as error:
                 logger.error("招待の記録の読み込みに失敗しました: %s", error)
                 self._data = {}
-            for key in ("links", "referrals", "coupons"):
+            for key in ("links", "referrals", "coupons", "purchases"):
                 self._data.setdefault(key, {})
         return self._data
 
@@ -292,6 +294,42 @@ class InviteStore:
         }
         self.data["coupons"].setdefault(str(user_id), []).append(coupon)
         return coupon
+
+    # ---- 買った回数（常連・VIPのロールを自動で付けるため） ----
+
+    def purchase_count(self, user_id):
+        return len(self.data["purchases"].get(str(user_id), []))
+
+    def record_purchase(self, user_id, order_id, category):
+        """入金を確認した注文を数える（代行・チートだけ。同じ注文は1回だけ）。数えたあとの回数を返す。"""
+        if category not in DISCOUNT_CATEGORIES:
+            return self.purchase_count(user_id)
+        orders = self.data["purchases"].setdefault(str(user_id), [])
+        if order_id not in orders:
+            orders.append(order_id)
+            self.save()
+        return len(orders)
+
+    def forget_purchase(self, user_id, order_id):
+        """入金のあとで取り消された注文を、買った回数から外す（付けたロールはそのまま）。"""
+        orders = self.data["purchases"].get(str(user_id), [])
+        if order_id in orders:
+            orders.remove(order_id)
+            self.save()
+
+    def seed_purchases(self, paid_orders):
+        """これを入れる前に入金まで進んだ注文を、1回だけ数えに入れる。paid_orders は (お客様のID, 注文ID) の並び。"""
+        if self.data.get("purchases_seeded"):
+            return 0
+        added = 0
+        for user_id, order_id in paid_orders:
+            orders = self.data["purchases"].setdefault(str(user_id), [])
+            if order_id not in orders:
+                orders.append(order_id)
+                added += 1
+        self.data["purchases_seeded"] = True
+        self.save()
+        return added
 
     # ---- まとめ（クーポンを見る画面などで使う） ----
 
