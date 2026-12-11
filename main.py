@@ -6131,7 +6131,7 @@ def render_coupon_panel(guild_id):
         _head(
             "-# R S G Y　　/　　C O U P O N",
             "# 🎟️ クーポン・招待の確認",
-            "ボタンを押すと、**あなただけに**クーポンと招待の成績が表示されます。",
+            "ボタンを押すと、**あなただけに**持っているクーポン（枚数・一覧）と招待の成績が表示されます。",
         ),
         _sep(),
         _icon_section(
@@ -6158,14 +6158,36 @@ def _coupon_state_text(coupon):
     return "🎟️ **使えます**"
 
 
+def _coupon_source(coupon):
+    """どうやってもらったクーポンか。"""
+    if coupon.get("milestone"):
+        return f"👥 招待 {coupon['milestone']}人達成"
+    reason = (coupon.get("reason") or "").strip()
+    return "🎁 運営からのプレゼント" if reason in ("", "スタッフから") else f"🎁 {reason}"
+
+
 def render_coupon_view(user):
-    """押した人にだけ見せる、招待のロードマップとクーポン（B：ロードマップ型）。"""
+    """押した人にだけ見せる、持っているクーポン（枚数と一覧）と招待のロードマップ。"""
     release_stale_discounts(user.id)
     info = invite_store.summary(user.id)
     bought = info["bought"]
     upcoming = info["next"]
     coupons = invite_store.coupons_of(user.id)
     by_milestone = {c.get("milestone"): c for c in coupons if c.get("milestone")}
+    unused = sorted((c for c in coupons if not c.get("used_at")), key=lambda c: (-c["percent"], c["created"]))
+    ready = [c for c in unused if not c.get("order_id")]
+    pending = [c for c in unused if c.get("order_id")]
+    used = [c for c in coupons if c.get("used_at")]
+
+    # 持っているクーポン（招待でもらったもの・運営から渡したもの、全部）
+    if unused:
+        wallet = "\n".join(f"**{c['percent']}%OFF**　{_coupon_source(c)}　→　{_coupon_state_text(c)}" for c in unused)
+    else:
+        wallet = "-# まだクーポンはありません。友達を招待すると、ここに増えていきます"
+    sub = []
+    if pending:
+        sub.append(f"注文で使う予定 {len(pending)}枚")
+    sub.append(f"使用済み {len(used)}枚")
 
     lines = []
     for _, need, percent in INVITE_MILESTONES:
@@ -6182,26 +6204,24 @@ def render_coupon_view(user):
         else:
             lines.append(f"🔒　{need}人　{percent}%OFF{fire}")
 
-    # 目標とは別にもらったクーポン（スタッフから渡したものなど）
-    extra = [c for c in coupons if not c.get("milestone") and not c.get("used_at")]
-    extra_text = ""
-    if extra:
-        extra_text = "\n### 🎟️ ほかのクーポン\n" + "\n".join(
-            f"**{c['percent']}%OFF**　{c.get('reason') or ''}　→　{_coupon_state_text(c)}" for c in extra)
-
     items = [
         _head(
-            "-# R S G Y　　/　　R O A D M A P",
-            "# 🗺️ 招待ロードマップ",
+            "-# R S G Y　　/　　M Y　C O U P O N S",
+            "# 🎟️ マイクーポン",
             f"-# {user.display_name} さん専用の画面です（ほかの人には見えません）",
         ),
+        _sep(),
+        _icon_section(
+            f"-# 使えるクーポン\n# {len(ready)}枚\n-# " + "　·　".join(sub),
+            "ticket",
+        ),
+        _text(f"### 持っているクーポン（{len(unused)}枚）\n{wallet}"),
         _sep(),
         _icon_section(
             f"-# 買ってくれた友達\n# {bought}人\n-# 招待で入った友達は {info['joined']}人",
             "duo",
         ),
-        _sep(),
-        _text("\n".join(lines) + extra_text),
+        _text("### 🗺️ 招待ロードマップ\n" + "\n".join(lines)),
     ]
     if invite_store.referral_discount_available(user.id):
         items += [_sep(), _text(
@@ -6215,10 +6235,10 @@ def render_coupon_view(user):
             "-# 注文の確認画面で自動で引かれます（クーポンと一緒に使えます）"
         )]
     items.append(_sep())
-    if info["joined"] == 0:
+    if info["joined"] == 0 and not unused:
         items.append(_text("-# まだ招待した友達はいません。下のボタンで招待リンクを作って、友達に送ってみてください"))
     else:
-        items.append(_text("-# 🎟️ のクーポンは、注文の確認画面の「クーポンを使う」から選べます"))
+        items.append(_text("-# クーポンは、注文の確認画面の「クーポンを使う」から選べます（1回の注文で1枚）"))
     items.append(_row(
         discord.ui.Button(label="自分の招待リンク", emoji="🔗", style=discord.ButtonStyle.success,
                           custom_id=INVITE_CREATE_ID),
