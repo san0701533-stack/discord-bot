@@ -5889,7 +5889,8 @@ def render_trophy_board(guild_id):
 BSRE_PRICE = cheat_guide.PRODUCTS["bs"]["price"]   # 証明書込みの料金（チケットと同じ）
 BSRE_VIDEO_PATH = os.path.join(BASE_DIR, "assets", "bsre_video.mp4")   # bsre の避け動画（案内の中に出す）
 BSRE_VIDEO_FILENAME = "bsre_video.mp4"
-BSRE_STATUS = "アップデート中"                    # 状態の表示（例："現在アップデート中"。空にすると出さない）
+BSRE_STATUS = "最新版対応・もう使えます"          # 状態の表示（例："アップデート中"。空にすると出さない）
+BSRE_STATUS_EMOJI = "✨"                         # 状態の前の絵文字（アップデート中なら "🔧"）
 PRICE_BOARD_COLOR_CHEAT = 0x7C3AED    # チートの枠（バイオレット）
 
 
@@ -5901,7 +5902,7 @@ def bsre_video_files():
 
 
 def render_bsre_board(guild_id):
-    status = f"\n-# 🔧 **{BSRE_STATUS}**" if BSRE_STATUS else ""
+    status = f"\n-# {BSRE_STATUS_EMOJI} **{BSRE_STATUS}**" if BSRE_STATUS else ""
     video = None
     if os.path.exists(BSRE_VIDEO_PATH):
         video = discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{BSRE_VIDEO_FILENAME}"))
