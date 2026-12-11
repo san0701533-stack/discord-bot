@@ -1372,7 +1372,7 @@ def cheat_fixed_price(state):
 
 # ---- 常連・VIP（ロールを持っている人は、代行・チートがずっと割引） ----
 # ロールは、代行・チートの入金を確認した回数が auto_at に届いたら自動で付く（運営が手で付けてもよい）。
-# 何回で付くかは、お客様には出さない（案内・AIは「買えば買うほどもらえる」とだけ言う）。
+# 何回で付くかは、お客様には出さない（案内・AIは「何回も買ってくれた方にロールが付く」とだけ言う）。
 # 回数は環境変数 REGULAR_AUTO_AT・VIP_AUTO_AT でも変えられる。
 # ロールは環境変数 REGULAR_ROLE_ID・VIP_ROLE_ID があればそのID、なければ名前（「常連」「VIP」）で探す。
 # 割引の%を変えたら、案内のカードの画像も作り直す（tools/loyalty_cards）。
@@ -5077,8 +5077,8 @@ def build_ai_system_prompt(state, question=""):
 {price_table_text()}
 
 # 常連・VIP（ロールの割引）
-- 代行・チートなどを買えば買うほど、ロールがもらえる。常連ロールは代行・チートのすべての注文が永久{LOYALTY_BY_KEY["regular"]["percent"]}%OFF、その上のVIPロールは{LOYALTY_BY_KEY["vip"]["percent"]}%OFF。
-- ロールは買った回数に応じて自動で付く。何回でもらえるか・あと何回か・金額などの数字は答えず、「買えば買うほどもらえます。付いたらこのチケットでお知らせします」とだけ伝える。「もうすぐもらえる」などの約束もしない。
+- 代行・チートを何回も買ってくれた方には、ロールが付く。常連ロールは代行・チートのすべての注文が永久{LOYALTY_BY_KEY["regular"]["percent"]}%OFF、その上のVIPロールは{LOYALTY_BY_KEY["vip"]["percent"]}%OFF。
+- ロールは買った回数に応じて自動で付く。何回でもらえるか・あと何回か・金額などの数字は答えず、「何回も買ってくれた方に付きます。付いたらこのチケットでお知らせします」とだけ伝える。「もうすぐもらえる」などの約束もしない。
 - 割引は、ロールを持っている人だけ、お支払いの画面で自動で引かれる。
 
 # チートの導入手順
@@ -6263,7 +6263,7 @@ def _loyalty_tier_box(guild, tier, number):
 
 
 def render_loyalty_board(guild):
-    """常連・VIPの案内（/貼る 常連）。「買えば買うほどもらえる」とだけ書き、何回買ったら付くかの数字は出さない。"""
+    """常連・VIPの案内（/貼る 常連）。「何回も買ってくれた方に付く」とだけ書き、何回買ったら付くかの数字は出さない。"""
     ticket_url = f"https://discord.com/channels/{guild.id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
     regular, vip = LOYALTY_BY_KEY["regular"], LOYALTY_BY_KEY["vip"]
     return _board_view(
@@ -6271,7 +6271,7 @@ def render_loyalty_board(guild):
             _head(
                 "-# R S G Y　　/　　M E M B E R S H I P",
                 "# 常連・VIP 特典",
-                "代行・チートなどを**買えば買うほど**、ロールがもらえます。\n"
+                "代行・チートを**何回も買ってくれた方**には、ロールが付きます。\n"
                 "ロールが付いたその日から、**ずっと割引**。",
             ),
             accent=COLOR_CHAMPAGNE,
