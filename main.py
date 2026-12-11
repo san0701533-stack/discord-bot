@@ -6318,8 +6318,9 @@ async def ensure_loyalty_role(guild, tier, notes=None):
     return role
 
 
-def render_loyalty_promotion(tier, owner_id):
-    """ロールが付いたときに、チケットに出すお祝い（カードの画像つき）。何回で付いたかは書かない。"""
+def render_loyalty_promotion(tier, owner_id, guild_name=None, dm=False):
+    """ロールが付いたときのお祝い（カードの画像つき）。チケットとDMの両方に出す。何回で付いたかは書かない。
+    dm=True のときはメンションを付けず、どのサーバーのロールかを書き添える。"""
     has_card = os.path.exists(_loyalty_card_path(tier))
     if tier["key"] == "vip":
         headline = f"# 👑 VIPになりました"
@@ -6333,8 +6334,9 @@ def render_loyalty_promotion(tier, owner_id):
             f"-# R S G Y　　/　　M E M B E R S H I P\n{headline}\n{lead}\n"
             f"次の注文から、代行・チートの**すべての注文がずっと{tier['percent']}%OFF**になります。\n"
             "-# 注文の確認画面で、自動で引かれます　·　招待特典・クーポンと一緒に使えます"
+            + (f"\n-# {guild_name} のサーバーで付いたロールです" if dm and guild_name else "")
         ),
-        accent=tier["colour"], outside=f"<@{owner_id}>",
+        accent=tier["colour"], outside=None if dm else f"<@{owner_id}>",
     )
 
 
@@ -6381,10 +6383,19 @@ async def promote_loyalty(channel, owner_id, count):
                     except discord.HTTPException as error:
                         log_http_error(f"{lower['label']}ロールを外す", error)
         logger.info("%sロールを付けました: %s（入金確認 %s回）", tier["label"], owner_id, count)
-        await channel.send(view=render_loyalty_promotion(tier, owner_id), files=loyalty_promotion_files(tier),
-                           allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=owner_id)], roles=False, everyone=False))
-    except discord.HTTPException as error:
-        log_http_error("常連・VIPのお祝い", error)
+        # お祝いは、チケットとDMの両方に出す（片方が送れなくても、もう片方は送る）
+        try:
+            await channel.send(view=render_loyalty_promotion(tier, owner_id), files=loyalty_promotion_files(tier),
+                               allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=owner_id)], roles=False, everyone=False))
+        except discord.HTTPException as error:
+            log_http_error("常連・VIPのお祝い（チケット）", error)
+        try:
+            await member.send(view=render_loyalty_promotion(tier, owner_id, guild.name, dm=True),
+                              files=loyalty_promotion_files(tier), allowed_mentions=discord.AllowedMentions.none())
+        except discord.Forbidden:
+            logger.info("常連・VIPのお祝いをDMに送れませんでした（DMを閉じている人）: %s", owner_id)
+        except discord.HTTPException as error:
+            log_http_error("常連・VIPのお祝い（DM）", error)
     except Exception as error:
         log_unexpected_error("常連・VIPのロール", error)
 
