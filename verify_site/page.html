@@ -158,6 +158,15 @@ background:linear-gradient(100deg,rgba(255,255,255,0) 43%,rgba(255,244,214,.045)
 .gloss u{position:absolute;left:-40%;top:-30%;width:180%;height:86%;will-change:transform;
 background:radial-gradient(closest-side,rgba(255,240,206,.1),rgba(255,240,206,0))}
 
+/* 本物の3Dのカード（WebGL。下のスクリプトの G3）が出ている間：CSSのカードは「押すところ」と「アイコン」だけ残して見えなくする */
+#gl{position:absolute;left:50%;top:50%;pointer-events:none;display:none}
+.g3 #gl{display:block}
+.g3 .face{background:none;box-shadow:none}
+.g3 .face::before{display:none}
+.g3 .face>*:not(.who),.g3 .who>div:not(.av),.g3 .halo{opacity:0!important}
+.g3 .av{box-shadow:none}
+.g3 .pulse,.g3 .scan,.g3 .sring,.g3 .wait i,.g3 .trace,.g3 .fp{animation:none!important}
+
 /* ---------- 裏（結果の刻印） ---------- */
 .seal{position:relative;margin-top:3.85em;width:13.4em;height:13.4em;flex:none}
 .seal svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
@@ -313,7 +322,8 @@ let done = false, holding = false, sending = false;
    - 指紋マークを長押しすると、金の光がカードのふちを下から上へ一周し、指紋が金色に読み取られていく
    - 認証できたらカードが裏返って、金の刻印（VERIFIED）が押される。確認中も裏返る（PENDING）
    - できなかったときは裏返らず、表の指紋のところに印が出て、ふちの色が変わる（赤：BAN・エラー／灰：期限切れ・未参加）
-   WebGLは使わない（CSS・SVG・2Dの金の粉だけ）ので、どの端末でも同じように出る。
+   カードは2通りの描き方がある：本物の3D（WebGL。下の G3）と、CSS・SVGだけのもの（3Dが出せない・重い端末用）。
+   どちらも同じ置き方・同じ動きで、押すところはいつもCSSのカード（3Dのときは見えなくしてある）。
    ===================================================================== */
 const dial = $('dial'), card = $('card'), rig = $('rig'), stage = $('stage'), front = $('front'), bface = $('bface'), halo = $('halo'), hot = $('hot'), lit = $('lit');
 const gloss = [...document.querySelectorAll('.gloss')].map(g => [g.querySelector('i'), g.querySelector('u')]);
@@ -375,6 +385,8 @@ const DUST = (() => {
       for (let i = 0; i < n; i++) { const a = Math.random() * 6.283, v = 90 + Math.random() * 560, z = Math.random();
         sparks.push({x: x + Math.cos(a) * 30, y: y + Math.sin(a) * 46, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 120, r: 1 + z * 3.4, life: 0, max: .9 + Math.random() * 1.5}); }
     },
+    spark(x, y) { const a = Math.random() * 6.283, v = 14 + Math.random() * 80;
+      sparks.push({x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 26, r: .45 + Math.random() * 1.2, life: 0, max: .22 + Math.random() * .5}); },
     frame(t, dt, p, cxp, cyp) {
       cx.clearRect(0, 0, W, H); cx.globalCompositeOperation = 'lighter';
       for (const q of parts) {
@@ -395,6 +407,453 @@ const DUST = (() => {
   };
 })();
 
+/* ---------- 本物の3Dのカード（WebGL）。出せない端末・重い端末では、上のCSSのカードをそのまま出す ----------
+   カードの置き方（傾き・裏返し）は下の draw が決めたものをそのまま使い、CSSのカードとぴったり重ねる。
+   CSSのカードは見えなくして「押すところ」と「アイコン」だけ残す（body に g3 が付いている間）。
+   - 面の絵は、CSSのカードの字や線の場所を測って、2枚の絵に描く：色（cC）と材質（cM：赤＝箔、緑＝盛り上がり、青＝光る線）
+   - 光は、暗い部屋に置いた照明（env）がカードに映りこむ計算。箔は金属、地は黒いつや
+   - ふちを回る光・指紋の読み取り・刻印の広がりは、進み具合の数字から その場で描く
+   アドレスの最後に #nogl を付けると使わない、#gl を付けると遅い端末でも使う（確かめる用）。 */
+const G3 = (() => {
+  const api = {on: false, start() {}, frame() {}, kind() {}, stamp() {}, lower() { return false; }, head() { return null; }};
+  const force = /[#&]gl/.test(location.hash);
+  if (/nogl/.test(location.hash) || !window.Path2D) return api;
+  const cv = document.createElement('canvas'); cv.id = 'gl'; cv.setAttribute('aria-hidden', 'true');
+  let gl = null;
+  try {
+    gl = cv.getContext('webgl', {alpha: true, premultipliedAlpha: true, antialias: true, depth: false, stencil: false, failIfMajorPerformanceCaveat: !force});
+    if (gl && !gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT).precision) gl = null;
+  } catch (e) { gl = null; }
+  if (!gl) return api;
+
+  const VS = `attribute vec3 aP, aN, aU;
+uniform mat3 uM; uniform vec3 uTr, uView;
+varying vec3 vW, vN, vU; varying vec2 vL;
+void main(){
+  vec3 p = uM*aP + uTr; vW = p; vN = uM*aN; vU = aU; vL = aP.xy;
+  gl_Position = vec4(p.x*uView.x, -p.y*uView.y, 0., (uView.z - p.z)/uView.z);   // CSSの perspective と同じ見え方
+}`;
+  const FS = `precision highp float;
+uniform sampler2D uC, uMt;
+uniform mat3 uM;
+uniform vec3 uView, uAcc, uTx; uniform vec2 uHd;
+uniform vec4 uSz, uSens, uAv, uSeal, uA, uB, uD, uE;
+varying vec3 vW, vN, vU; varying vec2 vL;
+const vec3 KEY = vec3(-.30, .77, .56), RIM = vec3(.62, .25, -.74);
+float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x*p.y); }
+float n1(float x){ float i = floor(x), f = fract(x); f = f*f*(3. - 2.*f);
+  return mix(fract(sin(i*12.9898)*43758.5453), fract(sin((i + 1.)*12.9898)*43758.5453), f); }
+// 部屋の照明（d：見ている向き。yは上が正、zは手前が正。ro：ぼかし）
+vec3 env(vec3 d, float ro){
+  float f = smoothstep(-.2, .3, d.z), sx = d.x/(length(d.xz) + .0001);
+  float tall = smoothstep(-.7, -.25, d.y)*(1. - smoothstep(.55, .96, d.y))*f;
+  vec3 c = vec3(.014, .012, .010) + vec3(.06, .054, .046)*smoothstep(-.3, 1., d.y);
+  c += vec3(1., .95, .86)*2.3*smoothstep(.80 - ro*.25, .97, dot(d, KEY));                                   // 上からの大きな明かり
+  c += vec3(1., .97, .92)*2.6*tall*(1. - smoothstep(.02 + ro*.06, .05 + ro*.34, abs(sx + .36)));            // 左の細長い明かり
+  c += vec3(1., .84, .6)*1.5*tall*(1. - smoothstep(.03 + ro*.06, .08 + ro*.34, abs(sx - .44)));            // 右の細長い明かり
+  c += vec3(1., .93, .8)*1.5*tall*(1. - smoothstep(.012 + ro*.05, .04 + ro*.3, abs(sx - uD.z)));           // ゆっくり横切る明かり
+  c += vec3(.7, .8, 1.)*1.2*smoothstep(.7 - ro*.2, .95, dot(d, RIM));                                      // うしろからの明かり
+  c += vec3(1., .7, .34)*(.05 + uB.y*.9)*smoothstep(0., .8, -d.y);                                        // 下からの金の光（長押しで強くなる）
+  return c;
+}
+float sdRR(vec2 p){ vec2 q = abs(p) - uSz.xy + uSz.z; return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - uSz.z; }
+float perim(vec2 p){                                 // ふちに沿った位置（下のまん中が0、上のまん中が1）
+  float a = uSz.x - uSz.z, b = uSz.y - uSz.z, r = uSz.z, x = abs(p.x), q = 1.5708*r, s;
+  if (x < a) s = p.y > 0. ? x : 2.*a + 2.*b + 2.*q - x;
+  else if (p.y > b) s = a + r*atan(x - a, p.y - b);
+  else if (p.y < -b) s = a + q + 2.*b + r*atan(-p.y - b, x - a);
+  else s = a + q + b - p.y;
+  return s/(2.*a + 2.*b + 2.*q);
+}
+vec3 tone(vec3 c){ c = c*(2.51*c + .03)/(c*(2.43*c + .59) + .14); return sqrt(clamp(c, 0., 1.)); }
+void main(){
+  vec3 V = normalize(vec3(0., 0., uView.z) - vW), N = normalize(vN), col, em = vec3(0.), gls = vec3(0.);
+  float edge = step(1.5, vU.z), back = step(.5, vU.z)*(1. - edge), sg = 1. - 2.*back, hole = 0.;
+  float pp = uA.x, sd = sdRR(vL), sp = perim(vL);
+  float lon = max(uA.w, (1. - smoothstep(pp - .004, pp + .003, sp))*step(.001, pp));          // ふちの光が ついているところ
+  float hx = length(vec2(abs(vL.x), vL.y) - uHd)/(uSz.w*.5), hd = exp(-hx*hx)*uA.y*step(.001, pp);   // 光の先頭（丸く光る）
+  if (edge > .5) {                                   // カードの厚み（金のふち）
+    vec3 R = reflect(-V, N); R.y = -R.y;
+    col = vec3(1., .76, .40)*(env(R, .2)*1.1 + .09);
+    em = uAcc*lon*1.2 + vec3(1., .95, .85)*hd*6.;
+  } else {
+    vec2 f = vU.xy*uSz.xy*2., uv = vU.xy, q = f - uSeal.xy;      // f：面の上の位置（px。左上が0）
+    float ql = length(q), qu = ql/uSeal.z;
+    mat2 rm = mat2(1., 0., 0., 1.);
+    if (back > .5 && qu > 76. && qu < 110.) {        // 裏の刻印の輪の文字は、ゆっくり回る
+      float a = -uB.x*.1366, c = cos(a), s = sin(a); rm = mat2(c, s, -s, c); uv = (uSeal.xy + rm*q)/(uSz.xy*2.);
+    }
+    vec2 au = vec2((clamp(uv.x, .004, .996) + back)*.5, uv.y);
+    vec4 C = texture2D(uC, au, uTx.z), Mt = texture2D(uMt, au, uTx.z);
+    vec2 g = vec2(texture2D(uMt, au + vec2(uTx.x, 0.), 1.).g - texture2D(uMt, au - vec2(uTx.x, 0.), 1.).g,
+                  texture2D(uMt, au + vec2(0., uTx.y), 1.).g - texture2D(uMt, au - vec2(0., uTx.y), 1.).g)*rm;
+    float rv = uD.x;
+    if (back > .5) {                                 // 裏の刷りは、刻印を押したところから広がって出る（先頭は熱で光る）
+      float fr = uB.z*uSz.y*1.8, fx = (ql - fr + uSz.w*.8)/(uSz.w*.6);
+      rv = 1. - smoothstep(fr - uSz.w*2.5, fr, ql);
+      em += vec3(1., .74, .36)*exp(-fx*fx)*step(.001, uB.z)*(1. - smoothstep(.7, 1., uB.z))*2.;
+    }
+    C *= rv; Mt.rb *= rv; g *= rv;
+    vec3 n = vec3(-g.x*sg, -g.y, 0.)*uE.w + vec3(0., 0., sg);                          // 箔の盛り上がり
+    float dgl = smoothstep(.82, 1., fract(dot(f, vec2(.899, .438))/(uSz.w*.3)));       // ななめの細い線
+    n.y += ((n1(f.y*1.1 + 3.) - .5) + (n1(f.y*.37) - .5)*.7)*.018*(1. - Mt.r);         // 横のヘアライン
+    vec2 sq = f - uSens.xy; float sl = length(sq), sr = sl/uSens.w;
+    float inC = (1. - back)*(1. - smoothstep(uSens.w - .7, uSens.w + .7, sl));
+    n.xy -= sq/(sl + .001)*smoothstep(.74, 1., sr)*(.5 + uA.y*.25)*inC;                // 指紋のところは へこんだボタン（ふちだけ斜め）
+    vec3 Nw = normalize(uM*n), R = reflect(-V, Nw); R.y = -R.y;
+    float fres = .04 + .96*pow(1. - max(dot(Nw, V), 0.), 5.);
+    vec3 ic = C.a > .004 ? C.rgb/C.a : vec3(0.); ic *= ic;
+    vec3 eS = env(R, .1);
+    col = mix(vec3(.012, .0105, .009)*(1. + dgl*.8), ic, C.a*(1. - Mt.r))*(.8 + .35*max(dot(vec3(Nw.x, -Nw.y, Nw.z), KEY), 0.)) + eS*fres*.8;   // 黒い地＋刷った字
+    if (Mt.r > .004) col = mix(col, ic*(eS + .34), Mt.r);                  // 箔（金属）
+    if (back > .5 && qu < 66.) {                     // 刻印のまん中は、傾けると色が変わる（ホログラム）
+      float th = dot(Nw.xy, vec2(1.9, 1.3)) + atan(q.y, q.x)*.3183 + qu*.004;
+      vec3 hc = mix(vec3(1., .8, .48), .5 + .5*cos(6.2832*(th + vec3(0., .33, .67))), .55);
+      col += hc*uSeal.w*rv*(1. - smoothstep(50., 64., qu))*(.02 + min(dot(eS, vec3(.11)), .17))*(1. - Mt.r);
+    }
+    float fl;
+    if (back < .5) {
+      float fy = uSens.y + uSz.w*(1.85 - uE.x*3.7);                                    // 指紋は下から金色になる
+      fl = max(max(smoothstep(fy - 1., fy + 1., f.y)*step(.001, uE.x), uE.y), (1. - smoothstep(uB.w*uSens.w - 3., uB.w*uSens.w, sl))*step(.001, uB.w));
+      float ang = fract(atan(sq.x, -sq.y)/6.2832 + 1.), lw = uSz.w*.094;
+      float arc = mix((1. - smoothstep(pp - .006, pp, ang))*step(.001, pp), step(fract(ang - uB.x/.9), .225), uA.z);
+      em += uAcc*(1. - smoothstep(lw - .6, lw + .6, abs(sl - uSens.z)))*arc*2.4;       // 指紋のまわりの輪
+      float ys = uSens.y + sin(uB.x*3.49)*uSz.w*1.95;
+      em += vec3(1., .93, .78)*(1. - smoothstep(.5, 1.6, abs(f.y - ys)))*(1. - smoothstep(uSens.w*.5, uSens.w*.8, abs(sq.x)))*inC*uA.y*2.2;   // 読み取りの線
+      for (int i = 0; i < 2; i++) {                  // さわっていない間の 広がる輪
+        float ph = fract(uB.x/2.8 + float(i)*.5);
+        em += uAcc*(1. - smoothstep(.3, 1.2, abs(sl - uSens.w*(1. + .5*ph))))*(1. - ph)*.55*uE.z;
+      }
+      em += vec3(1., .7, .34)*inC*smoothstep(.25, 1., sr)*uA.y*.1;
+      hole = (1. - smoothstep(uAv.z - .8, uAv.z + .8, length(f - uAv.xy)))*uAv.w;      // アイコンのところは 穴をあけて、下のCSSのアイコンを見せる
+      if (hole > .001) gls = env(R, .1)*fres*.55;
+    } else fl = rv*mix(1., .3 + .7*(.5 + .5*sin(uB.x*5.2 - f.x/uSz.w*1.4)), step(uSeal.y + uSeal.z*80., f.y));
+    em += uAcc*Mt.b*fl*2.3;                                                             // 光る線（指紋・印）
+    float ln = 1. - smoothstep(.4, 1.3, abs(sd + 2.1));
+    em += uAcc*lon*(ln*1.5 + exp(sd/(uSz.w*.7))*.1) + vec3(1., .95, .85)*hd*(ln*4. + .9);   // ふちを回る光
+  }
+  col += em;
+  if (uD.y > .5) { gl_FragColor = vec4(max(mix(col, gls, hole) - 1., 0.)*.4, 1.); return; }   // にじむ光のもと（とても明るいところだけ）
+  col = tone(col) + (h21(gl_FragCoord.xy) - .5)/255.; gls = tone(gls);
+  gl_FragColor = vec4(mix(col, gls, hole), mix(1., max(gls.r, max(gls.g, gls.b)), hole));
+}`;
+  const QV = `attribute vec2 aP; varying vec2 vUv; void main(){ vUv = aP*.5 + .5; gl_Position = vec4(aP, 0., 1.); }`;
+  const QB = `precision mediump float; uniform sampler2D uS; uniform vec2 uDir; varying vec2 vUv;
+void main(){ vec3 c = texture2D(uS, vUv).rgb*.227;
+  c += (texture2D(uS, vUv + uDir*1.385).rgb + texture2D(uS, vUv - uDir*1.385).rgb)*.316;
+  c += (texture2D(uS, vUv + uDir*3.231).rgb + texture2D(uS, vUv - uDir*3.231).rgb)*.0703;
+  gl_FragColor = vec4(c, 1.); }`;
+  const QC = `precision mediump float; uniform sampler2D uS; uniform float uGain; varying vec2 vUv;
+void main(){ vec2 e = smoothstep(0., .12, vUv)*(1. - smoothstep(.88, 1., vUv)); vec3 c = texture2D(uS, vUv).rgb*uGain*e.x*e.y;
+  gl_FragColor = vec4(c, max(c.r, max(c.g, c.b))); }`;
+
+  const TAU = Math.PI*2;
+  const GLOW = {ok: [1, .8, .47], hold: [1, .7, .4], banned: [1, .27, .2], error: [1, .27, .2], no_member: [.55, .52, .47], expired: [.55, .52, .47]};
+  const S = {send: 0, lit: 0, idle: 1, ink: 1, dip: 0, markAt: 0, stAt: 0, glow: GLOW.ok};
+  const cC = document.createElement('canvas'), cM = document.createElement('canvas');
+  let level = 2, W = 0, H = 0, em = 1, TW = 0, TH = 0, CW = 0, CH = 0, nV = 0, bw = 0, bh = 0, geo = null, mat = null;
+  let pg, pb, pc, vb, qb, tC, tM, fbo = [], c, m, face, ACS = '', ACC = '', backKind = '', STAR, ARROW, FP, rt = 0;
+
+  function mk(vs, fs) {
+    const p = gl.createProgram();
+    for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+      gl.attachShader(p, sh);
+    }
+    ['aP', 'aN', 'aU'].forEach((n, i) => gl.bindAttribLocation(p, i, n));
+    gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
+    return {p, u};
+  }
+  function tex(unit, w, h, mip) {
+    const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (mip) { const x = gl.getExtension('EXT_texture_filter_anisotropic'); if (x) gl.texParameterf(gl.TEXTURE_2D, x.TEXTURE_MAX_ANISOTROPY_EXT, 4); }
+    return t;
+  }
+  // カードの形：表・裏・厚み（角は面取り）
+  function build() {
+    const hw = W/2, hh = H/2, r = Math.min(parseFloat(getComputedStyle(front).borderTopLeftRadius) || em*1.5, hw*.5), z = Math.max(2, W*.011), ch = Math.min(1.3, z*.5), v = [];
+    const loop = ins => { const o = [], a = hw - r, b = hh - r;
+      [[a, b], [-a, b], [-a, -b], [a, -b]].forEach(([x0, y0], k) => { for (let i = 0; i <= 9; i++) { const t = (k + i/9)*Math.PI/2, x = Math.cos(t), y = Math.sin(t); o.push([x0 + x*(r - ins), y0 + y*(r - ins), x, y]); } });
+      return o; };
+    const put = (p, n, kd) => v.push(p[0], p[1], p[2], n[0], n[1], n[2], kd === 1 ? .5 - p[0]/W : p[0]/W + .5, p[1]/H + .5, kd);
+    const tri = (a, b, d, na, nb, nd, kd) => {       // 向きをそろえる（表から見て同じ回り方）
+      const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+      const s = (uy*vz - uz*vy)*na[0] + (uz*vx - ux*vz)*na[1] + (ux*vy - uy*vx)*na[2];
+      put(a, na, kd); if (s >= 0) { put(b, nb, kd); put(d, nd, kd); } else { put(d, nd, kd); put(b, nb, kd); }
+    };
+    const I = loop(ch), O = loop(0), n = I.length, h = Math.SQRT1_2, e = z - ch;
+    for (const s of [1, -1]) for (let i = 0; i < n; i++) {
+      const a = I[i], b = I[(i + 1) % n], p = O[i], q = O[(i + 1) % n], fn = [0, 0, s], kd = s > 0 ? 0 : 1, na = [a[2]*h, a[3]*h, s*h], nb = [b[2]*h, b[3]*h, s*h];
+      tri([0, 0, z*s], [a[0], a[1], z*s], [b[0], b[1], z*s], fn, fn, fn, kd);
+      tri([a[0], a[1], z*s], [p[0], p[1], e*s], [q[0], q[1], e*s], na, na, nb, 2); tri([a[0], a[1], z*s], [q[0], q[1], e*s], [b[0], b[1], z*s], na, nb, nb, 2);
+    }
+    for (let i = 0; i < n; i++) { const p = O[i], q = O[(i + 1) % n], np = [p[2], p[3], 0], nq = [q[2], q[3], 0];
+      tri([p[0], p[1], e], [q[0], q[1], e], [q[0], q[1], -e], np, nq, nq, 2); tri([p[0], p[1], e], [q[0], q[1], -e], [p[0], p[1], -e], np, nq, np, 2); }
+    nV = v.length/9; gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+    geo = {hw, hh, r, z};
+    gl.useProgram(pg.p); gl.uniform3f(pg.u.uView, 2/CW, 2/CH, W*3.1); gl.uniform4f(pg.u.uSz, hw, hh, r, em); gl.uniform3f(pg.u.uTx, .75/W, 1.5/H, -.6);
+  }
+  // 大きさを合わせる（カードの大きさ・画面の細かさ）。面の絵を描き直す必要があれば true
+  function size() {
+    const cs = getComputedStyle(rig); W = parseFloat(cs.width); H = parseFloat(cs.height); if (!(W > 40 && H > 40)) return null;
+    em = W/20; CW = Math.round(W*1.7); CH = Math.round(H*1.45);
+    let sc = Math.min(Math.max(1.5, devicePixelRatio || 1), 2.5, Math.sqrt(2.4e6/(CW*CH))); if (level < 2) sc = Math.min(sc, 1.5);     // 描く細かさ（重いときは下げる）
+    cv.style.cssText = `width:${CW}px;height:${CH}px;margin:${-CH/2}px 0 0 ${-CW/2}px`;
+    cv.width = Math.round(CW*sc); cv.height = Math.round(CH*sc);
+    const tw = W*sc > 600 ? 1024 : 512, re = tw !== TW;
+    if (re) { TW = tw; TH = tw*2; if (tC) { gl.deleteTexture(tC); gl.deleteTexture(tM); } tC = tex(0, TW*2, TH, true); tM = tex(1, TW*2, TH, true); }
+    for (const f of fbo) { gl.deleteTexture(f.t); gl.deleteFramebuffer(f.f); }
+    bw = Math.ceil(cv.width/4); bh = Math.ceil(cv.height/4);
+    fbo = [0, 1].map(() => { const t = tex(2, bw, bh, false), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); return {t, f}; });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    build();
+    return re;
+  }
+
+  /* ----- 面の絵を描く（CSSのカードの字や線の場所を測って、同じところに描く） ----- */
+  function box(el) { let x = 0, y = 0, e = el; while (e && e !== face) { x += e.offsetLeft; y += e.offsetTop; e = e.offsetParent; } return {x, y, w: el.offsetWidth, h: el.offsetHeight}; }
+  function begin(f) {
+    face = f; ACS = getComputedStyle(document.body).getPropertyValue('--acc').trim() || '240,217,162'; ACC = 'rgb(' + ACS + ')';
+    cC.width = cM.width = TW; cC.height = cM.height = TH; c = cC.getContext('2d'); m = cM.getContext('2d');
+    m.fillStyle = '#000'; m.fillRect(0, 0, TW, TH);
+    for (const g of [c, m]) { g.setTransform(TW/W, 0, 0, TH/H, 0, 0); g.lineCap = g.lineJoin = 'round'; g.textBaseline = 'middle'; }
+    m.globalCompositeOperation = 'lighter';
+  }
+  function up(side) {                                // 描いた絵をカードに貼る（side：0＝表、1＝裏）
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tC);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, side*TW, 0, gl.RGBA, gl.UNSIGNED_BYTE, cC); gl.generateMipmap(gl.TEXTURE_2D);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tM);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, side*TW, 0, gl.RGBA, gl.UNSIGNED_BYTE, cM); gl.generateMipmap(gl.TEXTURE_2D);
+  }
+  function P(fn, col, mt, a) {                       // 同じ形を、色（c）と材質（m）の両方に描く
+    if (col) { c.globalAlpha = a == null ? 1 : a; c.fillStyle = c.strokeStyle = col; fn(c); c.globalAlpha = 1; }
+    if (mt) { m.globalAlpha = a == null ? 1 : a; m.fillStyle = m.strokeStyle = mt; fn(m); m.globalAlpha = 1; }
+  }
+  function wipe(fn) { m.globalCompositeOperation = 'source-over'; m.fillStyle = m.strokeStyle = '#000'; fn(m); m.globalCompositeOperation = 'lighter'; }
+  function rr(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+  function knock(x, y, w, h) {                       // 字のうしろの模様を ぼかして消す
+    const k = TW/W, o = TW*4;
+    for (const g of [c, m]) { g.save(); g.globalCompositeOperation = g === c ? 'destination-out' : 'source-over'; g.shadowColor = '#000'; g.shadowBlur = em*.7*k; g.shadowOffsetX = o; g.fillStyle = '#000';
+      for (let i = 0; i < 2; i++) g.fillRect(x - o/k + em*.1, y + em*.12, Math.max(1, w - em*.2), Math.max(1, h - em*.24)); g.restore(); }
+  }
+  function font(cs, size) {                          // el の字の形を canvas に入れる（読めない書き方だったら、ふつうのゴシックで）
+    const f = cs.fontWeight + ' ' + (size || cs.fontSize) + ' ';
+    for (const g of [c, m]) { g.font = '1px serif'; g.font = f + cs.fontFamily; if (g.font === '1px serif') g.font = f + 'sans-serif'; }
+  }
+  function text(el, str, o) {                        // el の字の形・場所で、str を書く
+    const cs = getComputedStyle(el), b = o.box || box(el), ls = parseFloat(cs.letterSpacing) || 0, fs = parseFloat(cs.fontSize);
+    font(cs);
+    let parts = ls ? [...str] : [str], ws = parts.map(s => c.measureText(s).width), tw = ws.reduce((a, v) => a + v, 0) + ls*(parts.length - 1);
+    const lim = o.fit === true ? b.w : o.fit;
+    if (lim && tw > lim + 1) { const s = [...str]; while (s.length > 1 && c.measureText(s.join('') + '…').width > lim) s.pop(); parts = [s.join('') + '…']; ws = [tw = c.measureText(parts[0]).width]; }
+    const x0 = o.left != null ? b.x + o.left : b.x + (b.w - tw)/2, y = b.y + b.h/2;
+    if (o.knock) knock(x0 - em*.2, y - fs*.55, tw + em*.4, fs*1.1);
+    P(g => { let x = x0; parts.forEach((s, i) => { g.fillText(s, x, y); x += ws[i] + ls; }); }, o.col || cs.color, o.mat, o.a);
+    return tw;
+  }
+  function common(ra) {                                // 表と裏で同じもの：地の模様・内側の線・上の小さい字
+    const b = box(face.querySelector('.ros')), R = b.w/2, u = b.w/200, kx = TW/W, ky = TH/H, tc = document.createElement('canvas');
+    tc.width = Math.ceil(b.w*kx); tc.height = Math.ceil(b.h*ky);
+    const g = tc.getContext('2d'); g.setTransform(kx, 0, 0, ky, R*kx, R*ky); g.strokeStyle = '#fff'; g.lineWidth = .3*u; g.globalAlpha = .36*ra;
+    for (let i = 0; i < 60; i++) { g.beginPath(); g.ellipse(0, 0, 96*u, 28*u, i*3*Math.PI/180, 0, TAU); g.stroke(); }
+    for (const r of [28, 96]) { g.beginPath(); g.arc(0, 0, r*u, 0, TAU); g.stroke(); }
+    g.globalAlpha = 1; g.globalCompositeOperation = 'destination-in';
+    const gr = g.createRadialGradient(0, 0, R*.26, 0, 0, R*.88); gr.addColorStop(0, '#000'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(-R, -R, 2*R, 2*R);
+    g.globalCompositeOperation = 'source-in';
+    for (const [ctx, col] of [[c, ACC], [m, '#f00']]) { g.fillStyle = col; g.fillRect(-R, -R, 2*R, 2*R); ctx.drawImage(tc, b.x, b.y, b.w, b.h); }
+    const fb = box(face.querySelector('.frame'));
+    P(g => { rr(g, fb.x + .5, fb.y + .5, fb.w - 1, fb.h - 1, em*.95); g.lineWidth = 1; g.stroke(); }, ACC, '#f00', .5);
+    for (const s of face.querySelectorAll('.micro span')) text(s, s.textContent, {left: 0, col: ACC, mat: '#ff0', a: .85});
+  }
+  function divider(a) {                              // 星と左右の線
+    const b = box(face.querySelector('.div')), y = b.y + b.h/2, lw = em*4.1, x = b.x + b.w/2, s = em*.86/24;
+    for (const [g, c0, c1] of [[c, 'rgba(' + ACS + ',0)', ACC], [m, 'rgba(255,0,0,0)', '#f00']]) for (const d of [-1, 1]) {
+      const x0 = x + d*b.w/2, x1 = x0 - d*lw, gr = g.createLinearGradient(x0, 0, x1, 0); gr.addColorStop(0, c0); gr.addColorStop(1, c1);
+      g.globalAlpha = a*.7; g.fillStyle = gr; g.fillRect(Math.min(x0, x1), y - .5, lw, 1); g.globalAlpha = 1;
+    }
+    P(g => { g.save(); g.translate(x - 12*s, y - 12*s); g.scale(s, s); g.fill(STAR); g.restore(); }, '#f0d9a2', '#ff0', a);
+  }
+  function logo(im, b, a) {                          // ロゴは明るさを「箔の形」にして、白っぽい金の箔で押す
+    const kx = TW/W, ky = TH/H, w = Math.round(b.w*kx), h = Math.round(b.h*ky), iw = im.naturalWidth/im.offsetWidth, ih = im.naturalHeight/im.offsetHeight;
+    const t1 = document.createElement('canvas'), t2 = document.createElement('canvas'); t1.width = t2.width = w; t1.height = t2.height = h;
+    const g1 = t1.getContext('2d'), g2 = t2.getContext('2d');
+    try {
+      g1.drawImage(im, -im.offsetLeft*iw, -im.offsetTop*ih, b.w*iw, b.h*ih, 0, 0, w, h);
+      const d1 = g1.getImageData(0, 0, w, h), d2 = g2.createImageData(w, h), p = d1.data, q = d2.data;
+      for (let i = 0; i < p.length; i += 4) {
+        let v = Math.min(1, Math.max(0, (Math.max(p[i], p[i + 1], p[i + 2])/255 - .2)/.5)); v = Math.round(v*v*(3 - 2*v)*255);
+        p[i] = 250; p[i + 1] = 243; p[i + 2] = 226; p[i + 3] = v; q[i] = q[i + 1] = v; q[i + 2] = 0; q[i + 3] = 255;
+      }
+      g1.putImageData(d1, 0, 0); g2.putImageData(d2, 0, 0);
+    } catch (e) { return false; }
+    c.globalAlpha = m.globalAlpha = a; c.drawImage(t1, b.x, b.y, b.w, b.h); m.drawImage(t2, b.x, b.y, b.w, b.h); c.globalAlpha = m.globalAlpha = 1;
+    return true;
+  }
+  function paintFront() {
+    begin(front);
+    const q = s => front.querySelector(s), mkk = done && !sending ? MARKS[document.body.dataset.kind] : null, fin = !!(mkk && !mkk.flip), dim = fin ? .45 : 1, who = fin ? .6 : 1;
+    common(fin ? .6 : 1);
+    const br = box(q('.brand')), im = q('img.logo');
+    if (!(im && im.naturalWidth && logo(im, br, dim))) text(q('.wm'), BRAND, {box: br, col: '#f6efe0', mat: '#ff0', a: dim});
+    { const el = q('.tag'), cs = getComputedStyle(el), b = box(el), fs = parseFloat(cs.fontSize), ls = parseFloat(cs.letterSpacing) || 0, y = b.y + b.h/2; let x = b.x;
+      font(cs); c.globalAlpha = dim;
+      const seg = (s, col) => { c.fillStyle = col; for (const ch of s) { c.fillText(ch, x, y); x += c.measureText(ch).width + ls; } };
+      for (const nd of el.childNodes) { if (nd.nodeType === 3) seg(nd.textContent, cs.color); else { x += fs*1.1; seg(nd.textContent, ACC); x += fs*1.1; } }
+      c.globalAlpha = 1; }
+    divider(dim);
+    const av = q('.who .av'), nm = q('.who .nm'), sm = q('.who .sm'); let avU = [0, 0, 0, 0];
+    if (av) {
+      const b = box(av), r = b.w/2, x = b.x + r, y = b.y + r, ring = (rad, lw) => g => { g.beginPath(); g.arc(x, y, rad, 0, TAU); g.lineWidth = lw; g.stroke(); };
+      avU = [x, y, r, 1]; wipe(ring(r + em*.15, em*.3 + 3)); P(ring(r + em*.15, em*.3 + 1), '#0d0c0a');
+      P(ring(r + .6, 1.3), ACC, '#ff0', .85*who); P(ring(r + em*.3 + .5, 1), ACC, '#f00', .4*who);
+    }
+    if (nm) text(nm, nm.textContent, {fit: true, knock: 1, col: '#fff', a: who});
+    if (sm) text(sm, sm.textContent, {knock: 1, a: who});
+    const sb = box(q('.sensor')), R = sb.w/2, sx = sb.x + R, sy = sb.y + R, u = sb.w/120, rc = R - em*.62;
+    const circ = (rad, lw) => g => { g.beginPath(); g.arc(sx, sy, rad, 0, TAU); if (lw) { g.lineWidth = lw; g.stroke(); } else g.fill(); };
+    wipe(circ(rc));
+    { const gr = c.createRadialGradient(sx, sy - rc*.4, 0, sx, sy - rc*.4, rc*1.5); gr.addColorStop(0, '#221d16'); gr.addColorStop(.62, '#0c0a08'); gr.addColorStop(1, '#050404'); P(circ(rc), gr); }
+    P(circ(rc + .5, 1), ACC, '#f00', .55); P(circ(58*u, u), ACC, '#f00', .3);
+    if (!fin) {                                      // 指紋・「長押しで認証」
+      const fp = g => { g.save(); g.translate(sx - em*1.85, sy - em*1.85); g.scale(em*3.7/64, em*3.7/64); g.lineWidth = 2.2; for (const p of FP) { g.setLineDash(p.dash); g.stroke(p.path); } g.restore(); };
+      P(fp, ACC, '#f00', .5); P(fp, null, '#00f');
+      const lb = q('.lb'); text(lb, lb.textContent, {left: 0, knock: 1});
+    } else {                                         // 結果の印・下のボタン
+      P(g => { g.save(); g.translate(sx - em*1.75, sy - em*1.75); g.scale(em*3.5/56, em*3.5/56); g.lineWidth = 4.6; g.stroke(new Path2D(mkk.d)); g.restore(); }, null, '#00f');
+      const a = $('alta');
+      if (mkk.alt && a.offsetWidth) { const b = box(a); knock(b.x, b.y, b.w, b.h); P(g => { rr(g, b.x + .5, b.y + .5, b.w - 1, b.h - 1, b.h/2 - .5); g.lineWidth = 1; g.stroke(); }, ACC, '#f00', .6); text(a, a.textContent, {col: ACC}); }
+    }
+    up(0); gl.useProgram(pg.p); gl.uniform4f(pg.u.uSens, sx, sy, 58*u, rc); gl.uniform4fv(pg.u.uAv, avU);
+  }
+  function paintBack(k) {
+    const mkk = MARKS[k]; if (!mkk || !mkk.flip) return;
+    backKind = k; $('mark').setAttribute('d', mkk.d); $('word').textContent = mkk.flip[0];       // 場所を測るために、先に字を入れておく（show も同じものを入れる）
+    begin(bface); common(.8);
+    const q = s => bface.querySelector(s), sb = box(q('.seal')), u = sb.w/220, x = sb.x + sb.w/2, y = sb.y + sb.h/2;
+    for (const g of [c, m]) { g.save(); g.globalCompositeOperation = g === c ? 'destination-out' : 'source-over'; g.strokeStyle = g.fillStyle = '#000';
+      g.globalAlpha = .8; g.beginPath(); g.arc(x, y, 90*u, 0, TAU); g.lineWidth = 30*u; g.stroke(); g.globalAlpha = 1; g.beginPath(); g.arc(x, y, 70*u, 0, TAU); g.fill(); g.restore(); }
+    const circ = (rad, lw, dash) => g => { g.beginPath(); g.arc(x, y, rad*u, 0, TAU); g.lineWidth = lw*u; g.setLineDash(dash ? dash.map(v => v*u) : []); g.stroke(); g.setLineDash([]); };
+    P(circ(107, .8), ACC, '#f00', .75); P(circ(101.5, 1.6, [.2, 5.115]), ACC, '#f00', .85); P(circ(70, .8), ACC, '#f00', .7); P(circ(64.5, 2.2), ACC, '#ff0');
+    { const ch = [...(mkk.flip[1] + mkk.flip[1])], rad = 84.5*u;                                // 輪の文字（ちょうど一周に収まるように 字の間をあける）
+      font({fontWeight: '600', fontFamily: getComputedStyle($('stx')).fontFamily}, 11.6*u + 'px');
+      const ws = ch.map(s => c.measureText(s).width), gap = (TAU*rad - ws.reduce((a, v) => a + v, 0))/ch.length;
+      P(g => { g.textAlign = 'center'; g.textBaseline = 'alphabetic'; let a = 0;
+        ch.forEach((s, i) => { const th = Math.PI + (a + ws[i]/2)/rad; g.save(); g.translate(x + Math.cos(th)*rad, y + Math.sin(th)*rad); g.rotate(th + Math.PI/2); g.fillText(s, 0, 0); g.restore(); a += ws[i] + gap; });
+        g.textAlign = 'start'; g.textBaseline = 'middle'; }, ACC, '#ff0', .95); }
+    P(g => { g.save(); g.translate(x - 56*u, y - 56*u); g.scale(2*u, 2*u); g.lineWidth = 2.7; g.stroke(new Path2D(mkk.d)); g.restore(); }, '#fff1cf', '#fff');
+    const wd = $('word'), wb = box(wd); text(wd, mkk.flip[0], {box: {x: 0, y: wb.y, w: W, h: wb.h}, col: k === 'ok' ? '#f7e2ae' : '#dcbd84', mat: '#ff0'});
+    divider(1);
+    const bn = $('bnm'); if (bn.textContent && bn.offsetWidth) text(bn, bn.textContent, {fit: W*.84});
+    const go = $('back'), wt = q('.wait');
+    if (go.offsetWidth) {                            // 「Discordに戻る」のボタン（金の板）
+      const b = box(go), cs = getComputedStyle(go), fs = parseFloat(cs.fontSize), ls = parseFloat(cs.letterSpacing) || 0, label = go.firstChild.textContent;
+      const gr = c.createLinearGradient(0, b.y, 0, b.y + b.h); gr.addColorStop(0, '#fff3d2'); gr.addColorStop(.46, '#ecd093'); gr.addColorStop(1, '#c39a52');
+      P(g => { rr(g, b.x, b.y, b.w, b.h, b.h/2); g.fill(); }, gr, '#ff0');
+      font(cs);
+      const tw = [...label].reduce((a, s) => a + c.measureText(s).width + ls, 0), x0 = b.x + (b.w - tw - fs*1.5)/2;
+      text(go, label, {left: x0 - b.x, col: '#1e1606'});
+      P(g => { g.save(); g.translate(x0 + tw + fs*.5, b.y + b.h/2 - fs/2); g.scale(fs/24, fs/24); g.lineWidth = 2.6; g.stroke(ARROW); g.restore(); }, '#1e1606');
+    }
+    if (wt.offsetWidth) for (const d of wt.children) { const b = box(d); P(g => { g.beginPath(); g.arc(b.x + b.w/2, b.y + b.h/2, b.w/2, 0, TAU); g.fill(); }, null, '#00f'); }
+    up(1); gl.useProgram(pg.p); gl.uniform4f(pg.u.uSeal, x, y, u, k === 'ok' ? 1 : 0);
+  }
+  function repaint() { const k = document.body.dataset.kind, mkk = MARKS[k]; paintFront(); paintBack(mkk && mkk.flip ? k : backKind || 'ok'); }
+
+  function off() { api.on = false; document.body.classList.remove('g3'); }
+  function start() {
+    try {
+      STAR = new Path2D('M12 0C12.6 7 17 11.4 24 12 17 12.6 12.6 17 12 24 11.4 17 7 12.6 0 12 7 11.4 11.4 7 12 0Z'); ARROW = new Path2D('M5 12h14M13 6l6 6-6 6');
+      FP = [...document.querySelectorAll('#fpg path')].map(p => { let len = 0; try { len = p.getTotalLength(); } catch (e) {}
+        return {path: new Path2D(p.getAttribute('d')), dash: len ? p.getAttribute('stroke-dasharray').split(' ').map(v => v*len/100) : []}; });
+      pg = mk(VS, FS); pb = mk(QV, QB); pc = mk(QV, QC);
+      gl.useProgram(pg.p); gl.uniform1i(pg.u.uC, 0); gl.uniform1i(pg.u.uMt, 1);
+      gl.useProgram(pb.p); gl.uniform1i(pb.u.uS, 2); gl.useProgram(pc.p); gl.uniform1i(pc.u.uS, 2);
+      vb = gl.createBuffer(); qb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, qb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      gl.disable(gl.DEPTH_TEST); gl.frontFace(gl.CW); gl.clearColor(0, 0, 0, 0); gl.blendFunc(gl.ONE, gl.ONE);
+      rig.appendChild(cv);
+      if (size() == null) return;
+      repaint();
+      if (gl.getError() || gl.isContextLost()) return;
+    } catch (e) { return; }
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); off(); });
+    addEventListener('resize', () => {              // 大きさが変わったら合わせ直す（絵の描き直しは 少し待ってから）
+      if (!api.on) return; clearTimeout(rt);
+      try { if (size()) repaint(); else rt = setTimeout(() => { if (api.on) try { repaint(); } catch (e) { off(); } }, 180); } catch (e) { off(); }
+    });
+    const im = front.querySelector('img.logo'); if (im && !im.naturalWidth) im.addEventListener('load', () => { if (api.on) try { paintFront(); } catch (e) { off(); } });
+    if (card.classList.contains('stamped')) S.stAt = 1;
+    api.on = true; document.body.classList.add('g3');
+  }
+  function proj(x, y) {                              // カードの上の点が、画面のどこに見えるか（rig のまん中から）
+    const d = W*3.1, px = mat[0]*x + mat[3]*y + mat[6]*geo.z, py = mat[1]*x + mat[4]*y + mat[7]*geo.z + mat.ty, k = d/(d - (mat[2]*x + mat[5]*y + mat[8]*geo.z));
+    return [px*k, py*k];
+  }
+  function edgeXY(p) {                               // ふちに沿った位置 p（0〜1）の、カードの上の場所（右半分）
+    const {hw, hh, r} = geo, a = hw - r, b = hh - r, q = Math.PI*r/2; let s = Math.min(1, p)*(2*a + 2*b + 2*q);
+    if (s < a) return [s, hh]; if ((s -= a) < q) return [a + r*Math.sin(s/r), b + r*Math.cos(s/r)]; if ((s -= q) < 2*b) return [hw, b - s];
+    if ((s -= 2*b) < q) return [a + r*Math.cos(s/r), -b - r*Math.sin(s/r)]; return [Math.max(0, a - (s - q)), -hh];
+  }
+  Object.assign(api, {
+    start() {
+      const im = front.querySelector('img.logo');
+      Promise.all([document.fonts && document.fonts.load ? document.fonts.load('600 12px Cz').catch(() => {}) : 0,
+        new Promise(r => { if (!im || im.complete) r(); else { im.addEventListener('load', r); im.addEventListener('error', r); setTimeout(r, 1500); } })]).then(start);
+    },
+    kind(k) {                                        // 結果が出た：色を変えて、面を描き直す
+      const mkk = MARKS[k]; S.glow = GLOW[k] || GLOW.ok;
+      if (mkk.flip) { if (api.on && k !== backKind) try { paintBack(k); } catch (e) { off(); } }
+      else { S.dip = 1; S.markAt = performance.now(); }
+    },
+    stamp() { S.stAt = reduce ? 1 : performance.now(); },   // 裏に刻印を押す
+    lower() {                                        // 重いとき：まず にじむ光と細かさをやめ、それでも重ければCSSのカードに戻す
+      if (!api.on) return false;
+      if (force) return true;
+      if (level > 1) { level = 1; try { if (size()) repaint(); } catch (e) { off(); } } else off();
+      return true;
+    },
+    head(p) { if (!mat) return null; const [x, y] = edgeXY(p); return [proj(x, y), proj(-x, y)]; },      // ふちを回る光の先頭（左右2つ）が、画面のどこにあるか
+    frame(t, dt, rx, ang, lift, scl, glow) {         // 1コマ描く
+      const a = rx*Math.PI/180, b = ang*Math.PI/180, cx = Math.cos(a), sx = Math.sin(a), cy = Math.cos(b), sy = Math.sin(b), e = x => Math.min(1, dt*x);
+      mat = [cy*scl, sx*sy*scl, -cx*sy*scl, 0, cx*scl, sx*scl, sy*scl, -sx*cy*scl, cx*cy*scl]; mat.ty = -lift*1.2*em;
+      const mkk = MARKS[document.body.dataset.kind], fin = done && !sending, now = performance.now();
+      S.send += ((sending ? 1 : 0) - S.send)*e(10);
+      S.lit += ((sending || (fin && mkk && (mkk.flip || mkk.bad)) ? 1 : 0) - S.lit)*e(7);
+      S.idle += ((!holding && !done ? 1 : 0) - S.idle)*e(4);
+      if (S.dip) { S.ink -= dt*7; if (S.ink <= 0) { S.ink = 0; S.dip = 0; try { paintFront(); } catch (x) { off(); return; } } }      // 表を描き直すときは、いったん薄くしてから入れ替える
+      else if (S.ink < 1) S.ink = Math.min(1, S.ink + dt*3);
+      const mkv = S.markAt && !S.dip ? Math.min(1.3, Math.max(0, (now - S.markAt - 350)/500)) : 0;
+      const st = S.stAt ? 1 - Math.pow(1 - Math.min(1, (now - S.stAt)/750), 2.2) : 0, sw = reduce ? 9 : -1.5 + 3*((t/7) % 1), u = pg.u;
+      gl.useProgram(pg.p);
+      gl.uniformMatrix3fv(u.uM, false, mat); gl.uniform3f(u.uTr, 0, mat.ty, 0); gl.uniform3fv(u.uAcc, S.glow);
+      gl.uniform4f(u.uA, Math.min(1, progress)*1.004, M.press, S.send, S.lit); gl.uniform2fv(u.uHd, edgeXY(progress));
+      gl.uniform4f(u.uB, t % 3600, glow, st, mkv);
+      gl.uniform4f(u.uD, S.ink, 0, sw, 0);
+      gl.uniform4f(u.uE, fin && !(mkk && mkk.flip) ? 0 : progress, sending ? .55 + .45*Math.sin(t*5.7) : 0, reduce ? 0 : S.idle, 1.5);
+      const card3 = () => { gl.bindBuffer(gl.ARRAY_BUFFER, vb); for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i*12); } gl.drawArrays(gl.TRIANGLES, 0, nV); };
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.CULL_FACE); card3();
+      if (level < 2) return;
+      // にじむ光：とても明るいところだけを小さく描いて、ぼかして、上に足す
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo[0].f); gl.viewport(0, 0, bw, bh); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform4f(u.uD, S.ink, 1, sw, 0); card3();
+      gl.disable(gl.CULL_FACE); gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+      gl.bindBuffer(gl.ARRAY_BUFFER, qb); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.activeTexture(gl.TEXTURE2);
+      gl.useProgram(pb.p);
+      for (const sp of [1, 2.4, 5]) for (const i of [0, 1]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo[1 - i].f); gl.bindTexture(gl.TEXTURE_2D, fbo[i].t); gl.uniform2f(pb.u.uDir, i ? 0 : sp/bw, i ? sp/bh : 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height); gl.bindTexture(gl.TEXTURE_2D, fbo[0].t);
+      gl.useProgram(pc.p); gl.uniform1f(pc.u.uGain, 1.25); gl.enable(gl.BLEND); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.disable(gl.BLEND);
+    },
+  });
+  return api;
+})();
+
 /* ---------- 毎コマ：カードの傾き・裏返し・つや ---------- */
 let lite = false, slowN = 0, frameN = 0;
 const M = {rx: 15, ry: -30, flip: 0, fv: 0, flipTo: 0, fk: 30, fc: 8.4, press: 0, back: false, hot: 0, hotTo: 0, kick: 0, spin: 0};
@@ -403,7 +862,10 @@ function draw(now) {
   const raw = (now - last) / 1000, dt = Math.min(.05, raw); last = now; const t = now / 1000;
   if (!lite && ++frameN > 20 && frameN < 400 && !document.hidden) {                 // 1コマに40ms以上かかるのが続く端末は、軽くする
     if (raw > .04 && raw < .5) slowN++;
-    if (slowN > 24) { lite = true; document.body.classList.add('lite'); $('dust').getContext('2d').clearRect(0, 0, innerWidth, innerHeight); }
+    if (slowN > 24) {
+      if (G3.lower()) slowN = frameN = 0;                                             // まず3Dのカードを軽くする → それでも重ければCSSのカードに戻す
+      else { lite = true; document.body.classList.add('lite'); $('dust').getContext('2d').clearRect(0, 0, innerWidth, innerHeight); }
+    }
   }
   // 傾きの目標：押している間は正面、さわっていれば指・マウス・端末の傾き、何もなければゆっくり揺れる
   let tx, ty;
@@ -420,9 +882,10 @@ function draw(now) {
   const ang = M.ry + M.flip, back = Math.cos(ang * Math.PI / 180) < 0;
   if (back !== M.back) { M.back = back; front.style.visibility = back ? 'hidden' : 'visible'; bface.style.visibility = back ? 'visible' : 'hidden'; }
   const lift = M.flipTo ? Math.sin(Math.min(1, Math.max(0, M.flip / M.flipTo)) * Math.PI) : 0;   // 裏返る途中は少し浮く
-  card.style.transform = `translateY(${(-lift * 1.2).toFixed(3)}em) rotateX(${M.rx.toFixed(2)}deg) rotateY(${ang.toFixed(2)}deg) scale(${(1 - M.press * .028 + lift * .06).toFixed(4)})`;
+  const scl = 1 - M.press * .028 + lift * .06;
+  card.style.transform = `translateY(${(-lift * 1.2).toFixed(3)}em) rotateX(${M.rx.toFixed(2)}deg) rotateY(${ang.toFixed(2)}deg) scale(${scl.toFixed(4)})`;
   const sx = Math.sin(ang * Math.PI / 180), g = gloss[back ? 1 : 0];
-  if (!lite) { g[0].style.transform = `translate3d(${(sx * 34 * (back ? -1 : 1)).toFixed(2)}%,0,0)`;
+  if (!lite && !G3.on) { g[0].style.transform = `translate3d(${(sx * 34 * (back ? -1 : 1)).toFixed(2)}%,0,0)`;
   g[1].style.transform = `translate3d(${(-sx * 26 * (back ? -1 : 1)).toFixed(2)}%,${(M.rx * 1.6).toFixed(2)}%,0)`; }
   M.kick *= Math.exp(-dt * 2.4); M.hot += (M.hotTo - M.hot) * Math.min(1, dt * 2.2);
   const glow = Math.min(1, (done && !sending ? 0 : progress) + M.hot + M.kick);
@@ -430,7 +893,13 @@ function draw(now) {
   if (!reduce && !lite) M.spin = (M.spin + dt * (2.2 + (holding ? progress * progress * 150 : 0) + M.kick * 70)) % 360;      // うしろの輪：長押しで速く回る
   dial.style.transform = `rotate(${M.spin.toFixed(2)}deg)`; dial.style.opacity = (.5 + glow * .5).toFixed(3);
   if (!done || sending) halo.style.opacity = (progress * progress * .85).toFixed(3);
-  if (DUST && !lite && !(reduce && M.drawn)) { M.drawn = true; const b = rig.getBoundingClientRect(); DUST.frame(t, dt, holding ? progress : 0, b.left + b.width / 2, b.top + b.height / 2); }
+  if (G3.on) G3.frame(t, dt, M.rx, ang, lift, scl, glow);
+  if (DUST && !lite && !(reduce && M.drawn)) {
+    M.drawn = true; const b = rig.getBoundingClientRect(), bx = b.left + b.width / 2, by = b.top + b.height / 2;
+    const hs = G3.on && holding && !reduce && G3.head(progress);                      // ふちを回る光の先頭から 火花
+    if (hs) for (const h of hs) { DUST.spark(bx + h[0], by + h[1]); if (Math.random() < .5) DUST.spark(bx + h[0], by + h[1]); }
+    DUST.frame(t, dt, holding ? progress : 0, bx, by);
+  }
   requestAnimationFrame(draw);
 }
 
@@ -583,7 +1052,7 @@ function show(kind) {
     card.classList.add('lit'); halo.style.opacity = kind === 'ok' ? '.9' : '.4';
     M.flipTo = kind === 'ok' ? 540 : 180; M.hotTo = kind === 'ok' ? .5 : .12;
     setTimeout(() => {
-      card.classList.add('stamped');
+      card.classList.add('stamped'); G3.stamp();
       if (kind === 'ok') {
         M.kick = 1; rig.classList.add('burst'); buzz([24, 50, 60]);
         const b = rig.getBoundingClientRect(); if (DUST && !reduce) DUST.burst(b.left + b.width / 2, b.top + b.height * .42, innerWidth < 600 ? 90 : 150);
@@ -601,6 +1070,7 @@ function show(kind) {
     }
     if (mk.bad) { void stage.offsetWidth; stage.classList.add('shake'); buzz([60, 40, 60]); }
   }
+  G3.kind(kind);
 }
 async function finish() {
   done = true; holding = false; sending = true; card.classList.remove('holding'); card.classList.add('sending');
@@ -617,6 +1087,6 @@ async function finish() {
   clearTimeout(slowT);
   show(kind);
 }
-requestAnimationFrame(draw);
+requestAnimationFrame(draw); G3.start();
 if (INITIAL) setTimeout(() => show(INITIAL), 300);
 </script></body></html>
