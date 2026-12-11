@@ -7,7 +7,7 @@ const path = require("path");
 const { pathToFileURL } = require("url");
 const { chromium } = require("playwright");
 
-const [fonts, regular = "5", vip = "10"] = process.argv.slice(2);
+const [fonts, regular = "5", vip = "15"] = process.argv.slice(2);
 if (!fonts) {
   console.error("使い方: node render.js <フォントのフォルダ> [常連の%] [VIPの%]");
   process.exit(1);

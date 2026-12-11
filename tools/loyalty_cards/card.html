@@ -105,7 +105,7 @@
   const t = TIERS[key];
   document.body.className = key;
   for (const id of ["tier", "name", "sub", "tag"]) document.getElementById(id).textContent = t[id];
-  document.getElementById("num").textContent = q.get("percent") || (key === "vip" ? "10" : "5");
+  document.getElementById("num").textContent = q.get("percent") || (key === "vip" ? "15" : "5");
   // 右奥の輪（細い線を重ねた模様）
   const stroke = getComputedStyle(document.body).getPropertyValue("--line");
   let rings = "";

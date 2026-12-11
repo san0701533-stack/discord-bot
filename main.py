@@ -1377,7 +1377,7 @@ def cheat_fixed_price(state):
 # ロールは環境変数 REGULAR_ROLE_ID・VIP_ROLE_ID があればそのID、なければ名前（「常連」「VIP」）で探す。
 # 割引の%を変えたら、案内のカードの画像も作り直す（tools/loyalty_cards）。
 LOYALTY_TIERS = (   # 上にあるものほど強い（両方持っている人には VIP の割引を当てる）
-    {"key": "vip", "label": "VIP", "en": "VIP", "emoji": "👑", "percent": 10, "colour": 0xD4AF37,
+    {"key": "vip", "label": "VIP", "en": "VIP", "emoji": "👑", "percent": 15, "colour": 0xD4AF37,
      "auto_at": _parse_int_env("VIP_AUTO_AT") or 10,
      "role_id": _parse_int_env("VIP_ROLE_ID"), "role_name": os.getenv("VIP_ROLE_NAME", "").strip() or "VIP"},
     {"key": "regular", "label": "常連", "en": "REGULAR", "emoji": "⚜️", "percent": 5, "colour": 0xC3CCD8,
@@ -1421,7 +1421,7 @@ def loyalty_rank(tier):
 
 
 def loyalty_text(tier):
-    """例：👑 VIP 10%OFF"""
+    """例：👑 VIP 15%OFF"""
     return f"{tier['emoji']} {tier['label']} {tier['percent']}%OFF"
 
 
@@ -1449,7 +1449,7 @@ def draft_discount(state):
 
 
 def discount_notes(base, discount):
-    """割引の内訳（例：👑 VIP 10%OFF −¥500、🎁 招待特典 −¥150）。"""
+    """割引の内訳（例：👑 VIP 15%OFF −¥750、🎁 招待特典 −¥150）。"""
     notes = []
     tier = LOYALTY_BY_KEY.get((discount or {}).get("loyalty"))
     if tier and discount.get("loyalty_percent"):
@@ -6372,7 +6372,7 @@ async def promote_loyalty(channel, owner_id, count):
                 log_http_error(f"{tier['label']}ロールの付与", error)
                 logger.warning("%sロールを付けられませんでした（Botのロールを「%s」より上にしてください）。", tier["label"], role.name)
                 return
-            # VIPになったら、下の常連ロールは外す（割引はVIPの10%になる）
+            # VIPになったら、下の常連ロールは外す（割引はVIPの15%になる）
             for lower in LOYALTY_TIERS[LOYALTY_TIERS.index(tier) + 1:]:
                 lower_role = loyalty_role(guild, lower)
                 if lower_role is not None and lower_role in member.roles:
