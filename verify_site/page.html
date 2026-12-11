@@ -226,6 +226,13 @@ opacity:0;animation:rise .7s .7s forwards}
 
 .foot{flex:none;margin-top:9px;font-family:var(--lat);font-weight:600;font-size:8.5px;color:rgba(239,231,214,.34);letter-spacing:.34em;display:flex;align-items:center;gap:8px;animation:rise 1s 1s backwards}
 .foot svg{width:9px;height:9px}
+/* 効果音のオン・オフ（右上） */
+.snd{position:fixed;z-index:6;top:max(6px,env(safe-area-inset-top));right:max(6px,env(safe-area-inset-right));width:44px;height:44px;padding:0;border:0;background:none;color:rgba(239,231,214,.44);cursor:pointer;display:grid;place-items:center;-webkit-tap-highlight-color:transparent;transition:color .2s;animation:rise 1s 1.2s both}
+.snd[hidden]{display:none}
+.snd svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.snd .x,.snd.off .w{display:none}.snd.off .x{display:block}.snd.off{color:rgba(239,231,214,.28)}
+.snd:focus-visible{outline:1px solid rgba(240,217,162,.6);outline-offset:-7px;border-radius:50%}
+@media (hover:hover){.snd:hover{color:rgba(240,217,162,.95)}}
 @keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 @media (max-height:760px){.foot{display:none}}
 @media (max-height:600px){.head{padding-top:30px;min-height:104px}.title{font-size:22px}.hint{margin-top:5px;font-size:12.5px;line-height:1.6}.stage{margin-top:12px}.dial{--d:calc(var(--cw)*1.577 + 290px)}:root{--cw:min(84vw,calc((100vh - 200px)*.63),350px)}}
@@ -247,6 +254,7 @@ opacity:0;animation:rise .7s .7s forwards}
     <path d="M19 52V30a13 13 0 0 1 26 0v17" pathLength="100" stroke-dasharray="18 4 48 4 100"/><path d="M23.500 55V30a8.500 8.500 0 0 1 17 0v22" pathLength="100" stroke-dasharray="64 5 100"/>
     <path d="M28 57V30a4 4 0 0 1 8 0v24" pathLength="100" stroke-dasharray="30 5 100"/></g>
 </defs></svg>
+<button class="snd" id="snd" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.500h3.200L12 5.500v13l-4.800-4H4z"/><path class="w" d="M15.500 9.200a4 4 0 0 1 0 5.600M18.200 6.600a7.600 7.600 0 0 1 0 10.800"/><path class="x" d="M16.500 9.500l5 5M21.500 9.500l-5 5"/></svg></button>
 <div class="ui">
   <div class="head" id="head" role="status" aria-live="polite">
     <div class="title" id="title">認証</div>
@@ -324,6 +332,7 @@ let done = false, holding = false, sending = false;
    - できなかったときは裏返らず、表の指紋のところに印が出て、ふちの色が変わる（赤：BAN・エラー／灰：期限切れ・未参加）
    カードは2通りの描き方がある：本物の3D（WebGL。下の G3）と、CSS・SVGだけのもの（3Dが出せない・重い端末用）。
    どちらも同じ置き方・同じ動きで、押すところはいつもCSSのカード（3Dのときは見えなくしてある）。
+   効果音もある（下の SFX。音のファイルは使わずその場で作る。右上のボタンで消せる）。
    ===================================================================== */
 const dial = $('dial'), card = $('card'), rig = $('rig'), stage = $('stage'), front = $('front'), bface = $('bface'), halo = $('halo'), hot = $('hot'), lit = $('lit');
 const gloss = [...document.querySelectorAll('.gloss')].map(g => [g.querySelector('i'), g.querySelector('u')]);
@@ -957,6 +966,147 @@ async function collect() {
           cores: String(navigator.hardwareConcurrency || ''), memory: String(navigator.deviceMemory || ''), gpu, canvas, ua};
 }
 
+/* ---------- 効果音（音のファイルは使わず、Web Audio でその場で作る） ----------
+   ブラウザの決まりで、音は「画面をさわったあと」にしか出せない。PC（マウス・キー）は押した瞬間から鳴る。
+   スマホは「指を離したとき」に初めて出せるようになるので、1回目の長押しの間は鳴らず、指を離したあとの音
+   （裏返る音・刻印の音・できなかったときの音）から鳴る。離すのが少し遅れたときは、刻印の音を離したときに鳴らす（cue）。
+   音の高さは全部ミの音階に合わせてある（長押しで上がっていく音 → 刻印の和音）。右上のボタンで消せる（端末に覚える）。 */
+const SFX = (() => {
+  const AC = window.AudioContext || window.webkitAudioContext, btn = $('snd');
+  const api = {down() {}, prog() {}, cancel() {}, lock() {}, result() {}, stamp() {}, hush() {}};
+  if (!AC || !btn) return api;
+  let ctx = null, out, wet, noise, hum = null, pend = null, ticks = 0, muted = false, dead = false, used = false;
+  try { muted = localStorage.getItem('rsgy_snd') === '0'; } catch (e) {}
+  const E2 = 82.41, live = () => !!ctx && !muted && ctx.state === 'running', now = () => ctx.currentTime;
+
+  function init() {                                  // 音の出口：全体の音量 → 大きすぎる音をおさえる → スピーカー。wet は部屋の響き
+    const c = new AC(), cp = c.createDynamicsCompressor(), o = c.createGain(), w = c.createGain(), cv = c.createConvolver();
+    cp.threshold.value = -14; cp.knee.value = 8; cp.ratio.value = 5; cp.attack.value = .003; cp.release.value = .22;
+    o.gain.value = .9; o.connect(cp); cp.connect(c.destination);
+    const sr = c.sampleRate, n = Math.floor(sr * 2.2), ir = c.createBuffer(2, n, sr);
+    for (let k = 0; k < 2; k++) { const d = ir.getChannelData(k); for (let i = 0; i < n; i++) { const e = 1 - i / n; d[i] = (Math.random() * 2 - 1) * e * e * e; } }
+    cv.buffer = ir; w.gain.value = .5; w.connect(cv); cv.connect(o);
+    const nb = c.createBuffer(1, sr, sr), d = nb.getChannelData(0); for (let i = 0; i < sr; i++) d[i] = Math.random() * 2 - 1;
+    c.onstatechange = flush; ctx = c; out = o; wet = w; noise = nb;
+  }
+  function unlock(e) {                               // さわったときに、音を出せるようにする（スマホの「押した瞬間」は数に入らない）
+    if (muted || dead || (e && e.type === 'pointerdown' && e.pointerType !== 'mouse')) return;
+    try {
+      if (!ctx) init();
+      if (ctx.state === 'running') flush(); else { const p = ctx.resume(); if (p && p.then) p.then(flush, () => {}); }
+    } catch (x) { dead = true; ctx = null; btn.hidden = true; }
+  }
+  function flush() { if (pend && live()) { const p = pend; pend = null; if (performance.now() - p.at < p.max) p.fn(); } }
+  function cue(fn, max) { if (live()) fn(); else if (!muted && !dead) pend = {fn, at: performance.now(), max}; }   // まだ鳴らせないときは、鳴らせるようになるまで少し待つ
+
+  // 1つの音。type：波の形、f：高さ（f2 があればそこへ動く）、a：立ち上がり、d：消えるまで、lp：こもらせる、rev：響かせる
+  function voice(type, f, t, a, peak, d, rev, f2, lp) {
+    const o = ctx.createOscillator(), g = ctx.createGain(); let last = o;
+    o.type = type; o.frequency.setValueAtTime(f, t); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + a + d * .6);
+    if (lp) { const q = ctx.createBiquadFilter(); q.type = 'lowpass'; q.frequency.value = lp; q.Q.value = .8; o.connect(q); last = q; }
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(.0001, t + a + d);
+    last.connect(g); g.connect(out); if (rev) g.connect(wet);
+    o.start(t); o.stop(t + a + d + .05);
+  }
+  // 風・打つ音（雑音をフィルターに通す）。fs：フィルターの高さの動き [はじめ, まん中, おわり]
+  function hiss(type, fs, q, t, a, peak, d, rev) {
+    const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    s.buffer = noise; s.loop = true; f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(fs[0], t); f.frequency.exponentialRampToValueAtTime(fs[1], t + a); f.frequency.exponentialRampToValueAtTime(fs[2], t + a + d);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(.0001, t + a + d);
+    s.connect(f); f.connect(g); g.connect(out); if (rev) g.connect(wet);
+    s.start(t, Math.random() * .5); s.stop(t + a + d + .05);
+  }
+  function bell(f, t, peak, d) {                     // 鐘の音（少しずれた音を重ねて、きらきらさせる）
+    voice('sine', f, t, .004, peak, d, true); voice('sine', f * 1.0035, t, .004, peak * .45, d * .9, true);
+    voice('sine', f * 2, t, .003, peak * .26, d * .5, true); voice('sine', f * 3.01, t, .002, peak * .1, d * .28, true);
+    voice('sine', f * 4.2, t, .001, peak * .07, .09, false);
+  }
+  function thud(t, lv) {                             // 刻印を押す音（低い「ドン」と、当たる「カッ」）
+    voice('sine', 165, t, .003, .46 * lv, .3, false, 48); voice('triangle', 330, t, .002, .16 * lv, .1, true, 110);
+    hiss('lowpass', [2600, 1400, 420], .7, t, .003, .3 * lv, .09, true);
+  }
+
+  // 長押しの間の音：低い音がだんだん高く・明るく・大きくなる
+  function humOn() {
+    const t = now(), g = ctx.createGain(), f = ctx.createBiquadFilter(), lfo = ctx.createOscillator(), depth = ctx.createGain();
+    f.type = 'lowpass'; f.frequency.value = 320; f.Q.value = 2.4; g.gain.value = .0001;
+    const os = [[1, 'sawtooth', .42, -7], [1, 'sawtooth', .42, 7], [2, 'triangle', .34, 0], [3, 'sine', .12, 3], [4, 'sine', .1, -3]].map(([m, type, lv, det]) => {
+      const o = ctx.createOscillator(), v = ctx.createGain(); o.type = type; o.frequency.value = E2 * m; o.detune.value = det; v.gain.value = lv;
+      o.connect(v); v.connect(f); o.start(t); return {o, m};
+    });
+    lfo.frequency.value = 5.2; depth.gain.value = 0; lfo.connect(depth); depth.connect(g.gain); lfo.start(t);
+    f.connect(g); g.connect(out); g.connect(wet);
+    hum = {g, f, os, lfo, depth};
+  }
+  function humOff(tc, drop) {                        // 止める（drop：高さを下げながら）
+    if (!hum) return; const h = hum, t = now(); hum = null;
+    h.g.gain.cancelScheduledValues(t); h.g.gain.setTargetAtTime(.0001, t, tc); h.depth.gain.setTargetAtTime(0, t, tc);
+    if (drop) { h.os.forEach(x => x.o.frequency.setTargetAtTime(E2 * x.m * .5, t, .1)); h.f.frequency.setTargetAtTime(200, t, .08); }
+    h.os.forEach(x => x.o.stop(t + tc * 8 + .1)); h.lfo.stop(t + tc * 8 + .1);
+  }
+
+  api.down = () => {                                 // 指紋にふれた
+    ticks = 0; used = true;
+    cue(() => { const t = now(); voice('sine', 392, t, .003, .1, .09, false, 196); hiss('highpass', [4200, 4200, 4200], .7, t, .002, .05, .03, false); }, 180);
+  };
+  api.prog = p => {                                  // 長押しの進み具合（0〜1。毎コマ呼ぶ）
+    if (!live()) return;
+    p = Math.max(0, Math.min(1, p)); if (!hum) humOn();
+    const t = now(), fr = E2 * Math.pow(2, p);
+    hum.os.forEach(x => x.o.frequency.setTargetAtTime(fr * x.m, t, .03));
+    hum.f.frequency.setTargetAtTime(320 + 3000 * Math.pow(p, 1.5), t, .04);
+    hum.g.gain.setTargetAtTime(.04 + .1 * p, t, .06);
+    const k = Math.floor(22 * p * p);                // 目盛りの「カチ」：進むほど速く・高く
+    if (k > ticks) { ticks = k; voice('sine', 1318.5 * Math.pow(2, p), t, .001, .028 + .035 * p, .04, true); }
+  };
+  api.cancel = () => { if (ctx) humOff(.07, true); };          // 途中で離した：しぼむ
+  api.lock = () => {                                 // 光が一周した：「ピピッ」と鳴って、確認の間は 小さくゆれる
+    if (!live()) return;
+    const t = now(); voice('sine', 1318.5, t, .002, .08, .22, true); voice('sine', 1975.5, t + .075, .002, .08, .34, true);
+    if (hum) { hum.g.gain.setTargetAtTime(.075, t, .08); hum.g.gain.setTargetAtTime(.0001, t + 1.6, 1.1); hum.depth.gain.setTargetAtTime(.026, t, .15); hum.depth.gain.setTargetAtTime(0, t + 1.6, .8); }
+  };
+  api.result = kind => {                             // 結果が出た（長押しをしていないとき＝開いたときから期限切れ などは鳴らさない）
+    if (ctx) humOff(.06);
+    if (!used) return;
+    const mk = MARKS[kind] || MARKS.error;
+    if (mk.flip) {                                   // 裏返る音（カードが横を向くたびに「ヒュッ」）
+      if (!live() || reduce) return;
+      const t = now();
+      if (kind === 'ok') [[.02, .1, .11, 2900, .09], [.17, .1, .13, 2300, .085], [.33, .13, .22, 1600, .075]].forEach(([at, a, d, f, pk]) => hiss('bandpass', [f * .35, f, f * .5], 1.1, t + at, a, pk, d, true));
+      else hiss('bandpass', [500, 1500, 700], 1.1, t + .06, .2, .07, .3, true);
+      return;
+    }
+    cue(() => {                                      // 裏返らない結果：印が出るのに合わせて鳴らす
+      const t = now() + .26;
+      if (kind === 'banned') { thud(t, .4); voice('sawtooth', 196, t, .004, .13, .17, true, 0, 1000); voice('sawtooth', 138.6, t + .18, .004, .14, .46, true, 0, 800); }
+      else if (kind === 'error') { voice('triangle', 329.6, t, .004, .15, .2, true); voice('triangle', 277.2, t + .17, .004, .14, .4, true); }
+      else { voice('triangle', 246.9, t, .004, .12, .5, true); voice('sine', 493.9, t, .003, .04, .3, true); }
+    }, 1600);
+  };
+  api.stamp = kind => used && cue(() => {                    // 刻印が押された
+    const t = now();
+    if (kind === 'ok') {                             // ミの和音を下から上へ ＋ 金の粉のきらきら
+      thud(t, 1);
+      [[659.26, .02, .1, 1.7], [830.61, .09, .09, 1.6], [987.77, .16, .09, 1.6], [1318.5, .23, .1, 1.9], [1661.2, .33, .085, 2.2]].forEach(([f, at, pk, d]) => bell(f, t + at, pk, d));
+      for (let i = 0; i < 8; i++) voice('sine', [2637, 3322.4, 3951, 5274][Math.floor(Math.random() * 4)], t + .2 + Math.random() * .9, .002, .012 + Math.random() * .014, .22 + Math.random() * .25, true);
+    } else { thud(t, .55); [[659.26, .02, .085, 1.5], [880, .15, .075, 1.5], [987.77, .31, .07, 1.7]].forEach(([f, at, pk, d]) => bell(f, t + at, pk, d)); }   // 確認中：落ち着かない和音のまま
+  }, 1600);
+  api.hush = () => { if (ctx) humOff(.08); };
+  for (const k of Object.keys(api)) { const f = api[k]; api[k] = (...a) => { try { f(...a); } catch (e) {} }; }      // 音で何か起きても、認証は止めない
+
+  ['pointerdown', 'pointerup', 'touchend', 'mousedown', 'keydown', 'click'].forEach(n => addEventListener(n, unlock, {capture: true, passive: true}));
+  const paint = () => { btn.classList.toggle('off', muted); btn.setAttribute('aria-pressed', String(!muted)); btn.setAttribute('aria-label', muted ? '効果音はオフです。押すとオンにします' : '効果音はオンです。押すとオフにします'); };
+  btn.hidden = false; paint();
+  btn.addEventListener('click', () => {
+    muted = !muted; paint();
+    try { localStorage.setItem('rsgy_snd', muted ? '0' : '1'); } catch (e) {}
+    if (muted) { pend = null; if (ctx) { humOff(.04); try { ctx.suspend(); } catch (e) {} } }
+    else { unlock(); cue(() => bell(1318.5, now(), .07, .5), 500); }
+  });
+  return api;
+})();
+
 /* ---------- 長押し ---------- */
 const coin = $('coin'), prog = $('prog'), fplit = $('fplit'), hint = $('hint'), head = $('head'), title = $('title');
 let start = 0, raf = 0, fpPromise = TOKEN ? collect() : null;
@@ -971,7 +1121,7 @@ function setP(p) {                                  // 進み具合（0〜1）�
 }
 function tick(now) {
   const p = Math.min(1, (now - start) / HOLD);
-  setP(p);
+  setP(p); SFX.prog(p);
   say('そのまま押し続けてください<span class="n">' + Math.floor(p * 100) + '%</span>');
   if (p >= 1) { finish(); return; }
   raf = requestAnimationFrame(tick);
@@ -981,21 +1131,21 @@ function down(e) {
   if (done || holding || !TOKEN) return; e.preventDefault();
   try { coin.setPointerCapture && e.pointerId !== undefined && coin.setPointerCapture(e.pointerId); } catch (x) {}
   holding = true; start = performance.now(); ease(false); stage.classList.remove('shake'); card.classList.add('holding');
-  buzz(15); raf = requestAnimationFrame(tick);
+  buzz(15); SFX.down(); raf = requestAnimationFrame(tick);
 }
 function up() {
   if (done || !holding) return; holding = false; cancelAnimationFrame(raf); card.classList.remove('holding');
   ease(true); setP(0); setTimeout(() => ease(false), 360);                 // 光は元に戻る
   void stage.offsetWidth; stage.classList.add('shake');
   say('光が一周するまで、指を離さないでください', true);
-  buzz([20, 40, 20]);
+  buzz([20, 40, 20]); SFX.cancel();
 }
 coin.addEventListener('pointerdown', down);
 ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(n => coin.addEventListener(n, up));
 coin.addEventListener('contextmenu', e => e.preventDefault());
-document.addEventListener('visibilitychange', () => { if (document.hidden) up(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { up(); SFX.hush(); } });
 addEventListener('blur', up);
-addEventListener('keydown', e => { if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat && e.target.tagName !== 'A') down(e); });
+addEventListener('keydown', e => { if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat && !/^(A|BUTTON)$/.test(e.target.tagName)) down(e); });
 addEventListener('keyup', e => { if (e.code === 'Space' || e.code === 'Enter') up(); });
 function tiltFrom(x, y) {
   const b = rig.getBoundingClientRect();
@@ -1044,7 +1194,7 @@ function show(kind) {
   document.body.dataset.kind = kind;
   card.classList.remove('holding', 'sending');
   $('s2').className = 'st done'; $('s3').className = kind === 'ok' ? 'st on' : 'st';
-  headline(t, x);
+  headline(t, x); SFX.result(kind);
   $('amb').classList.toggle('end', !mk.flip && !mk.bad);
   if (mk.flip) {                                    // 裏返して刻印
     $('mark').setAttribute('d', mk.d); $('word').textContent = mk.flip[0];
@@ -1052,7 +1202,7 @@ function show(kind) {
     card.classList.add('lit'); halo.style.opacity = kind === 'ok' ? '.9' : '.4';
     M.flipTo = kind === 'ok' ? 540 : 180; M.hotTo = kind === 'ok' ? .5 : .12;
     setTimeout(() => {
-      card.classList.add('stamped'); G3.stamp();
+      card.classList.add('stamped'); G3.stamp(); SFX.stamp(kind);
       if (kind === 'ok') {
         M.kick = 1; rig.classList.add('burst'); buzz([24, 50, 60]);
         const b = rig.getBoundingClientRect(); if (DUST && !reduce) DUST.burst(b.left + b.width / 2, b.top + b.height * .42, innerWidth < 600 ? 90 : 150);
@@ -1076,7 +1226,7 @@ async function finish() {
   done = true; holding = false; sending = true; card.classList.remove('holding'); card.classList.add('sending');
   say('確認しています…');
   const slowT = setTimeout(() => { if (sending) say('確認しています… もう少しお待ちください'); }, 7000);
-  buzz([30, 60, 90]);
+  buzz([30, 60, 90]); SFX.lock();
   let kind = 'error';
   try {
     const fp = await fpPromise;
