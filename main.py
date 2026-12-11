@@ -7423,9 +7423,9 @@ def render_verify_panel(guild_id):
     if os.path.exists(VERIFY_VIDEO_PATH):
         video = discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{VERIFY_VIDEO_FILENAME}"))
     return _layout(
-        _head("-# R S G Y　　/　　V E R I F Y", "# 🔐 認証", "下のボタンを押して、開いたページの真ん中のボタンを**長押し**するだけです。"),
+        _head("-# R S G Y　　/　　V E R I F Y", "# 🔐 認証", "下のボタンを押して、開いたページの丸いボタンを**長押し**するだけです。"),
         _sep(),
-        _text("1. 「認証する」を押す\n2. 出てきた「認証ページを開く」を押す\n3. 真ん中のボタンを、光の輪が一周するまで長押し\n"
+        _text("1. 「認証する」を押す\n2. 出てきた「認証ページを開く」を押す\n3. 丸いボタンを、光の輪が一周するまで長押し\n"
               "-# 認証が終わると、サーバーのチャンネルが見えるようになります"),
         video,
         _text("-# ▶ わからないときは、上の動画（40秒）を見てください") if video else None,
