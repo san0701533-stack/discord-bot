@@ -250,6 +250,17 @@ class InviteStore:
             self.save()
         return changed
 
+    def reserved_orders(self, owner_id):
+        """まだ使っていない割引（初回割引・クーポン）を押さえている注文IDの一覧。"""
+        orders = set()
+        ref = self.referral_of(owner_id)
+        if ref and ref.get("discount_order") and not ref.get("discount_used_at"):
+            orders.add(ref["discount_order"])
+        for coupon in self.coupons_of(owner_id):
+            if coupon.get("order_id") and not coupon.get("used_at"):
+                orders.add(coupon["order_id"])
+        return orders
+
     def on_paid(self, owner_id, order_id, category, discount):
         """入金を確認したとき。割引を使ったことにし、招待された人の初めての注文なら招待した人に数える。
 

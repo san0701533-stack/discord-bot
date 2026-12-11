@@ -1437,10 +1437,35 @@ def order_amount(state):
     return invite_campaign.apply_discount(order_base_amount(state), (state.get("meta") or {}).get("discount"))
 
 
+DISCOUNT_STALE_DAYS = 7   # 割引を押さえたまま入金されない注文は、この日数で割引を戻す
+
+
+def release_stale_discounts(owner_id, keep_order_id=None):
+    """もう払われることのない注文が押さえている割引（初回割引・クーポン）を戻して、また使えるようにする。
+    （注文を確定したあと、払わずにチケットが消された・取り消された・長いあいだ止まっている注文）"""
+    if not owner_id or not bot.is_ready():
+        return   # 起動したばかりでチャンネルの一覧がまだないときは、消されたと間違えるので何もしない
+    store = _load_order_store()
+    for order_id in invite_store.reserved_orders(owner_id):
+        if order_id == keep_order_id:
+            continue
+        entry = store.get(order_id)
+        state = (entry or {}).get("state") or {}
+        status = state.get("status")
+        if status in ("paid", "done"):
+            continue   # 入金を確認した注文の割引は、使ったことになるので戻さない
+        gone = entry is None or status == "cancelled" or bot.get_channel(entry.get("channel_id") or 0) is None
+        stalled = time.time() - (entry or {}).get("updated", 0) > DISCOUNT_STALE_DAYS * 86400
+        if gone or stalled:
+            if invite_store.release(owner_id, order_id):
+                logger.info("払われなかった注文 #%s の割引を戻しました: %s", order_id, owner_id)
+
+
 def draft_discount(state):
     """確定前の確認画面で当てる割引（常連・VIP、招待された人の初回割引、選んだクーポン）。なければ None。"""
     if order_base_amount(state) is None:
         return None   # 金額が決まっていない注文には割引を当てない
+    release_stale_discounts(state["owner_id"], state["order_id"])
     return invite_store.discount_for(
         state["owner_id"], state["order_id"], state["answers"].get("category"),
         (state.get("meta") or {}).get("coupon_choice"),
@@ -1740,6 +1765,7 @@ def _coupon_select(state):
     if (state["answers"].get("category") not in invite_campaign.DISCOUNT_CATEGORIES
             or order_base_amount(state) is None):
         return None
+    release_stale_discounts(state["owner_id"], state["order_id"])
     coupons = invite_store.available_coupons(state["owner_id"], state["order_id"])
     if not coupons:
         return None
@@ -5135,6 +5161,7 @@ async def start_ai_purchase(channel, owner_id, product, device):
                 return False
             state.setdefault("meta", {})["submitted_at"] = time.time()
             # 確認画面を通らないので、クーポンは選べない。常連・VIPの割引と、招待された人の初回割引だけ当てる
+            release_stale_discounts(owner_id, state["order_id"])
             discount = invite_store.discount_for(owner_id, state["order_id"], "cheat",
                                                  loyalty=loyalty_tier_of(owner_id))
             if discount and invite_store.reserve(owner_id, state["order_id"], discount):
@@ -6133,6 +6160,7 @@ def _coupon_state_text(coupon):
 
 def render_coupon_view(user):
     """押した人にだけ見せる、招待のロードマップとクーポン（B：ロードマップ型）。"""
+    release_stale_discounts(user.id)
     info = invite_store.summary(user.id)
     bought = info["bought"]
     upcoming = info["next"]
@@ -6462,6 +6490,8 @@ async def refresh_invite_uses(guild):
 
 def member_has_paid_order(user_id):
     """前に入金まで進んだ注文があるか（いったん抜けて招待リンクで入り直した人を、新しい人として数えない）。"""
+    if invite_store.purchase_count(user_id):
+        return True
     for entry in _load_order_store().values():
         state = entry.get("state") or {}
         if state.get("owner_id") == user_id and (
