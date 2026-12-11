@@ -6395,6 +6395,21 @@ def loyalty_promotion_files(tier):
 
 
 loyalty_locks = defaultdict(asyncio.Lock)
+loyalty_auto_marks = {}   # (ユーザーID, ロールID) → Botが自動で付けた時刻（手で付けたときのお祝いと二重にしないため）
+LOYALTY_AUTO_MARK_SECONDS = 300
+
+
+async def send_loyalty_dm(member, tier):
+    """ロールが付いたお祝いを本人のDMに送る。DMを閉じている人には送れない（False）。"""
+    try:
+        await member.send(view=render_loyalty_promotion(tier, member.id, member.guild.name, dm=True),
+                          files=loyalty_promotion_files(tier), allowed_mentions=discord.AllowedMentions.none())
+        return True
+    except discord.Forbidden:
+        logger.info("常連・VIPのお祝いをDMに送れませんでした（DMを閉じている人）: %s", member.id)
+    except discord.HTTPException as error:
+        log_http_error("常連・VIPのお祝い（DM）", error)
+    return False
 
 
 async def promote_loyalty(channel, owner_id, count):
@@ -6417,9 +6432,11 @@ async def promote_loyalty(channel, owner_id, count):
             role = await ensure_loyalty_role(guild, tier)
             if role is None:
                 return
+            loyalty_auto_marks[(owner_id, role.id)] = time.monotonic()
             try:
                 await member.add_roles(role, reason=f"{tier['label']}：代行・チートの入金確認が{count}回")
             except discord.HTTPException as error:
+                loyalty_auto_marks.pop((owner_id, role.id), None)
                 log_http_error(f"{tier['label']}ロールの付与", error)
                 logger.warning("%sロールを付けられませんでした（Botのロールを「%s」より上にしてください）。", tier["label"], role.name)
                 return
@@ -6438,15 +6455,44 @@ async def promote_loyalty(channel, owner_id, count):
                                allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=owner_id)], roles=False, everyone=False))
         except discord.HTTPException as error:
             log_http_error("常連・VIPのお祝い（チケット）", error)
-        try:
-            await member.send(view=render_loyalty_promotion(tier, owner_id, guild.name, dm=True),
-                              files=loyalty_promotion_files(tier), allowed_mentions=discord.AllowedMentions.none())
-        except discord.Forbidden:
-            logger.info("常連・VIPのお祝いをDMに送れませんでした（DMを閉じている人）: %s", owner_id)
-        except discord.HTTPException as error:
-            log_http_error("常連・VIPのお祝い（DM）", error)
+        await send_loyalty_dm(member, tier)
     except Exception as error:
         log_unexpected_error("常連・VIPのロール", error)
+
+
+@bot.listen("on_member_update")
+async def on_loyalty_role_added(before, after):
+    """常連・VIPのロールを手で付けたときも、本人のDMにお祝いを送る（チケットはないのでDMだけ）。
+    Botが入金確認で自動で付けたとき（チケットとDMにもう送っている）と、すでに同じか上のロールを持っていた人には送らない。"""
+    try:
+        if after.bot or is_private_guild(after.guild):
+            return
+        added = {role.id for role in after.roles} - {role.id for role in before.roles}
+        if not added:
+            return
+        now = time.monotonic()
+        for key, at in list(loyalty_auto_marks.items()):
+            if now - at > LOYALTY_AUTO_MARK_SECONDS:
+                loyalty_auto_marks.pop(key, None)
+        held_before = {role.id for role in before.roles}
+        before_rank = -1
+        for tier in LOYALTY_TIERS:
+            role = loyalty_role(after.guild, tier)
+            if role is not None and role.id in held_before:
+                before_rank = max(before_rank, loyalty_rank(tier))
+        for tier in LOYALTY_TIERS:   # 上のロールから見る（両方いっぺんに付けたらVIPのお祝いだけ）
+            role = loyalty_role(after.guild, tier)
+            if role is None or role.id not in added:
+                continue
+            if loyalty_auto_marks.pop((after.id, role.id), None) is not None:
+                return   # Botが自動で付けた（お祝いはもう送っている）
+            if loyalty_rank(tier) <= before_rank:
+                return   # もっと上のロールをもう持っている
+            logger.info("%sロールが手で付けられたので、DMでお知らせします: %s", tier["label"], after.id)
+            await send_loyalty_dm(after, tier)
+            return
+    except Exception as error:
+        log_unexpected_error("常連・VIPのお祝い（手で付けたとき）", error)
 
 
 def seed_loyalty_purchases():
