@@ -2257,13 +2257,14 @@ async def post_guide(channel, state, *, mention=False, old_message=None):
 
 
 async def handoff_to_staff(channel, state, step):
-    """スタッフに引き継ぐステップまで来たら、スタッフを呼ぶ。"""
+    """スタッフに引き継ぐステップまで来たら、りなを呼ぶ（bsre は購入まで終わったところ）。"""
     product = display_value(state, "product") or "チート"
     device = display_value(state, "device") or "iPhone"
+    what = "購入まで終わりました" if state["answers"].get("product") == "bs" else f"「{step['title']}」まで来ました"
     await safe_send(
         channel,
-        f"👤 <@{state['owner_id']}> さん（{product}・{device}）の「{step['title']}」まで来ました。"
-        f"ここから先の入れ方をご案内してください。　{order_staff_mentions(channel.guild, state)}",
+        f"🛒 <@{state['owner_id']}> さん（{product}・{device}）が{what}。"
+        f"ここから先をご案内してください。　<@{CHEAT_STAFF_USER_ID}>",
         allowed_mentions=STAFF_NOTIFY_MENTIONS,
     )
 
@@ -2466,7 +2467,7 @@ async def handle_udid_action(interaction, state, submitted):
         )
 
 
-# ---- /チート で出す、チートの買い方の案内（注文とは別。スタッフがチケットに出す） ----
+# ---- /導入 で出す、チートの買い方の案内（注文とは別。スタッフがチケットに出す） ----
 # ボタンの custom_id に、案内の種類・端末・ステップ・相手を全部入れる（再起動しても続きから押せる）
 # cg:<操作>:<案内>:<端末>:<ステップ>:<相手のID（0＝だれでも）>
 CHEAT_GUIDE_PREFIX = "cg:"
@@ -2555,7 +2556,9 @@ async def on_cheat_guide_interaction(interaction):
     if finished:
         await safe_send(
             channel,
-            f"✅ {user.mention} さんが {label}を最後まで終えました。確認をお願いします。　<@{CHEAT_STAFF_USER_ID}>",
+            f"{'🛒' if guide_key == 'bsre' else '✅'} {user.mention} さんが {label}を最後まで終えました"
+            f"{'（購入まで終わりました）。この先をご案内してください' if guide_key == 'bsre' else '。確認をお願いします'}。"
+            f"　<@{CHEAT_STAFF_USER_ID}>",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
 
@@ -5698,9 +5701,10 @@ async def jisseki(interaction: discord.Interaction):
     await _reply(interaction, "実績のお願いを出しました。" if sent else "チケットに送れませんでした。もう一度お試しください。")
 
 
-@bot.tree.command(name="チート", description="チートの買い方・入れ方を、1ステップずつボタンで進む案内で出す（スタッフ用）")
+@bot.tree.command(name="導入", description="チートの買い方・入れ方を、1ステップずつボタンで進む案内で出す（スタッフ用）")
 @app_commands.guild_only()
-@app_commands.describe(種類="出す案内（tale＋は買い方、taleは入れ方）", 端末="お客様の端末（taleはiPhoneだけ。tale＋のAndroidは支払いのステップだけ変わる）",
+@app_commands.describe(種類="出す案内（bsre・tale＋は買い方、taleは入れ方）",
+                       端末="お客様の端末（bsre・taleはiPhoneだけ。tale＋のAndroidは支払いのステップだけ変わる）",
                        相手="ボタンを押せる人（チケットの中なら、なしでチケットを開いた人）")
 @app_commands.choices(
     種類=[app_commands.Choice(name=g["label"], value=k) for k, g in cheat_guide.COMMAND_GUIDES.items()],
@@ -5738,7 +5742,7 @@ async def cheat_command(interaction: discord.Interaction, 種類: app_commands.C
             allowed_mentions=PANEL_MENTIONS,
         )
     except discord.HTTPException as error:
-        log_http_error("/チート の案内", error)
+        log_http_error("/導入 の案内", error)
         await _reply(interaction, "案内を出せませんでした。Botがこのチャンネルに書き込めるか確かめてください。")
         return
     who = f"<@{target_id}> さん" if target_id else "だれでも"

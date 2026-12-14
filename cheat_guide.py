@@ -45,7 +45,7 @@ PRODUCTS = {
         "emoji": "📘",
         "description": "¥3,000（証明書込み）／コスパ◎・楽しむ専用",
         "shop": "tale",
-        "guide": "tale_ipa",   # 入金後の案内は通常の tale の入れ方（TALE_IPA_STEPS）。tale＋の買い方（SHOP_STEPS["tale"]）は /チート だけ
+        "guide": "tale_ipa",   # 入金後の案内は通常の tale の入れ方（TALE_IPA_STEPS）。tale＋の買い方（SHOP_STEPS["tale"]）は /導入 だけ
         "search": "",
         "price": 3000,
     },
@@ -198,10 +198,11 @@ SHOP_STEPS = {
         },
         {
             "section": "2. bsreを選ぶ",
-            "title": "Signify Pro を付ける",
+            "title": "⚠️ Signify Pro をぜったいに付ける",
             "body": (
                 "「Signify Pro」と出たら、下の **Signify Pro**（1クリックインストール・+500）を押します。\n"
-                "⚠️ iPhoneに入れるのに使うので、**アドオンなしではなく、必ず Signify Pro** を選んでください。"
+                "⚠️ **ここは必ず Signify Pro を選んでください。「アドオンなし」はダメです。**\n"
+                "iPhoneにチートを入れるのに使います。"
             ),
             "image": "bsre_guide/09.jpg", "image_note": GLOW_NOTE,
             "links": [],
@@ -555,7 +556,7 @@ TALE_CERT_STEP = {
 }
 
 
-# /チート で出す案内（チケットの注文とは関係なく、スタッフがその場に出す）。
+# /導入 で出す案内（チケットの注文とは関係なく、スタッフがその場に出す）。
 # label    : 一覧に出す名前
 # what     : 「〇〇の買い方」「〇〇の入れ方」の〇〇のあと
 # steps    : 手順の一覧
@@ -563,13 +564,19 @@ TALE_CERT_STEP = {
 # ios_only : iPhone だけの案内（Android を選んでも出さない）
 # done     : 最後まで進んだときの文
 COMMAND_GUIDES = {
-    "taleplus": {
-        "label": "tale＋", "what": "買い方", "steps": SHOP_STEPS["tale"], "file": "tale",
-        "done": "tale＋ の購入まで終わりました。スタッフが確認します。",
+    "bsre": {
+        "label": "bsre", "what": "買い方", "search": "bsre", "ios_only": True,
+        # チケットの注文と同じ手順。最後の「スタッフがご案内します」は除く（最後まで進むとりなを呼ぶ）
+        "steps": [step for step in SHOP_STEPS["regear"] if not step.get("handoff")],
+        "done": "bsre の購入まで終わりました。この先（アプリを入れるところ）は、スタッフがこのチケットでご案内します。",
     },
     "tale": {
         "label": "tale", "what": "入れ方", "steps": TALE_IPA_STEPS, "ios_only": True,
         "done": "tale のアプリ化まで終わりました。ホーム画面にアプリが出ているか確かめてください。スタッフも確認します。",
+    },
+    "taleplus": {
+        "label": "tale＋", "what": "買い方", "steps": SHOP_STEPS["tale"], "file": "tale",
+        "done": "tale＋ の購入まで終わりました。スタッフが確認します。",
     },
 }
 
@@ -674,11 +681,11 @@ def command_guide_device(guide_key, device):
 
 
 def command_guide_steps(guide_key, device=None):
-    """/チート で出す案内の手順の一覧。"""
+    """/導入 で出す案内の手順の一覧。"""
     guide = COMMAND_GUIDES[guide_key]
     device = command_guide_device(guide_key, device)
     file_text = "ファイル" if is_android(device) else IOS_FILE_TEXT.get(guide.get("file"), "ファイル")
-    return _fill(guide["steps"], device, "商品", file_text)
+    return _fill(guide["steps"], device, guide.get("search") or "商品", file_text)
 
 
 def guide_text_for_order(product_key, device):
