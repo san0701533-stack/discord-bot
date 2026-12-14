@@ -225,6 +225,9 @@ SILENT_WARN_HEADER = "# ⚠️警告⚠️"              # 警告メッセージ
 # 警告・罰ロールの対象から外すID（botの不具合で誤って警告していた相手）
 # ユーザーIDでもチケットのチャンネルIDでもよい
 WARN_EXEMPT_IDS = {1577276578088358002}
+# 放置の警告だけを止めるID（誤警告のお知らせ・罰ロールの解除はしない）
+# ユーザーIDでもチケットのチャンネルIDでもよい
+WARN_SILENCE_IDS = {1581988759044358184}
 # このロールを持っている人には、無言チケットの警告・罰ロールを出さない
 WARN_EXEMPT_ROLE_IDS = {
     1571024474927800362,   # 実績ロール（/実績 で付けるロール）
@@ -4780,7 +4783,7 @@ async def count_silent_warnings(channel):
 
 async def warn_silent_ticket(channel, owner_id, age_seconds):
     """5時間ごとに放置の警告を出す（1回目は5時間、2回目は10時間…）。"""
-    if owner_id in WARN_EXEMPT_IDS or channel.id in WARN_EXEMPT_IDS:
+    if {owner_id, channel.id} & (WARN_EXEMPT_IDS | WARN_SILENCE_IDS):
         return
     step = int(age_seconds // (SILENT_WARN_HOURS * 3600))
     if step < 1:
