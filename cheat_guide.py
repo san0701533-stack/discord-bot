@@ -6,7 +6,8 @@
   あってもなくてもよいもの："section"（まとまりの名前）・"image"（assets/ の中の画像）・
   "tip"（うまくいかないとき）・"image_note"（画像の下の一言）・"android"（Android だけ差し替える title・body・image）
 - 本文の中の {bundle_id} {password} {search} {file} は自動で置き換わる
-- Android は証明書と署名サイトがいらないので、Telegram の手順から始まる
+- iPhone は「証明書を作る（UDID）」から始まり、証明書が届くまで先に進めない
+- bsre・bsクラックと Android は入れ方の案内をまだ作っていないので、スタッフに引き継ぐ（"handoff"）
 """
 
 SIGN_SITE_URL = "https://sign.ipasign.cc"
@@ -45,24 +46,57 @@ PRODUCTS = {
     },
 }
 
-# 1. 証明書（UDID）を取る：お客様がUDIDを調べて「UDIDを送る」から送る → りなのDMに届く →
-#    スタッフが証明書を用意して、このチケットに送る
+# 1. 証明書を作る：お客様がUDIDを調べて「UDIDを送る」から送る → りなのDMに届く →
+#    スタッフが証明書を作って、このチケットに送る。届くまでお客様は先に進めない（"cert": True）。
+#    証明書のファイルがチケットに届く（またはスタッフが「証明書を送った」を押す）と、自動で次に進む。
 UDID_SITE_URL = "https://udid.tech/download-profile"
 CERT_STEP = {
-    "title": "証明書（UDID）を取る",
+    "title": "証明書を作る（UDIDを送る）",
     "body": (
-        "証明書を作るために、iPhoneの **UDID**（端末ごとの番号）が必要です。\n"
-        "① 下の **UDIDを調べる** を押して、サイトの案内どおりに進めます\n"
-        "② サイト内に記載してある `00000000-0000000000000000` のような英数字の羅列をコピーします\n"
-        "③ 下の **UDIDを送る** を押して、コピーしたものを貼り付けて送ってください\n"
-        "UDIDが届いたら、スタッフが証明書を用意して、このチケットに送ります。\n"
-        "証明書のファイル（**p12** と書かれたものと、もう1つ）が届いたら、"
-        "2つともスマホに保存して「できた」を押してください。"
+        "**🔑 証明書とは？**\n"
+        "iPhoneにチートのアプリを入れるために必要な、**お客様のiPhone専用の「許可証」のようなファイル**です。\n"
+        "**こちらで作ってお渡しします**（料金に込み）。お客様が自分で用意したり、買ったりするものではありません。\n\n"
+        "作るのに、iPhoneの **UDID**（iPhone1台ごとに違う番号）が必要です。次の順に調べて送ってください。\n"
+        "① 下の **UDIDを調べる** を **Safari** で開き、サイトの案内どおりにプロファイルをダウンロードします"
+        "（「許可」を押します）\n"
+        "② **設定** アプリを開き、上の方に出る **プロファイルがダウンロードされました** を押して、"
+        "**インストール** を押します（パスコードを聞かれたら入れます）\n"
+        "③ サイトに戻ると `00000000-0000000000000000` のような英数字（これがUDID）が出るので、コピーします\n"
+        "④ 下の **UDIDを送る** を押して、コピーしたものを貼り付けて送ります\n\n"
+        "送ったら、あとは **スタッフが証明書を作ってこのチケットに送るのを待つだけ** です。"
+        "届いたら自動で次の案内に進みます。"
     ),
     "links": [("UDIDを調べる", UDID_SITE_URL)],
     "udid": True,       # チケットの案内に「UDIDを送る」ボタンを付ける
+    "cert": True,       # 証明書が届くまで「できた」で先に進めない
+    "tip": "プロファイルのダウンロードは Safari でしかできません。Chrome などで開いたときは、リンクをコピーして Safari に貼ってください。",
 }
 
+# スタッフに引き継ぐステップ（入れ方の案内をまだ作っていないもの）。"handoff": True だと
+# 「できた」「戻る」を出さず、ここで止まる（スタッフがチケットで案内する）。
+HANDOFF_IOS_STEP = {
+    "title": "証明書が届きました",
+    "body": (
+        "お客様専用の証明書ができて、このチケットに届きました。\n"
+        "届いたファイルは、まだ何もしないでそのままにしておいてください。\n\n"
+        "**ここから先の入れ方は、スタッフがこのチケットで1つずつご案内します。** 少しお待ちください。"
+    ),
+    "links": [],
+    "handoff": True,
+}
+HANDOFF_ANDROID_STEP = {
+    "title": "スタッフがご案内します",
+    "body": (
+        "Android は証明書がいらないので、お客様がUDIDを送ったりする必要はありません。\n"
+        "**入れ方は、スタッフがこのチケットで1つずつご案内します。** 少しお待ちください。"
+    ),
+    "links": [],
+    "handoff": True,
+}
+
+
+# ※ 下の署名サイト・REGeared の手順（SIGN_SETUP_STEPS・SHOP_STEPS["regear"]・FINAL_STEP）は、
+#   bsre・bsクラックの入れ方をまだ作っていないので、チケットの案内では使っていない（証明書まで出して、あとはスタッフ）。
 # 2〜3. 署名サイトで、IPA以外を先に入れておく
 SIGN_SETUP_STEPS = [
     {
@@ -393,18 +427,11 @@ TALE_IPA_STEPS = [
 ]
 
 
-# チケットで tale を買った人の案内：UDID → 通常の tale の入れ方
-# 証明書は zip で届き、保存のしかたは TALE_IPA_STEPS の「3.」で案内するので、最後の文だけ変える
+# チケットで tale を買った人の案内：証明書（UDID）→ 証明書が届いてから、通常の tale の入れ方（MEGA など）
+# 証明書は zip で届き、保存のしかたは TALE_IPA_STEPS の「3.」で案内する
 TALE_CERT_STEP = {
     **CERT_STEP,
-    "body": CERT_STEP["body"].split("証明書のファイル（")[0]
-            + "証明書（**zip**）がこのチケットに届いたら「できた」を押してください（保存のしかたは、このあと案内します）。",
-}
-# Android の tale は入れ方がまだないので、スタッフが案内する
-TALE_ANDROID_STEP = {
-    "title": "スタッフがご案内します",
-    "body": "Android での tale の入れ方は、スタッフがこのチケットでご案内します。少しお待ちください。",
-    "links": [],
+    "body": CERT_STEP["body"] + "\n-# 証明書は **zip** のファイルで届きます。保存のしかたは、届いたあとに案内します。",
 }
 
 
@@ -444,35 +471,23 @@ IOS_FILE_TEXT = {
     "tale": "**ios** または **ipa** とついたファイル",
 }
 
-# Android の最後. 届いたファイルを入れる（証明書・署名サイトはいらない）
-ANDROID_FINAL_STEP = {
-    "title": "アプリを入れる",
-    "body": (
-        "保存したファイルを開いて、画面の案内に従ってインストールしてください。\n"
-        "分からないところがあれば、このチャンネルに書き込んでください。"
-    ),
-    "links": [],
-}
-
-
 def is_android(device):
     return device == "android"
 
 
 def guide_steps(product_key, device=None):
-    """商品と端末に合わせた手順の一覧を返す。"""
+    """商品と端末に合わせた手順の一覧を返す。
+
+    - tale（iPhone）    ：証明書を作る → （届いたら）通常の tale の入れ方
+    - bsre・bsクラック（iPhone）：証明書を作る → （届いたら）スタッフに引き継ぐ（入れ方はまだ作っていない）
+    - Android           ：証明書がいらないので、はじめからスタッフに引き継ぐ
+    """
     product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
-    if product.get("guide") == "tale_ipa":
-        steps = [TALE_ANDROID_STEP] if is_android(device) else [TALE_CERT_STEP, *TALE_IPA_STEPS]
-        return _fill(steps, device, "商品", "ファイル")
-    shop = SHOP_STEPS[product["shop"]]
     if is_android(device):
-        steps = [*shop, ANDROID_FINAL_STEP]
-        file_text = "ファイル"
-    else:
-        steps = [CERT_STEP, *SIGN_SETUP_STEPS, *shop, FINAL_STEP]
-        file_text = IOS_FILE_TEXT.get(product["shop"], "ファイル")
-    return _fill(steps, device, product.get("search") or "商品", file_text)
+        return _fill([HANDOFF_ANDROID_STEP], device, "商品", "ファイル")
+    if product.get("guide") == "tale_ipa":
+        return _fill([TALE_CERT_STEP, *TALE_IPA_STEPS], device, "商品", "ファイル")
+    return _fill([CERT_STEP, HANDOFF_IOS_STEP], device, product.get("search") or "商品", "ファイル")
 
 
 def _fill(steps, device, search, file_text):
@@ -495,6 +510,8 @@ def _fill(steps, device, search, file_text):
             "tip": step.get("tip"),
             "image_note": step.get("image_note"),   # 画像の下の一言（なければ「赤い枠のところをタップします」）
             "udid": step.get("udid", False),
+            "cert": step.get("cert", False),        # 証明書が届くまで先に進めない
+            "handoff": step.get("handoff", False),  # ここから先はスタッフが案内する
         })
     return filled
 
@@ -510,6 +527,15 @@ PAID_ONLY_TERMS = [
 def contains_paid_only_info(text):
     text = (text or "").lower()
     return any(term.lower() in text for term in PAID_ONLY_TERMS)
+
+
+# tale だけの手順に出てくる言葉。tale 以外を買ったお客様のAIの答えに混ぜない
+TALE_ONLY_TERMS = ["mega", "ipaをダウンロード", "ipaファイル"]
+
+
+def contains_tale_only_info(text):
+    text = (text or "").lower()
+    return any(term in text for term in TALE_ONLY_TERMS)
 
 
 def command_guide_device(guide_key, device):

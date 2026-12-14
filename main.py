@@ -2187,20 +2187,43 @@ def _guide_step_items(kicker, steps, idx, extra_buttons=()):
     return items
 
 
+def _waiting_cert(guide, step):
+    """証明書のステップで、まだ証明書が届いていない（お客様は先に進めない）か。"""
+    return bool(step.get("cert")) and not guide.get("cert_received") and not guide.get("finished")
+
+
 def render_guide(state, *, mention=False):
     """チートの導入の案内（1ステップ分）。画像があれば guide_files() を一緒に添付して送る。"""
     guide, steps, idx, step = _guide_step(state)
     udid = state.get("meta", {}).get("udid")
+    waiting = _waiting_cert(guide, step)
     extra = ()
-    if step.get("udid") and not guide.get("finished"):
+    if waiting:
         extra = (_btn("UDIDを送り直す" if udid else "UDIDを送る", "ord:udid",
                       style=discord.ButtonStyle.primary, emoji="📱"),)
     items = _guide_step_items(_kicker(state), steps, idx, extra)
     if step.get("udid") and udid:
-        items.append(_text(f"-# ✅ 送ったUDID：`{udid}`（スタッフが証明書を用意しています）"))
+        items.append(_text(f"-# ✅ 送ったUDID：`{udid}`"))
     items.append(_sep())
     if guide.get("finished"):
         items.append(_text("### 🎉 導入お疲れさまでした！\nスタッフが確認して、注文を完了にします。"))
+    elif waiting:
+        if udid:
+            items.append(_text(
+                "### ⏳ 証明書を作っています\n"
+                "UDIDを受け取りました。今、スタッフがお客様専用の証明書を作っています。\n"
+                "**お客様がすることはありません。** このチケットに証明書が届いたら、自動で次の案内に進みます"
+                "（このチャンネルで通知します）。"
+            ))
+        else:
+            items.append(_text("-# 👆 まずは上の手順でUDIDを調べて、**UDIDを送る** から送ってください"))
+        items.append(_row(
+            _btn("うまくいかない", "ord:guide:help", emoji="🆘"),
+            _btn("証明書を送った（スタッフ用）", "ord:guide:cert", emoji="🔑"),
+        ))
+        items.append(_text("-# 分からないことは、このチャンネルにそのまま書き込んでください。スタッフがお答えします"))
+    elif step.get("handoff"):
+        items.append(_text("-# 👤 スタッフがこのチャンネルでご案内します。分からないことは、そのまま書き込んでください"))
     else:
         items.append(_row(
             _btn("戻る", "ord:guide:back", emoji="◀️", disabled=idx == 0),
@@ -2212,20 +2235,112 @@ def render_guide(state, *, mention=False):
     return _layout(*items, outside=f"<@{state['owner_id']}>" if mention else None)
 
 
+async def post_guide(channel, state, *, mention=False, old_message=None):
+    """導入の案内の今のステップを出し、前に出した案内の画面を消す。出せたら True。"""
+    guide = state.get("meta", {}).get("guide")
+    old_id = old_message.id if old_message else (guide or {}).get("message_id")
+    try:
+        sent = await channel.send(view=render_guide(state, mention=mention), files=guide_files(state),
+                                  allowed_mentions=PANEL_MENTIONS)
+    except discord.HTTPException as error:
+        log_http_error("導入の案内の送信", error)
+        return False
+    if guide is not None:
+        guide["message_id"] = sent.id
+        update_order(state)
+    if old_id and old_id != sent.id:
+        try:
+            await (old_message or channel.get_partial_message(old_id)).delete()
+        except discord.HTTPException as error:
+            log_http_error("前の導入の案内の削除", error)
+    return True
+
+
+async def handoff_to_staff(channel, state, step):
+    """スタッフに引き継ぐステップまで来たら、スタッフを呼ぶ。"""
+    product = display_value(state, "product") or "チート"
+    device = display_value(state, "device") or "iPhone"
+    await safe_send(
+        channel,
+        f"👤 <@{state['owner_id']}> さん（{product}・{device}）の「{step['title']}」まで来ました。"
+        f"ここから先の入れ方をご案内してください。　{order_staff_mentions(channel.guild, state)}",
+        allowed_mentions=STAFF_NOTIFY_MENTIONS,
+    )
+
+
+async def mark_cert_received(channel, state):
+    """証明書が届いた：証明書のステップから次へ進めて、新しい案内を出す。進めたら True。"""
+    guide = state.get("meta", {}).get("guide")
+    if state.get("status") != "paid" or not guide or guide.get("finished") or guide.get("cert_received"):
+        return False
+    steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
+    cert_idx = next((i for i, s in enumerate(steps) if s.get("cert")), None)
+    if cert_idx is None:
+        return False
+    guide["cert_received"] = True
+    if guide.get("step", 0) <= cert_idx and cert_idx + 1 < len(steps):
+        guide["step"] = cert_idx + 1
+    update_order(state)
+    logger.info("証明書が届いた: #%s", state["order_id"])
+    await safe_send(
+        channel,
+        f"🔑 <@{state['owner_id']}> さん、証明書が届きました！ 下の案内に進んでください。",
+        allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+    )
+    await post_guide(channel, state)
+    step = steps[min(guide["step"], len(steps) - 1)]
+    if step.get("handoff"):
+        await handoff_to_staff(channel, state, step)
+    return True
+
+
+# 証明書のファイル（スタッフがチケットに送ったら、自動で次の案内に進む）
+CERT_FILE_EXTS = (".p12", ".mobileprovision", ".zip")
+
+
+async def on_cert_file_message(message):
+    """スタッフがチケットに証明書のファイルを送ったら、証明書待ちの注文を次へ進める。"""
+    if not any((a.filename or "").lower().endswith(CERT_FILE_EXTS) for a in message.attachments):
+        return
+    state = _latest_order_in_channel(message.channel.id)
+    if not state or not is_cheat_order(state):
+        return
+    async with order_locks[f"guide:{state['order_id']}"]:
+        entry = load_order(state["order_id"])     # ロックの中で読み直す
+        if entry:
+            state = copy.deepcopy(entry["state"])
+            await mark_cert_received(message.channel, state)
+
+
+async def handle_guide_cert_action(interaction, parts):
+    """「証明書を送った（スタッフ用）」：スタッフが押すと、証明書が届いたことにして次へ進める。"""
+    if not is_staff(interaction.user):
+        return await _ephemeral(interaction, "このボタンはスタッフ用です。証明書が届くと、自動で次の案内に進みます。")
+    state = parse_order_message(interaction.message)
+    if state is None:
+        return await _ephemeral(interaction, "注文を読み込めませんでした。")
+    await _ack(interaction)
+    async with order_locks[f"guide:{state['order_id']}"]:
+        entry = load_order(state["order_id"])
+        state = copy.deepcopy(entry["state"]) if entry else state
+        if not await mark_cert_received(interaction.channel, state):
+            await _ephemeral(interaction, "この注文は、証明書待ちではありません。")
+
+
 async def handle_guide_action(interaction, state, action):
     guide = state.get("meta", {}).get("guide")
     if state["status"] != "paid" or guide is None:
         return await _ephemeral(interaction, "現在、導入の案内は行っていません。")
     steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
-    idx = guide.get("step", 0)
+    idx = min(guide.get("step", 0), len(steps) - 1)
     channel = interaction.channel
     if action == "help":
         await _ephemeral(interaction, "スタッフを呼びました。少しお待ちください。")
         product = display_value(state, "product") or "チート"
-        record_escalation(channel.id, f"{product}の導入の「{steps[min(idx, len(steps) - 1)]['title']}」のステップでうまくいかない")
+        record_escalation(channel.id, f"{product}の導入の「{steps[idx]['title']}」のステップでうまくいかない")
         await safe_send(
             channel,
-            f"🆘 <@{state['owner_id']}> さんが「{steps[min(idx, len(steps) - 1)]['title']}」でつまずいています。"
+            f"🆘 <@{state['owner_id']}> さんが「{steps[idx]['title']}」でつまずいています。"
             f"　{order_staff_mentions(channel.guild, state)}",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
@@ -2233,6 +2348,14 @@ async def handle_guide_action(interaction, state, action):
     if action == "back":
         guide["step"] = max(0, idx - 1)
     elif action == "next":
+        if _waiting_cert(guide, steps[idx]):
+            return await _ephemeral(
+                interaction,
+                "まだ証明書が届いていません。スタッフが作っているので、このままお待ちください。"
+                "届いたら自動で次の案内に進みます。",
+            )
+        if steps[idx].get("handoff"):
+            return await _ephemeral(interaction, "ここから先はスタッフがご案内します。少しお待ちください。")
         if idx >= len(steps) - 1:
             guide["finished"] = True
         else:
@@ -2242,15 +2365,11 @@ async def handle_guide_action(interaction, state, action):
     update_order(state)
     # 前のステップの画面を消して、次のステップを出す
     await _ack(interaction)
-    try:
-        await channel.send(view=render_guide(state), files=guide_files(state), allowed_mentions=PANEL_MENTIONS)
-    except discord.HTTPException as error:
-        log_http_error("導入の案内の送信", error)
+    if not await post_guide(channel, state, old_message=interaction.message):
         return await _ephemeral(interaction, "画面を更新できませんでした。もう一度お試しください。")
-    try:
-        await interaction.message.delete()
-    except discord.HTTPException as error:
-        log_http_error("前の導入の案内の削除", error)
+    step = steps[min(guide.get("step", 0), len(steps) - 1)]
+    if action == "next" and step.get("handoff"):
+        await handoff_to_staff(channel, state, step)
     if guide.get("finished"):
         await safe_send(
             channel,
@@ -2329,7 +2448,9 @@ async def handle_udid_action(interaction, state, submitted):
     if sent:
         await safe_send(
             channel,
-            f"📱 <@{state['owner_id']}> さんのUDIDを受け付けました。スタッフが証明書を用意しますので、少しお待ちください。",
+            f"📱 <@{state['owner_id']}> さんのUDIDを受け付けました。スタッフがお客様専用の証明書を作って、"
+            "このチケットに送ります。お客様がすることはありませんので、このままお待ちください"
+            "（届いたら自動で次の案内に進みます）。",
             allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False),
         )
     else:
@@ -3691,13 +3812,14 @@ async def apply_status_change(channel, panel, state, new_status):
             # チートは導入の案内を始める（iPhone は最初にりなが証明書を送るのを待つ）
             state.setdefault("meta", {})["guide"] = {"step": 0, "finished": False}
             update_order(state)
-            await channel.send(view=render_guide(state, mention=True), files=guide_files(state), allowed_mentions=PANEL_MENTIONS)
+            await post_guide(channel, state, mention=True)
             if cheat_guide.is_android(state["answers"].get("device")):
                 await notify_staff(channel.guild, channel, panel, state,
-                                   "🤖 入金を確認しました（Android・証明書なし）。導入の案内を始めています。")
+                                   "🤖 入金を確認しました（Android・証明書なし）。入れ方の案内をお願いします。")
             else:
                 await notify_staff(channel.guild, channel, panel, state,
-                                   "🗝️ 入金を確認しました。証明書待ちです。対応をお願いします。")
+                                   "🗝️ 入金を確認しました。お客様がUDIDを送ったら、証明書を作ってチケットに送ってください"
+                                   "（p12・mobileprovision・zip を送ると、案内が自動で次に進みます）。")
         else:
             await safe_send(channel, f"{owner} 入金を確認しました。対応を開始します！")
             await notify_staff(channel.guild, channel, panel, state, "✅ 入金を確認しました。対応をお願いします。")
@@ -3847,6 +3969,9 @@ async def on_order_interaction(interaction):
             return
         if parts[1] == "delete":
             await handle_order_delete(interaction)
+            return
+        if parts[1] == "guide" and len(parts) > 2 and parts[2] == "cert":
+            await handle_guide_cert_action(interaction, parts)
             return
         if parts[1] == "sp":
             async with order_locks[interaction.message.id]:
@@ -4948,11 +5073,14 @@ def _bigrams(text):
     return {text[i:i + 2] for i in range(len(text) - 1)}
 
 
-def knowledge_for_prompt(question, *, include_paid_only=False):
+def knowledge_for_prompt(question, *, include_paid_only=False, product=None):
     entries = _load_knowledge()["entries"]
     if not include_paid_only:
         # 購入先や署名サイトが書かれた答えは、購入前のお客様には渡さない
         entries = [e for e in entries if not cheat_guide.contains_paid_only_info(e["q"] + e["a"])]
+    elif product != "tale":
+        # MEGA など tale だけの手順が書かれた答えは、tale 以外のお客様には渡さない
+        entries = [e for e in entries if not cheat_guide.contains_tale_only_info(e["q"] + e["a"])]
     if not entries:
         return "まだありません。"
     q = _bigrams(question)
@@ -5091,8 +5219,11 @@ def build_ai_system_prompt(state, question=""):
   - tale：コスパが良くて安く、機能もたくさんある「楽しむ専用」のチート。それでもマスター2くらいまでは十分いける。¥3,000（証明書込み）。
 - おすすめを聞かれたら：一番は、自分の用途に合ったチートを選ぶこと（楽しみたい・安く済ませたい・色んな機能を試したい・高レートで勝ちたい など、目的を聞いて選ぶ）。迷っているなら bsre を選んでおけば間違いなし✅（オーナーいちおし）。2番目は bsクラック。
 - 料金は「導入のお手伝い＋証明書」の料金。チート本体はお客様が自分で購入する（どこで買うかは、購入後の導入の案内で伝える）。本体の日数はお客様が自由に選べる。本体の代金はこちらでは出さない。
-- iPhone：お支払いのあと、担当が証明書を用意してチケットに送る（届くまで少し待ってもらう）。そのあとはチケットの案内どおりに進めれば使えるようになる。
-- Android：証明書はいらない。お支払いのあと、すぐにチケットで導入の案内が始まる。
+- 証明書とは：iPhoneにチートのアプリを入れるために必要な、そのiPhone専用の「許可証」のようなファイル。こちらで作って渡す（料金に込み）。お客様が自分で用意・購入するものではない。証明書が分からないお客様には、この言い方でかみくだいて説明する。
+- iPhone：お支払いのあと、チケットの案内でUDID（iPhone1台ごとに違う番号）を調べて「UDIDを送る」から送ってもらう。それを使って担当が証明書を作り、チケットに送る。届くまでお客様がすることはなく、待ってもらうだけ（届くと案内が自動で次に進む）。届く前に先の手順を案内しない。
+  - tale：証明書が届いたあと、チケットの案内で入れ方（MEGAのアプリ・ipaのダウンロードなど）に進む。
+  - bsre・bsクラック：証明書が届いたあとの入れ方は、スタッフがチケットで案内する。MEGAのアプリ・ipaのダウンロードはtaleだけの手順なので、bsre・bsクラックのお客様には絶対に言わない。
+- Android：証明書はいらない。お支払いのあと、入れ方はスタッフがチケットで案内する。
 - ゲームのアップデートでチートが使えなくなったときは、チート側が直るまで待ってもらう。
 - 証明書が使えなくなった（失効した）ときは、もう一度購入してもらう。
 - BANが怖いと言われたら：BANされる理由の多くは、試合に公認の人がいるときに、バレバレにチートを使ってしまうことだと伝える。「絶対にBANされない」とは約束しない。
@@ -5111,7 +5242,7 @@ def build_ai_system_prompt(state, question=""):
 {guide_text}
 
 # スタッフが過去に答えた内容（同じような質問には、これに沿って答える）
-{knowledge_for_prompt(question, include_paid_only=paid)}
+{knowledge_for_prompt(question, include_paid_only=paid, product=(state or {}).get("answers", {}).get("product"))}
 
 # このお客様の注文
 {order_text}
@@ -5266,6 +5397,11 @@ async def answer_ticket_question(message):
             "導入の方法や購入先は、ご購入後にこのチケットで1ステップずつご案内します。"
             "上のメニューから商品を選んで、ご注文に進んでください。"
         )
+    elif (cheat_paid(latest_state) and latest_state["answers"].get("product") != "tale"
+          and cheat_guide.contains_tale_only_info(answer)):
+        # MEGA などは tale だけの手順。bsre・bsクラックのお客様には出さず、スタッフに任せる
+        logger.warning("AIの返事に tale だけの手順が入っていたため止めました: #%s", channel.name)
+        answer = f"ここから先の入れ方は、スタッフがこのチケットでご案内します。少しお待ちください。{AI_STAFF_MARK}"
     call_staff = AI_STAFF_MARK in answer
     if call_staff:
         # このあとスタッフが返した答えを、この質問とセットで覚える
@@ -8147,6 +8283,13 @@ async def on_message(message):
         learn_from_staff(message)
         # スタッフが話したら、このチケットではAIを止める
         mute_ai(message.channel.id, "スタッフが話した")
+
+    # スタッフが証明書のファイルを送ったら、証明書待ちの導入の案内を次へ進める
+    if (not message.author.bot
+            and message.attachments
+            and is_ticket(message.channel)
+            and is_staff(message.author)):
+        asyncio.create_task(on_cert_file_message(message))
 
     # チケットの中で、チケットを開いた本人の書き込みにはAIが答える
     # （スタッフが自分で開いたチケットでも答えるので、お客様と同じように試せる）
