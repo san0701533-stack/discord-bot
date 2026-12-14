@@ -5708,6 +5708,50 @@ async def jisseki(interaction: discord.Interaction):
     await _reply(interaction, "実績のお願いを出しました。" if sent else "チケットに送れませんでした。もう一度お試しください。")
 
 
+@bot.tree.command(name="警告", description="チケットの放置の警告を止める（スタッフ用）")
+@app_commands.guild_only()
+@app_commands.rename(channel_id="チャンネルid")
+@app_commands.describe(channel_id="止めるチケットのチャンネルID（省略するとこのチャンネル）")
+async def stop_warn_command(interaction: discord.Interaction, channel_id: str = None):
+    """チケットのトピックに SILENT_TOPIC_FLAG を付けて、放置の警告を出さないようにする。"""
+    if not (is_staff(interaction.user) or is_command_owner(interaction.user)):
+        await _reply(interaction, "このコマンドはスタッフだけが使えます。")
+        return
+    if channel_id is None:
+        target_id = interaction.channel_id
+    else:
+        digits = re.sub(r"\D", "", channel_id)
+        if not digits:
+            await _reply(interaction, "チャンネルIDは数字で入れてください。\n例：`/警告 チャンネルid:1581988759044358184`")
+            return
+        target_id = int(digits)
+    channel = bot.get_channel(target_id)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(target_id)
+        except (discord.NotFound, discord.Forbidden):
+            channel = None
+        except discord.HTTPException as error:
+            log_http_error("/警告 のチャンネル取得", error)
+            await _reply(interaction, "チャンネルを取りに行けませんでした。もう一度お試しください。")
+            return
+    if not is_ticket(channel):
+        await _reply(interaction, f"`{target_id}` はチケットのチャンネルではありません。")
+        return
+    if channel.topic.endswith(SILENT_TOPIC_FLAG):
+        await _reply(interaction, f"{channel.mention} の放置の警告は、もう止まっています。")
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        await channel.edit(topic=f"{channel.topic}{SILENT_TOPIC_FLAG}", reason=f"/警告（{interaction.user}）")
+    except discord.HTTPException as error:
+        log_http_error("/警告 の印付け", error)
+        await _reply(interaction, "止められませんでした。少し待ってからもう一度お試しください。")
+        return
+    logger.info("放置の警告を止めました: #%s（%s）", channel.name, interaction.user)
+    await _reply(interaction, f"{channel.mention} の放置の警告を止めました。")
+
+
 @bot.tree.command(name="導入", description="チートの買い方・入れ方を、1ステップずつボタンで進む案内で出す（スタッフ用）")
 @app_commands.guild_only()
 @app_commands.describe(種類="出す案内（bsre・tale＋は買い方、taleは入れ方）",
