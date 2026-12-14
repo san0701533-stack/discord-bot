@@ -2479,18 +2479,19 @@ def render_cheat_command_guide(guide_key, device, idx, target_id, *, finished=Fa
     idx = max(0, min(idx, len(steps) - 1))
     guide = cheat_guide.COMMAND_GUIDES[guide_key]
     device_label = "Android" if cheat_guide.is_android(device) else "iPhone"
-    items = _guide_step_items(f"-# RSGY　/　{guide['label']} の{guide['what']}（{device_label}）", steps, idx)
+    kicker = f"-# RSGY　/　{guide['label']} の{guide['what']}（{device_label}）"
+    if finished:
+        # 最後まで進んだ画面は画像を付けない（画像の欄だけ残ると、Discordに送れない）
+        return _layout(_head(kicker, "### 🎉 お疲れさまでした！", guide["done"]))
+    items = _guide_step_items(kicker, steps, idx)
     items.append(_sep())
     tail = f"{guide_key}:{device}:{idx}:{target_id}"
-    if finished:
-        items.append(_text(f"### 🎉 お疲れさまでした！\n{guide['done']}"))
-    else:
-        items.append(_row(
-            _btn("戻る", f"{CHEAT_GUIDE_PREFIX}back:{tail}", emoji="◀️", disabled=idx == 0),
-            _btn("できた", f"{CHEAT_GUIDE_PREFIX}next:{tail}", style=discord.ButtonStyle.success, emoji="✅"),
-            _btn("うまくいかない", f"{CHEAT_GUIDE_PREFIX}help:{tail}", emoji="🆘"),
-        ))
-        items.append(_text("-# 分からないことは、このチャンネルにそのまま書き込んでください。スタッフがお答えします"))
+    items.append(_row(
+        _btn("戻る", f"{CHEAT_GUIDE_PREFIX}back:{tail}", emoji="◀️", disabled=idx == 0),
+        _btn("できた", f"{CHEAT_GUIDE_PREFIX}next:{tail}", style=discord.ButtonStyle.success, emoji="✅"),
+        _btn("うまくいかない", f"{CHEAT_GUIDE_PREFIX}help:{tail}", emoji="🆘"),
+    ))
+    items.append(_text("-# 分からないことは、このチャンネルにそのまま書き込んでください。スタッフがお答えします"))
     return _layout(*items, outside=f"<@{target_id}>" if mention and target_id else None)
 
 
@@ -2548,12 +2549,15 @@ async def on_cheat_guide_interaction(interaction):
                            allowed_mentions=PANEL_MENTIONS)
     except discord.HTTPException as error:
         log_http_error("チートの買い方の案内の送信", error)
-        return await _ephemeral(interaction, "画面を更新できませんでした。もう一度お試しください。")
-    try:
-        await interaction.message.delete()
-    except discord.HTTPException as error:
-        log_http_error("前のチートの買い方の案内の削除", error)
+        if not finished:
+            return await _ephemeral(interaction, "画面を更新できませんでした。もう一度お試しください。")
+    else:
+        try:
+            await interaction.message.delete()
+        except discord.HTTPException as error:
+            log_http_error("前のチートの買い方の案内の削除", error)
     if finished:
+        # 画面を出せなかったときも、りなは必ず呼ぶ
         await safe_send(
             channel,
             f"{'🛒' if guide_key == 'bsre' else '✅'} {user.mention} さんが {label}を最後まで終えました"
