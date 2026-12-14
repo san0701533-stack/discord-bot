@@ -7,7 +7,7 @@
   "tip"（うまくいかないとき）・"image_note"（画像の下の一言）・"android"（Android だけ差し替える title・body・image）
 - 本文の中の {bundle_id} {password} {search} {file} は自動で置き換わる
 - iPhone は「証明書を作る（UDID）」から始まり、証明書が届くまで先に進めない
-- bsre・bsクラックと Android は入れ方の案内をまだ作っていないので、スタッフに引き継ぐ（"handoff"）
+- bsre・bsクラックは案内をまだ作っていないので何も出さない。tale の Android はスタッフに引き継ぐ（"handoff"）
 """
 
 SIGN_SITE_URL = "https://sign.ipasign.cc"
@@ -74,20 +74,10 @@ CERT_STEP = {
 
 # スタッフに引き継ぐステップ（入れ方の案内をまだ作っていないもの）。"handoff": True だと
 # 「できた」「戻る」を出さず、ここで止まる（スタッフがチケットで案内する）。
-HANDOFF_IOS_STEP = {
-    "title": "証明書が届きました",
-    "body": (
-        "お客様専用の証明書ができて、このチケットに届きました。\n"
-        "届いたファイルは、まだ何もしないでそのままにしておいてください。\n\n"
-        "**ここから先の入れ方は、スタッフがこのチケットで1つずつご案内します。** 少しお待ちください。"
-    ),
-    "links": [],
-    "handoff": True,
-}
 HANDOFF_ANDROID_STEP = {
     "title": "スタッフがご案内します",
     "body": (
-        "Android は証明書がいらないので、お客様がUDIDを送ったりする必要はありません。\n"
+        "Android は証明書がいらないので、UDIDを送ったりする必要はありません。\n"
         "**入れ方は、スタッフがこのチケットで1つずつご案内します。** 少しお待ちください。"
     ),
     "links": [],
@@ -96,7 +86,7 @@ HANDOFF_ANDROID_STEP = {
 
 
 # ※ 下の署名サイト・REGeared の手順（SIGN_SETUP_STEPS・SHOP_STEPS["regear"]・FINAL_STEP）は、
-#   bsre・bsクラックの入れ方をまだ作っていないので、チケットの案内では使っていない（証明書まで出して、あとはスタッフ）。
+#   bsre・bsクラックの案内をまだ作っていないので、チケットの案内では使っていない（bsre・bsクラックは何も出さない）。
 # 2〜3. 署名サイトで、IPA以外を先に入れておく
 SIGN_SETUP_STEPS = [
     {
@@ -476,18 +466,23 @@ def is_android(device):
 
 
 def guide_steps(product_key, device=None):
-    """商品と端末に合わせた手順の一覧を返す。
+    """商品と端末に合わせた手順の一覧を返す。空なら、チケットに案内を出さない。
 
-    - tale（iPhone）    ：証明書を作る → （届いたら）通常の tale の入れ方
-    - bsre・bsクラック（iPhone）：証明書を作る → （届いたら）スタッフに引き継ぐ（入れ方はまだ作っていない）
-    - Android           ：証明書がいらないので、はじめからスタッフに引き継ぐ
+    - tale（iPhone）     ：証明書を作る（UDID）→ （届いたら）通常の tale の入れ方
+    - tale（Android）    ：スタッフに引き継ぐ
+    - bsre・bsクラック   ：案内はまだ作っていないので、何も出さない（UDIDも。スタッフが案内する）
     """
     product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
+    if product.get("guide") != "tale_ipa":
+        return []
     if is_android(device):
         return _fill([HANDOFF_ANDROID_STEP], device, "商品", "ファイル")
-    if product.get("guide") == "tale_ipa":
-        return _fill([TALE_CERT_STEP, *TALE_IPA_STEPS], device, "商品", "ファイル")
-    return _fill([CERT_STEP, HANDOFF_IOS_STEP], device, product.get("search") or "商品", "ファイル")
+    return _fill([TALE_CERT_STEP, *TALE_IPA_STEPS], device, "商品", "ファイル")
+
+
+def has_guide(product_key, device=None):
+    """チケットに導入の案内を出す商品か。"""
+    return bool(guide_steps(product_key, device))
 
 
 def _fill(steps, device, search, file_text):
@@ -556,7 +551,11 @@ def guide_text_for_order(product_key, device):
     product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
     device_label = "Android" if is_android(device) else "iPhone"
     lines = [f"### {product['label']} の導入手順（{device_label}）"]
-    for i, step in enumerate(guide_steps(product_key, device), 1):
+    steps = guide_steps(product_key, device)
+    if not steps:
+        lines.append("（この商品の導入は、スタッフがこのチケットで案内する。UDID・証明書・入れ方の手順は"
+                     "AIからは何も教えず、スタッフの案内を待ってもらう）")
+    for i, step in enumerate(steps, 1):
         body = step["body"].replace("**", "")
         links = "".join(f"\n（{label}：{url}）" for label, url in step["links"])
         tip = f"\n（うまくいかないとき：{step['tip']}）" if step.get("tip") else ""

@@ -2274,6 +2274,8 @@ async def mark_cert_received(channel, state):
     if state.get("status") != "paid" or not guide or guide.get("finished") or guide.get("cert_received"):
         return False
     steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
+    if not steps:
+        return False
     cert_idx = next((i for i, s in enumerate(steps) if s.get("cert")), None)
     if cert_idx is None:
         return False
@@ -2329,7 +2331,8 @@ async def handle_guide_cert_action(interaction, parts):
 
 async def handle_guide_action(interaction, state, action):
     guide = state.get("meta", {}).get("guide")
-    if state["status"] != "paid" or guide is None:
+    if (state["status"] != "paid" or guide is None
+            or not cheat_guide.has_guide(state["answers"].get("product"), state["answers"].get("device"))):
         return await _ephemeral(interaction, "現在、導入の案内は行っていません。")
     steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
     idx = min(guide.get("step", 0), len(steps) - 1)
@@ -2404,7 +2407,8 @@ def build_udid_modal():
 
 async def handle_udid_action(interaction, state, submitted):
     guide = state.get("meta", {}).get("guide")
-    if state["status"] != "paid" or guide is None or guide.get("finished"):
+    if (state["status"] != "paid" or guide is None or guide.get("finished")
+            or not cheat_guide.has_guide(state["answers"].get("product"), state["answers"].get("device"))):
         return await _ephemeral(interaction, "現在、UDIDは受け付けていません。")
     if not submitted:
         await open_modal(interaction, build_udid_modal())
@@ -3808,6 +3812,11 @@ async def apply_status_change(channel, panel, state, new_status):
         if needs_login:
             # 代行はログインに必要なメールアドレスと認証コードをお願いする（同行・献上はログインしない）
             await channel.send(view=render_account_request(state), allowed_mentions=PANEL_MENTIONS)
+        elif (state["answers"].get("category") == "cheat" and state["answers"].get("product") in cheat_guide.PRODUCTS
+              and not cheat_guide.has_guide(state["answers"].get("product"), state["answers"].get("device"))):
+            # bsre・bsクラックは案内をまだ作っていないので、チケットには何も出さず、スタッフに知らせるだけ
+            await notify_staff(channel.guild, channel, panel, state,
+                               "🗝️ 入金を確認しました。この商品の導入の案内はまだないので、チケットでご案内をお願いします。")
         elif state["answers"].get("category") == "cheat" and state["answers"].get("product") in cheat_guide.PRODUCTS:
             # チートは導入の案内を始める（iPhone は最初にりなが証明書を送るのを待つ）
             state.setdefault("meta", {})["guide"] = {"step": 0, "finished": False}
@@ -5155,8 +5164,8 @@ def build_ai_system_prompt(state, question=""):
                 f"会員：{tier['label']}（代行・チートがずっと{tier['percent']}%OFF。料金表の金額から"
                 f"{tier['percent']}%引いた金額になる。お支払いの画面で自動で引かれる）"
             )
-        if guide:
-            steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
+        steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device")) if guide else []
+        if steps:
             idx = min(guide.get("step", 0), len(steps) - 1)
             order_lines.append(f"チートの導入：{idx + 1}/{len(steps)}「{steps[idx]['title']}」" + ("（完了）" if guide.get("finished") else ""))
         order_text = "\n".join(order_lines)
@@ -5220,9 +5229,8 @@ def build_ai_system_prompt(state, question=""):
 - おすすめを聞かれたら：一番は、自分の用途に合ったチートを選ぶこと（楽しみたい・安く済ませたい・色んな機能を試したい・高レートで勝ちたい など、目的を聞いて選ぶ）。迷っているなら bsre を選んでおけば間違いなし✅（オーナーいちおし）。2番目は bsクラック。
 - 料金は「導入のお手伝い＋証明書」の料金。チート本体はお客様が自分で購入する（どこで買うかは、購入後の導入の案内で伝える）。本体の日数はお客様が自由に選べる。本体の代金はこちらでは出さない。
 - 証明書とは：iPhoneにチートのアプリを入れるために必要な、そのiPhone専用の「許可証」のようなファイル。こちらで作って渡す（料金に込み）。お客様が自分で用意・購入するものではない。証明書が分からないお客様には、この言い方でかみくだいて説明する。
-- iPhone：お支払いのあと、チケットの案内でUDID（iPhone1台ごとに違う番号）を調べて「UDIDを送る」から送ってもらう。それを使って担当が証明書を作り、チケットに送る。届くまでお客様がすることはなく、待ってもらうだけ（届くと案内が自動で次に進む）。届く前に先の手順を案内しない。
-  - tale：証明書が届いたあと、チケットの案内で入れ方（MEGAのアプリ・ipaのダウンロードなど）に進む。
-  - bsre・bsクラック：証明書が届いたあとの入れ方は、スタッフがチケットで案内する。MEGAのアプリ・ipaのダウンロードはtaleだけの手順なので、bsre・bsクラックのお客様には絶対に言わない。
+- tale（iPhone）：お支払いのあと、チケットの案内でUDID（iPhone1台ごとに違う番号）を調べて「UDIDを送る」から送ってもらう。それを使って担当が証明書を作り、チケットに送る。届くまでお客様がすることはなく、待ってもらうだけ（届くと案内が自動で次に進む）。届く前に先の手順を案内しない。届いたあと、チケットの案内で入れ方（MEGAのアプリ・ipaのダウンロードなど）に進む。
+- bsre・bsクラック：お支払いのあとの導入（UDID・証明書・入れ方）は、すべてスタッフがチケットで案内する。AIからは手順を何も教えず、スタッフを待ってもらう。MEGAのアプリ・ipaのダウンロードはtaleだけの手順なので、bsre・bsクラックのお客様には絶対に言わない。
 - Android：証明書はいらない。お支払いのあと、入れ方はスタッフがチケットで案内する。
 - ゲームのアップデートでチートが使えなくなったときは、チート側が直るまで待ってもらう。
 - 証明書が使えなくなった（失効した）ときは、もう一度購入してもらう。
