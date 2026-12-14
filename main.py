@@ -3822,9 +3822,14 @@ async def apply_status_change(channel, panel, state, new_status):
             state.setdefault("meta", {})["guide"] = {"step": 0, "finished": False}
             update_order(state)
             await post_guide(channel, state, mention=True)
+            first_step = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))[0]
             if cheat_guide.is_android(state["answers"].get("device")):
                 await notify_staff(channel.guild, channel, panel, state,
                                    "🤖 入金を確認しました（Android・証明書なし）。入れ方の案内をお願いします。")
+            elif not first_step.get("cert"):
+                # bsre：UDIDはいらず、REGeared での買い方から始まる（最後まで進むとスタッフを呼ぶ）
+                await notify_staff(channel.guild, channel, panel, state,
+                                   "🗝️ 入金を確認しました。チケットで買い方の案内を始めています（終わるとお呼びします）。")
             else:
                 await notify_staff(channel.guild, channel, panel, state,
                                    "🗝️ 入金を確認しました。お客様がUDIDを送ったら、証明書を作ってチケットに送ってください"
@@ -5230,7 +5235,9 @@ def build_ai_system_prompt(state, question=""):
 - 料金は「導入のお手伝い＋証明書」の料金。チート本体はお客様が自分で購入する（どこで買うかは、購入後の導入の案内で伝える）。本体の日数はお客様が自由に選べる。本体の代金はこちらでは出さない。
 - 証明書とは：iPhoneにチートのアプリを入れるために必要な、そのiPhone専用の「許可証」のようなファイル。こちらで作って渡す（料金に込み）。お客様が自分で用意・購入するものではない。証明書が分からないお客様には、この言い方でかみくだいて説明する。
 - tale（iPhone）：お支払いのあと、チケットの案内でUDID（iPhone1台ごとに違う番号）を調べて「UDIDを送る」から送ってもらう。それを使って担当が証明書を作り、チケットに送る。届くまでお客様がすることはなく、待ってもらうだけ（届くと案内が自動で次に進む）。届く前に先の手順を案内しない。届いたあと、チケットの案内で入れ方（MEGAのアプリ・ipaのダウンロードなど）に進む。
-- bsre・bsクラック：お支払いのあとの導入（UDID・証明書・入れ方）は、すべてスタッフがチケットで案内する。AIからは手順を何も教えず、スタッフを待ってもらう。MEGAのアプリ・ipaのダウンロードはtaleだけの手順なので、bsre・bsクラックのお客様には絶対に言わない。
+- bsre（iPhone）：UDID・証明書はいらない。お支払いのあと、チケットの案内でREGeared（Telegramの中のお店）での買い方（bsre ＋ Signify Pro。Telegram Starsをチャージした残高で払う）を1ステップずつ案内する。買い終わったあと（アプリを入れるところ）はスタッフが案内する。
+- bsre（Android）・bsクラック：お支払いのあとの導入は、すべてスタッフがチケットで案内する。AIからは手順を何も教えず、スタッフを待ってもらう。
+- MEGAのアプリ・ipaのダウンロードはtaleだけの手順なので、bsre・bsクラックのお客様には絶対に言わない。
 - Android：証明書はいらない。お支払いのあと、入れ方はスタッフがチケットで案内する。
 - ゲームのアップデートでチートが使えなくなったときは、チート側が直るまで待ってもらう。
 - 証明書が使えなくなった（失効した）ときは、もう一度購入してもらう。

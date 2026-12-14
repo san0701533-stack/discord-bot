@@ -7,10 +7,14 @@
   "tip"（うまくいかないとき）・"image_note"（画像の下の一言）・"android"（Android だけ差し替える title・body・image）
 - 本文の中の {bundle_id} {password} {search} {file} は自動で置き換わる
 - iPhone は「証明書を作る（UDID）」から始まり、証明書が届くまで先に進めない
-- bsre・bsクラックは案内をまだ作っていないので何も出さない。tale の Android はスタッフに引き継ぐ（"handoff"）
+- bsre（iPhone）は REGeared での買い方（画像つき）。bsre の Android・bsクラックは案内をまだ作っていないので何も出さない
+- tale の Android はスタッフに引き継ぐ（"handoff"）
 """
 
 SIGN_SITE_URL = "https://sign.ipasign.cc"
+REGEAR_URL = "https://regear.cc/r/84NbBc"
+GLOW_NOTE = "赤く光っているところを押します"
+STEPS_NOTE = "①→②の順に押します"
 CERT_PASSWORD = "1"
 BUNDLE_ID = "com.rsgy.app"
 
@@ -24,6 +28,7 @@ PRODUCTS = {
         "emoji": "⭐",
         "description": "¥5,000（証明書込み）／オーナーいちおし・一番強い",
         "shop": "regear",
+        "guide": "regear_buy",  # 入金後の案内は REGeared での買い方（SHOP_STEPS["regear"]。iPhoneだけ。UDIDはいらない）
         "search": "bsre",
         "price": 5000,
     },
@@ -85,8 +90,7 @@ HANDOFF_ANDROID_STEP = {
 }
 
 
-# ※ 下の署名サイト・REGeared の手順（SIGN_SETUP_STEPS・SHOP_STEPS["regear"]・FINAL_STEP）は、
-#   bsre・bsクラックの案内をまだ作っていないので、チケットの案内では使っていない（bsre・bsクラックは何も出さない）。
+# ※ 下の署名サイトの手順（SIGN_SETUP_STEPS・FINAL_STEP）は、今はチケットの案内では使っていない。
 # 2〜3. 署名サイトで、IPA以外を先に入れておく
 SIGN_SETUP_STEPS = [
     {
@@ -115,36 +119,162 @@ SIGN_SETUP_STEPS = [
 
 # 4〜. チートを買う（ショップごと）
 SHOP_STEPS = {
+    # bsre：REGeared（Telegramのミニアプリ）で、bsre ＋ Signify Pro（iPhoneに入れる追加機能）を、
+    # Telegram Stars をチャージした残高で買う。手順と画像はオーナーの画面録画のとおり。画像は assets/bsre_guide/
+    # （tools/bsre_guide/make_images.py で作る。押すところが赤く光る）
     "regear": [
         {
+            "section": "準備",
             "title": "Telegramを入れる",
-            "body": "**Telegram** のアプリをダウンロードして、ログインしてください。",
+            "body": (
+                "**App Store** で **Telegram** のアプリを入れて、ログインしてください。\n"
+                "ここから先は **REGeared**（Telegramの中のお店）で {search} を買います。5分ほどで終わります。"
+            ),
+            "tip": "ログインは電話番号でします。SMSで届く番号を入れてください。",
             "links": [],
         },
         {
-            "title": "商品と値段を確認する",
+            "section": "1. REGearedを開く",
+            "title": "リンクを開く",
             "body": (
-                "下のボタンからリンクを開き、左下の **Open REGeared** をタップします。\n"
-                "下のバーの **カタログ** をタップして **{search}** を探し、何スターか値段を確認してください。"
+                "下の **REGearedを開く** を押します。\n"
+                "「Discordを退出」と出たら **サイトを見る** を押してください。"
             ),
-            "links": [("REGearedを開く", "https://regear.cc/r/84NbBc")],
+            "image": "bsre_guide/01.jpg", "image_note": GLOW_NOTE,
+            "links": [("REGearedを開く", REGEAR_URL)],
         },
         {
+            "section": "1. REGearedを開く",
+            "title": "OPEN APP を押す",
+            "body": "開いたページの **OPEN APP** を押します。",
+            "image": "bsre_guide/02.jpg", "image_note": GLOW_NOTE,
+            "links": [("REGearedを開く", REGEAR_URL)],
+        },
+        {
+            "section": "1. REGearedを開く",
+            "title": "Telegramで開く",
+            "body": "「\"Telegram\" で開きますか？」と出たら **開く** を押します。Telegram の中で REGeared が開きます。",
+            "image": "bsre_guide/03.jpg", "image_note": GLOW_NOTE,
+            "tip": "Telegram が入っていて、ログインできているか確かめてください。",
+            "links": [],
+        },
+        {
+            "section": "2. bsreを選ぶ",
+            "title": "カタログを開く",
+            "body": "下のバーの **カタログ** を押します。",
+            "image": "bsre_guide/04.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "2. bsreを選ぶ",
+            "title": "bsre を選ぶ",
+            "body": "**bsre1.** と書かれたものを押します。",
+            "image": "bsre_guide/05.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "2. bsreを選ぶ",
+            "title": "今すぐ購入を押す",
+            "body": "**BSRE** の画面が開くので、**今すぐ購入** を押します。",
+            "image": "bsre_guide/06.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "2. bsreを選ぶ",
+            "title": "期間を選ぶ",
+            "body": (
+                "① 使いたい期間を選びます（1週間・1ヶ月・3ヶ月など。お好きなもので大丈夫です）\n"
+                "② **購入** を押します"
+            ),
+            "image": "bsre_guide/07.jpg", "image_note": STEPS_NOTE,
+            "links": [],
+        },
+        {
+            "section": "2. bsreを選ぶ",
+            "title": "「2台目の端末」は付けない",
+            "body": "「2台目の端末」と出たら、**アドオンなし** を押します。",
+            "image": "bsre_guide/08.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "2. bsreを選ぶ",
+            "title": "Signify Pro を付ける",
+            "body": (
+                "「Signify Pro」と出たら、下の **Signify Pro**（1クリックインストール・+500）を押します。\n"
+                "⚠️ iPhoneに入れるのに使うので、**アドオンなしではなく、必ず Signify Pro** を選んでください。"
+            ),
+            "image": "bsre_guide/09.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "2. bsreを選ぶ",
+            "title": "購入を確かめる",
+            "body": (
+                "「購入の確認」に **BSRE** と **Signify Pro** の2つがあるか確かめて、**はい、購入します** を押します。\n"
+                "**合計** の数（スターの数）は、このあと使うので覚えておいてください。"
+            ),
+            "image": "bsre_guide/10.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "3. スターをチャージ",
+            "title": "残高から支払う",
+            "body": "「お支払い方法を選択してください」と出たら **残高から支払う** を押します。",
+            "image": "bsre_guide/11.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "3. スターをチャージ",
+            "title": "チャージを押す",
+            "body": "はじめは残高が0なので「スターが足りません」と出ます。**チャージ** を押します。",
+            "image": "bsre_guide/12.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "3. スターをチャージ",
+            "title": "チャージする数を選ぶ",
+            "body": (
+                "① さっきの **合計** と同じ数のスターを選びます（例：合計が2500なら **2500**）\n"
+                "② **支払いに進む** を押します"
+            ),
+            "image": "bsre_guide/13.jpg", "image_note": STEPS_NOTE,
+            "tip": "ちょうどの数がないときは、下のバーを動かすか **カスタム** で、合計と同じ数にしてください。",
+            "links": [],
+        },
+        {
+            "section": "4. 支払う",
+            "title": "Telegram Stars を選ぶ",
+            "body": "支払い方法の画面が開くので、いちばん下の **Telegram Stars** を押します。",
+            "image": "bsre_guide/14.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "4. 支払う",
+            "title": "確認して支払う",
+            "body": "Telegram に戻って「購入を確認」と出たら、**確認して支払う** を押します。",
+            "image": "bsre_guide/15.jpg", "image_note": GLOW_NOTE,
+            "links": [],
+        },
+        {
+            "section": "4. 支払う",
             "title": "スターを買う",
             "body": (
-                "下のバーから **ホーム** を選び、**スター残高** をタップします。\n"
-                "お支払い方法は **テレグラムスター** を選び、さっき確認した値段分のスターを買ってください。"
+                "「◯◯スターが必要です」と出たら、**いちばん上**（必要な数のスター）を押して、"
+                "Apple の画面で支払います（Face ID など）。\n"
+                "支払いが終わったら「できた」を押してください。"
             ),
+            "image": "bsre_guide/16.jpg", "image_note": GLOW_NOTE,
+            "tip": "支払いはお客様のApple IDで行います（App Storeでアプリを買うときと同じです）。",
             "links": [],
         },
         {
-            "title": "チートを買う",
+            "title": "お支払いありがとうございました",
             "body": (
-                "**{search}** に戻って **今すぐ購入** をタップし、何日分買うか決めて **購入** をタップします。\n"
-                "**アドオンなし** を2回タップしたら、**残高から支払う** をタップして購入完了です。\n"
-                "購入すると{file}が届くので、スマホに保存してください。"
+                "ここまでお疲れさまでした。\n"
+                "**この先（アプリを入れるところ）は、スタッフがこのチケットでご案内します。** 少しお待ちください。"
             ),
             "links": [],
+            "handoff": True,
         },
     ],
     # tale：TalePay（Telegramのミニアプリ）で Telegram Stars を買って残高にチャージし、製品を買う。
@@ -470,9 +600,14 @@ def guide_steps(product_key, device=None):
 
     - tale（iPhone）     ：証明書を作る（UDID）→ （届いたら）通常の tale の入れ方
     - tale（Android）    ：スタッフに引き継ぐ
-    - bsre・bsクラック   ：案内はまだ作っていないので、何も出さない（UDIDも。スタッフが案内する）
+    - bsre（iPhone）     ：REGeared での買い方（Signify Pro 付き。UDIDはいらない）→ 最後にスタッフに引き継ぐ
+    - bsre（Android）・bsクラック：案内はまだ作っていないので、何も出さない（スタッフが案内する）
     """
     product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
+    if product.get("guide") == "regear_buy":
+        if is_android(device):
+            return []
+        return _fill(SHOP_STEPS["regear"], device, product.get("search") or "商品", "ファイル")
     if product.get("guide") != "tale_ipa":
         return []
     if is_android(device):
