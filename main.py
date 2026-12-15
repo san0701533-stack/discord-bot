@@ -2334,6 +2334,60 @@ async def rename_ticket_for_order(channel, state, *, cert_wait=False):
         set_ticket_name(channel, ticket_name_paid(state, display_name))
 
 
+OLD_TICKET_NAME_PREFIX = "ticket-"     # 名前の付け方を変える前のチケット（起動したときに今の決まりの名前にする）
+
+
+def ticket_name_for_state(state, display_name, marked_paid=False):
+    """今の注文の進み具合に合う名前（今あるチケットを直すとき用）。
+
+    marked_paid：スタッフが前の名前に手で🟢を付けていた（Botの外で払ってもらったものなど）。入金済みとして扱う。
+    """
+    if state is None or not (guide_active(state) or state.get("status") == "done"):
+        if marked_paid:
+            return ticket_name_paid(state or {"answers": {}}, display_name)
+        return ticket_name_unpaid(display_name)
+    guide = state.get("meta", {}).get("guide")
+    if guide and is_cheat_order(state):
+        steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
+        if steps and _waiting_cert(guide, steps[min(guide.get("step", 0), len(steps) - 1)]):
+            return ticket_name_cert_wait(display_name)
+    return ticket_name_paid(state, display_name)
+
+
+async def rename_old_tickets():
+    """名前が「ticket-…」のままのチケットを、注文の進み具合に合わせた名前にする（1つずつ、間を空けて）。"""
+    renamed = 0
+    for guild in bot.guilds:
+        for channel in list(guild.text_channels):
+            if not is_ticket(channel) or not channel.name.startswith(OLD_TICKET_NAME_PREFIX):
+                continue
+            if channel.id in _ticket_name_tasks:
+                continue                        # 入金確認などで、もう名前を変えている
+            owner_id = get_ticket_owner(channel)
+            if not owner_id:
+                continue
+            state = _latest_order_in_channel(channel.id)
+            display_name = await ticket_owner_display_name(guild, owner_id)
+            if display_name is None:
+                display_name = channel.name[len(OLD_TICKET_NAME_PREFIX):].rstrip("🟢🟥🟨")
+            name = ticket_name_for_state(state, display_name, marked_paid=channel.name.endswith(TICKET_NAME_GREEN))
+            try:
+                await channel.edit(name=name[:100], reason="チケットの名前を今の決まりに合わせる")
+                renamed += 1
+                logger.info("今あるチケットの名前を変更: #%s → %s", channel.name, name)
+            except discord.HTTPException as error:
+                log_http_error(f"今あるチケットの名前の変更 #{channel.name}", error)
+            await asyncio.sleep(2)
+    if renamed:
+        logger.info("今あるチケットの名前を %s 件変えました。", renamed)
+
+
+async def rename_old_tickets_safely():
+    try:
+        await rename_old_tickets()
+    except Exception as error:
+        log_unexpected_error("今あるチケットの名前の変更", error)
+
 def guide_waits_cert(state):
     """入金のあと、最初に証明書を待つチートの注文か（tale の iPhone など）。"""
     answers = state["answers"]
@@ -5777,6 +5831,9 @@ async def on_ready():
             await start_guides_without_payment()
         except Exception as error:
             log_unexpected_error("導入の案内（入金確認なし）", error)
+    if not getattr(bot, "_old_tickets_renamed", False):
+        bot._old_tickets_renamed = True
+        asyncio.create_task(rename_old_tickets_safely())
     if not getattr(bot, "_warn_bug_notice_sent", False):
         bot._warn_bug_notice_sent = True
         try:
