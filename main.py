@@ -2253,6 +2253,18 @@ def ticket_name_unpaid(display_name):
     return f"{_ticket_name_part(display_name)}{TICKET_NAME_RED}"
 
 
+# チケットの名前で使う、ランクの短い呼び方（プロはそのまま）
+RANK_SHORT_NAMES = {"エリート": "エリ", "レジェンド": "レ", "マスター": "マス"}
+
+
+def short_rank_name(rank):
+    name = RANK_NAMES.get(rank, str(rank))
+    for long_name, short in RANK_SHORT_NAMES.items():
+        if name.startswith(long_name):
+            return short + name[len(long_name):]
+    return name
+
+
 def ticket_name_paid(state, display_name):
     """入金確認のあとの名前。"""
     name = _ticket_name_part(display_name)
@@ -2267,9 +2279,9 @@ def ticket_name_paid(state, display_name):
         if service == "trophy" and start is not None and goal is not None:
             head = f"{start}〜{goal}"
         elif service == "gift" and start is not None:
-            head = f"{RANK_NAMES.get(start, start)}献上{answers.get('count') or ''}回"
+            head = f"{short_rank_name(start)}献上{answers.get('count') or ''}回"
         elif start is not None and goal is not None:
-            head = f"{RANK_NAMES.get(start, start)}〜{RANK_NAMES.get(goal, goal)}"
+            head = f"{short_rank_name(start)}〜{short_rank_name(goal)}"
     elif category == "middle":
         head = "仲介"
     head = _ticket_name_part(head, 40) + "-" if head else ""
