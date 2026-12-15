@@ -2229,7 +2229,118 @@ async def start_guides_without_payment():
             meta["manual_guide"] = True
             update_order(state)
             await post_guide(channel, state, mention=True)
+            await rename_ticket_for_order(channel, state, cert_wait=guide_waits_cert(state))
         logger.info("導入の案内を出しました（入金確認なし）: #%s / #%s", state["order_id"], channel.name)
+
+
+# ---- チケットの名前（進み具合が一目で分かるように） ----
+# 入金確認の前   ：「表示名🟥」
+# 入金確認のあと ：チートは「チート名 表示名🟢」、代行・同行は「現在〜目標 表示名🟢」
+# 証明書待ち     ：「bs 表示名 証明書待ち🟨」（チートの iPhone。証明書が届いたら🟢にする）
+# チャンネル名の変更は Discord で「10分に2回まで」なので、最後に頼んだ名前だけを順番に付ける
+TICKET_NAME_RED = "🟥"
+TICKET_NAME_GREEN = "🟢"
+TICKET_NAME_YELLOW = "🟨"
+_ticket_name_wanted = {}
+_ticket_name_tasks = {}
+
+
+def _ticket_name_part(text, limit=40):
+    return re.sub(r"\s+", "-", (text or "").strip())[:limit] or "お客様"
+
+
+def ticket_name_unpaid(display_name):
+    return f"{_ticket_name_part(display_name)}{TICKET_NAME_RED}"
+
+
+def ticket_name_paid(state, display_name):
+    """入金確認のあとの名前。"""
+    name = _ticket_name_part(display_name)
+    answers = state["answers"]
+    category = answers.get("category")
+    head = None
+    if category == "cheat":
+        head = display_value(state, "product") or "チート"
+    elif category == "boost":
+        service = answers.get("service")
+        start, goal = answers.get("start"), answers.get("goal")
+        if service == "trophy" and start is not None and goal is not None:
+            head = f"{start}〜{goal}"
+        elif service == "gift" and start is not None:
+            head = f"{RANK_NAMES.get(start, start)}献上{answers.get('count') or ''}回"
+        elif start is not None and goal is not None:
+            head = f"{RANK_NAMES.get(start, start)}〜{RANK_NAMES.get(goal, goal)}"
+    elif category == "middle":
+        head = "仲介"
+    head = _ticket_name_part(head, 40) + "-" if head else ""
+    return f"{head}{name}{TICKET_NAME_GREEN}"
+
+
+def ticket_name_cert_wait(display_name):
+    return f"bs-{_ticket_name_part(display_name)}-証明書待ち{TICKET_NAME_YELLOW}"
+
+
+async def ticket_owner_display_name(guild, owner_id):
+    member = await fetch_ticket_owner_member(guild, owner_id)
+    if member is not None:
+        return member.display_name
+    try:
+        user = bot.get_user(owner_id) or await bot.fetch_user(owner_id)
+        return user.display_name
+    except discord.HTTPException:
+        return None
+
+
+def set_ticket_name(channel, name):
+    """チケットの名前を変える（待たずに戻る）。続けて頼んだときは最後の名前になる。"""
+    if channel is None or not name:
+        return
+    _ticket_name_wanted[channel.id] = name[:100]
+    task = _ticket_name_tasks.get(channel.id)
+    if task is None or task.done():
+        _ticket_name_tasks[channel.id] = asyncio.create_task(_ticket_name_worker(channel))
+
+
+async def _ticket_name_worker(channel):
+    applied = None
+    try:
+        while True:
+            want = _ticket_name_wanted.get(channel.id)
+            if want is None or want == applied:
+                return
+            try:
+                await channel.edit(name=want, reason="チケットの進み具合")
+            except discord.NotFound:
+                return
+            except discord.HTTPException as error:
+                log_http_error("チケットの名前の変更", error)
+                return
+            applied = want
+            logger.info("チケットの名前を変更: %s", want)
+    finally:
+        if _ticket_name_wanted.get(channel.id) in (applied, None):
+            _ticket_name_wanted.pop(channel.id, None)
+        _ticket_name_tasks.pop(channel.id, None)
+
+
+async def rename_ticket_for_order(channel, state, *, cert_wait=False):
+    """注文の進み具合に合わせて、チケットの名前を変える。"""
+    if channel is None or not state.get("owner_id"):
+        return
+    display_name = await ticket_owner_display_name(channel.guild, state["owner_id"])
+    if cert_wait:
+        set_ticket_name(channel, ticket_name_cert_wait(display_name))
+    else:
+        set_ticket_name(channel, ticket_name_paid(state, display_name))
+
+
+def guide_waits_cert(state):
+    """入金のあと、最初に証明書を待つチートの注文か（tale の iPhone など）。"""
+    answers = state["answers"]
+    if answers.get("category") != "cheat":
+        return False
+    steps = cheat_guide.guide_steps(answers.get("product"), answers.get("device"))
+    return bool(steps) and bool(steps[0].get("cert")) and not state.get("meta", {}).get("guide", {}).get("cert_received")
 
 
 def _waiting_cert(guide, step):
@@ -2330,6 +2441,7 @@ async def mark_cert_received(channel, state):
         guide["step"] = cert_idx + 1
     update_order(state)
     logger.info("証明書が届いた: #%s", state["order_id"])
+    await rename_ticket_for_order(channel, state)
     await safe_send(
         channel,
         f"🔑 <@{state['owner_id']}> さん、証明書が届きました！ 下の案内に進んでください。",
@@ -3856,6 +3968,8 @@ async def apply_status_change(channel, panel, state, new_status):
     panel = await edit_panel(panel, state)
     if credited:
         asyncio.create_task(notify_inviter(credited, state["owner_id"]))
+    if new_status == "paid":
+        await rename_ticket_for_order(channel, state, cert_wait=guide_waits_cert(state))
     if new_status == "paid" and state.get("owner_id"):
         # 常連・VIP：買った回数を数え、届いたらロールを付けてチケットでお祝いする
         count = invite_store.record_purchase(state["owner_id"], state["order_id"], state["answers"].get("category"))
@@ -4155,7 +4269,7 @@ async def open_ticket(interaction, order_category=None, other=None):
                     overwrites[owner_member] = discord.PermissionOverwrite(**TICKET_EXTRA_ACCESS_PERMS)
 
             channel = await guild.create_text_channel(
-                name=f"ticket-{user.name}",
+                name=ticket_name_unpaid(getattr(user, "display_name", None) or user.name),
                 category=category,
                 overwrites=overwrites,
                 topic=topic,
