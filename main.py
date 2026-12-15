@@ -270,10 +270,11 @@ intents.members = True
 class SupportBot(commands.Bot):
     async def setup_hook(self):
         # 再起動でファイルが消えていたら、DMのバックアップから注文・AIの学習データを戻す
-        global _order_store, _ai_knowledge
+        global _order_store, _ai_knowledge, _sales_ledger
         await data_store.restore()
         _order_store = None
         _ai_knowledge = None
+        _sales_ledger = None
         invite_store.reset()
         alt_store.reset()
         _jisseki_count["pending"] = None   # 戻したファイルから読み直す
@@ -418,6 +419,15 @@ def is_staff(member):
     if member.id in TICKET_EXTRA_ACCESS_IDS or member.id == CHEAT_STAFF_USER_ID:
         return True
     return any(role.id in STAFF_ROLES or role.id in TICKET_EXTRA_ACCESS_IDS for role in member.roles)
+
+
+def is_staff_user_id(user_id):
+    """そのIDの人が運営（オーナー・スタッフ）か。売上から、運営が自分で入れた注文を外すのに使う。"""
+    if not user_id:
+        return False
+    if user_id in (COMMAND_OWNER_ID, CHEAT_STAFF_USER_ID) or user_id in TICKET_EXTRA_ACCESS_IDS:
+        return True
+    return any(is_staff(guild.get_member(user_id)) for guild in bot.guilds)
 
 
 def is_command_owner(user):
@@ -1181,11 +1191,71 @@ def _upgrade_rank_numbers(state):
     meta["rank_v"] = RANK_VERSION
 
 
+# 売上の記録：注文の記録は ORDER_KEEP_DAYS 日で消すので、消す前に、入金を確認した注文の売上だけをここに残す
+# （/売上 期間:全部 で、前の分も合わせて数えられるように）。{注文ID: sale_record()}
+SALES_LEDGER_PATH = os.path.join(BASE_DIR, "data", "sales.json")
+_sales_ledger = None
+
+
+def _load_sales_ledger():
+    global _sales_ledger
+    if _sales_ledger is None:
+        try:
+            with open(SALES_LEDGER_PATH, encoding="utf-8") as f:
+                _sales_ledger = json.load(f)
+        except FileNotFoundError:
+            _sales_ledger = {}
+        except (OSError, ValueError) as error:
+            logger.error("売上の記録の読み込みに失敗しました: %s", error)
+            _sales_ledger = {}
+    return _sales_ledger
+
+
+def _write_sales_ledger():
+    try:
+        os.makedirs(os.path.dirname(SALES_LEDGER_PATH), exist_ok=True)
+        tmp = SALES_LEDGER_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_load_sales_ledger(), f, ensure_ascii=False)
+        os.replace(tmp, SALES_LEDGER_PATH)
+    except OSError as error:
+        logger.error("売上の記録の保存に失敗しました: %s", error)
+
+
+def sale_record(state):
+    """入金を確認した注文の、売上として数える中身。入金を確認していない注文は None。"""
+    if state.get("status") not in ("paid", "done"):
+        return None
+    answers = state.get("answers") or {}
+    category = answers.get("category")
+    if category == "boost":
+        label = SERVICE_LABELS.get(answers.get("service")) or "そのほか"
+    elif category == "cheat":
+        label = display_value(state, "product") or "そのほか"
+    else:
+        label = None
+    return {
+        "owner_id": state.get("owner_id"), "category": category, "label": label,
+        "amount": order_amount(state), "base": order_base_amount(state), "paid_at": _paid_at(state),
+    }
+
+
 def _write_order_store():
     store = _load_order_store()
     cutoff = time.time() - ORDER_KEEP_DAYS * 86400
+    archived = False
     for order_id in [k for k, v in store.items() if v.get("updated", 0) < cutoff]:
-        store.pop(order_id, None)
+        entry = store.pop(order_id, None)
+        try:
+            record = sale_record((entry or {}).get("state") or {})
+        except Exception as error:      # 古い形の注文で読めなくても、保存は止めない
+            logger.error("売上の記録に残せませんでした: #%s %s", order_id, error)
+            record = None
+        if record:
+            _load_sales_ledger()[order_id] = record
+            archived = True
+    if archived:
+        _write_sales_ledger()
     try:
         os.makedirs(os.path.dirname(ORDER_STORE_PATH), exist_ok=True)
         tmp = ORDER_STORE_PATH + ".tmp"
@@ -5347,7 +5417,7 @@ data_store = data_backup.DataBackup(
     bot,
     NUKE_BACKUP_USER_ID,
     {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH, "invites": INVITE_STORE_PATH,
-     "jisseki": JISSEKI_COUNT_PATH, "verify": VERIFY_STORE_PATH},
+     "jisseki": JISSEKI_COUNT_PATH, "verify": VERIFY_STORE_PATH, "sales": SALES_LEDGER_PATH},
 )
 # 招待キャンペーンの記録（誰の招待で入ったか・クーポン）。書き換えたらDMにもバックアップする
 invite_store = invite_campaign.InviteStore(INVITE_STORE_PATH, on_save=lambda: data_store.schedule())
@@ -5849,20 +5919,27 @@ def _paid_at(state):
     return None
 
 
+def sale_records():
+    """売上として数える注文（今の注文の記録＋消した注文の売上の記録）。運営が自分で入れた注文は外す。"""
+    records = dict(_load_sales_ledger())
+    for order_id, entry in _load_order_store().items():
+        record = sale_record(entry.get("state") or {})
+        if record:
+            records[order_id] = record
+        else:
+            records.pop(order_id, None)
+    return [record for record in records.values() if not is_staff_user_id(record.get("owner_id"))]
+
+
 def weekly_sales(start, end):
     """期間内に入金を確認した注文の、区分ごとの {件数, 金額}。"""
     totals = {key: {"count": 0, "amount": 0} for key in WEEKLY_REPORT_CATEGORIES}
-    for entry in _load_order_store().values():
-        state = entry.get("state") or {}
-        category = (state.get("answers") or {}).get("category")
-        if category not in totals or state.get("status") not in ("paid", "done"):
+    for record in sale_records():
+        category, paid_at = record.get("category"), record.get("paid_at")
+        if category not in totals or not paid_at or not start.timestamp() <= paid_at < end.timestamp():
             continue
-        paid_at = _paid_at(state)
-        if not paid_at or not start.timestamp() <= paid_at < end.timestamp():
-            continue
-        amount = order_amount(state) or 0
         totals[category]["count"] += 1
-        totals[category]["amount"] += amount
+        totals[category]["amount"] += record.get("amount") or 0
     return totals
 
 
@@ -5888,7 +5965,7 @@ def render_weekly_report(start, end, *, in_progress=False):
     lines.append(DIVIDER)
     lines.append(f"**合計**：¥{all_amount:,}（{all_count}件）")
     lines.append(f"　→ 2割：**¥{all_amount * BOOST_SHARE_PERCENT // 100:,}**")
-    lines.append("-# 入金を確認した日で数えています（キャンセルした注文は入りません）")
+    lines.append("-# 入金を確認した日で数えています（スタッフ・オーナーが自分で入れた注文と、キャンセルした注文は入りません）")
     return "\n".join(lines)
 
 
@@ -5896,18 +5973,8 @@ SALES_CATEGORIES = ("boost", "cheat", "middle")   # 全部の売上まとめに�
 SALES_TOP_BUYERS = 3
 
 
-def _sales_detail_label(state):
-    """区分の中の内訳の名前（代行はサービス、チートは商品）。"""
-    answers = state.get("answers") or {}
-    if answers.get("category") == "boost":
-        return SERVICE_LABELS.get(answers.get("service")) or "そのほか"
-    if answers.get("category") == "cheat":
-        return display_value(state, "product") or "そのほか"
-    return None
-
-
 def total_sales():
-    """注文の記録に残っている、入金を確認した注文全部の集計。"""
+    """入金を確認した注文全部の集計（記録が消えた前の注文も、売上の記録から数える）。"""
     def bucket():
         return {"count": 0, "amount": 0}
 
@@ -5916,31 +5983,29 @@ def total_sales():
         "details": {key: {} for key in SALES_CATEGORIES}, "months": {}, "buyers": {},
         "discount": bucket(), "no_amount": 0, "first": None, "last": None,
     }
-    for entry in _load_order_store().values():
-        state = entry.get("state") or {}
-        category = (state.get("answers") or {}).get("category")
-        if category not in data["categories"] or state.get("status") not in ("paid", "done"):
+    for record in sale_records():
+        category = record.get("category")
+        if category not in data["categories"]:
             continue
-        amount = order_amount(state)
+        amount = record.get("amount")
         if amount is None:
             data["no_amount"] += 1      # 金額をスタッフが案内した注文などで、金額が記録されていない
             amount = 0
         targets = [data["all"], data["categories"][category]]
-        label = _sales_detail_label(state)
-        if label:
-            targets.append(data["details"][category].setdefault(label, bucket()))
-        paid_at = _paid_at(state)
+        if record.get("label"):
+            targets.append(data["details"][category].setdefault(record["label"], bucket()))
+        paid_at = record.get("paid_at")
         if paid_at:
             moment = datetime.fromtimestamp(paid_at, JST)
             targets.append(data["months"].setdefault((moment.year, moment.month), bucket()))
             data["first"] = min(data["first"] or paid_at, paid_at)
             data["last"] = max(data["last"] or paid_at, paid_at)
-        if state.get("owner_id"):
-            targets.append(data["buyers"].setdefault(state["owner_id"], bucket()))
+        if record.get("owner_id"):
+            targets.append(data["buyers"].setdefault(record["owner_id"], bucket()))
         for target in targets:
             target["count"] += 1
             target["amount"] += amount
-        cut = (order_base_amount(state) or 0) - amount
+        cut = (record.get("base") or 0) - amount
         if cut > 0:
             data["discount"]["count"] += 1
             data["discount"]["amount"] += cut
@@ -5995,8 +6060,8 @@ def render_total_sales():
     lines.extend(f"　{i}. <@{user_id}>　{yen(item)}" for i, (user_id, item) in enumerate(buyers, 1))
     if data["no_amount"]:
         lines.append(f"-# 金額が記録されていない注文が {data['no_amount']}件 あります（¥0 で数えています）")
-    lines.append(f"-# Botで入金を確認した注文だけ・割引のあとの金額です。注文の記録は、最後に動いてから{ORDER_KEEP_DAYS}日で消えるので、"
-                 "それより前の分は入っていません（キャンセルした注文も入りません）")
+    lines.append("-# Botで入金を確認した注文だけ・割引のあとの金額です。前の分も全部入っています"
+                 "（スタッフ・オーナーが自分で入れた注文と、キャンセルした注文は入りません）")
     return "\n".join(lines)[:2000]
 
 
