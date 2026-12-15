@@ -5892,6 +5892,114 @@ def render_weekly_report(start, end, *, in_progress=False):
     return "\n".join(lines)
 
 
+SALES_CATEGORIES = ("boost", "cheat", "middle")   # 全部の売上まとめに出す区分（2割を出すのは代行・チートだけ）
+SALES_TOP_BUYERS = 3
+
+
+def _sales_detail_label(state):
+    """区分の中の内訳の名前（代行はサービス、チートは商品）。"""
+    answers = state.get("answers") or {}
+    if answers.get("category") == "boost":
+        return SERVICE_LABELS.get(answers.get("service")) or "そのほか"
+    if answers.get("category") == "cheat":
+        return display_value(state, "product") or "そのほか"
+    return None
+
+
+def total_sales():
+    """注文の記録に残っている、入金を確認した注文全部の集計。"""
+    def bucket():
+        return {"count": 0, "amount": 0}
+
+    data = {
+        "all": bucket(), "categories": {key: bucket() for key in SALES_CATEGORIES},
+        "details": {key: {} for key in SALES_CATEGORIES}, "months": {}, "buyers": {},
+        "discount": bucket(), "no_amount": 0, "first": None, "last": None,
+    }
+    for entry in _load_order_store().values():
+        state = entry.get("state") or {}
+        category = (state.get("answers") or {}).get("category")
+        if category not in data["categories"] or state.get("status") not in ("paid", "done"):
+            continue
+        amount = order_amount(state)
+        if amount is None:
+            data["no_amount"] += 1      # 金額をスタッフが案内した注文などで、金額が記録されていない
+            amount = 0
+        targets = [data["all"], data["categories"][category]]
+        label = _sales_detail_label(state)
+        if label:
+            targets.append(data["details"][category].setdefault(label, bucket()))
+        paid_at = _paid_at(state)
+        if paid_at:
+            moment = datetime.fromtimestamp(paid_at, JST)
+            targets.append(data["months"].setdefault((moment.year, moment.month), bucket()))
+            data["first"] = min(data["first"] or paid_at, paid_at)
+            data["last"] = max(data["last"] or paid_at, paid_at)
+        if state.get("owner_id"):
+            targets.append(data["buyers"].setdefault(state["owner_id"], bucket()))
+        for target in targets:
+            target["count"] += 1
+            target["amount"] += amount
+        cut = (order_base_amount(state) or 0) - amount
+        if cut > 0:
+            data["discount"]["count"] += 1
+            data["discount"]["amount"] += cut
+    return data
+
+
+def render_total_sales():
+    data = total_sales()
+
+    def yen(item):
+        return f"¥{item['amount']:,}（{item['count']}件）"
+
+    def share(amount):
+        return f"¥{amount * BOOST_SHARE_PERCENT // 100:,}"
+
+    period = ""
+    if data["first"]:
+        first, last = (datetime.fromtimestamp(t, JST) for t in (data["first"], data["last"]))
+        period = f"　{first.year}/{first.month}/{first.day}〜{last.year}/{last.month}/{last.day}"
+    lines = [f"📊 **売上まとめ（全部）**{period}", DIVIDER]
+    total = data["all"]
+    if not total["count"]:
+        lines.append("入金を確認した注文は、まだ記録にありません。")
+        return "\n".join(lines)
+    lines.append(f"**合計**：{yen(total)}")
+    lines.append(f"　お客様 {len(data['buyers'])}人　·　1件あたり ¥{total['amount'] // total['count']:,}")
+    lines.append(DIVIDER)
+    shared = 0
+    for category in SALES_CATEGORIES:
+        item = data["categories"][category]
+        if category not in WEEKLY_REPORT_CATEGORIES and not item["count"]:
+            continue
+        line = f"**{CATEGORY_LABELS[category]}**：{yen(item)}"
+        if category in WEEKLY_REPORT_CATEGORIES:
+            shared += item["amount"]
+            line += f"　→ 2割：**{share(item['amount'])}**"
+        elif category == "middle":
+            line += "（手数料）"
+        lines.append(line)
+        details = sorted(data["details"][category].items(), key=lambda kv: -kv[1]["amount"])
+        lines.extend(f"　・{label}：{yen(detail)}" for label, detail in details)
+    lines.append(f"**代行・チートの2割**：**{share(shared)}**")
+    if data["months"]:
+        lines.append(DIVIDER)
+        lines.append("**月ごと**")
+        lines.extend(f"　・{year}年{month}月：{yen(item)}" for (year, month), item in sorted(data["months"].items()))
+    lines.append(DIVIDER)
+    if data["discount"]["count"]:
+        lines.append(f"**割引・クーポンで引いた金額**：¥{data['discount']['amount']:,}（{data['discount']['count']}件）")
+    buyers = sorted(data["buyers"].items(), key=lambda kv: (-kv[1]["amount"], -kv[1]["count"]))[:SALES_TOP_BUYERS]
+    lines.append("**たくさん買ってくれた人**")
+    lines.extend(f"　{i}. <@{user_id}>　{yen(item)}" for i, (user_id, item) in enumerate(buyers, 1))
+    if data["no_amount"]:
+        lines.append(f"-# 金額が記録されていない注文が {data['no_amount']}件 あります（¥0 で数えています）")
+    lines.append(f"-# Botで入金を確認した注文だけ・割引のあとの金額です。注文の記録は、最後に動いてから{ORDER_KEEP_DAYS}日で消えるので、"
+                 "それより前の分は入っていません（キャンセルした注文も入りません）")
+    return "\n".join(lines)[:2000]
+
+
 async def post_weekly_report_if_due():
     now = datetime.now(JST)
     end = week_start(now)                  # 終わったばかりの週の終わり＝今週の月曜0時
@@ -5920,17 +6028,21 @@ async def weekly_report_loop():
         await asyncio.sleep(WEEKLY_REPORT_CHECK_SECONDS)
 
 
-@bot.tree.command(name="売上", description="今週（または先週）の売上と2割を見る（オーナー用）")
+@bot.tree.command(name="売上", description="今週・先週の売上と2割、または全部の売上のくわしいまとめを見る（オーナー用）")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
-@app_commands.rename(which="週")
-@app_commands.describe(which="どの週を見るか（省略すると今週）")
+@app_commands.rename(which="期間")
+@app_commands.describe(which="どの期間を見るか（省略すると今週。全部は、区分・商品・月ごとのくわしいまとめ）")
 @app_commands.choices(which=[
     app_commands.Choice(name="今週", value="this"),
     app_commands.Choice(name="先週", value="last"),
+    app_commands.Choice(name="全部", value="all"),
 ])
 async def weekly_sales_command(interaction: discord.Interaction, which: app_commands.Choice[str] = None):
     if not await _owner_only(interaction):
+        return
+    if which is not None and which.value == "all":
+        await _reply(interaction, render_total_sales())
         return
     start = week_start(datetime.now(JST))
     in_progress = which is None or which.value != "last"
