@@ -2172,8 +2172,10 @@ def _guide_step_items(kicker, steps, idx, extra_buttons=()):
         filled = round((idx + 1) / len(steps) * 10)
         dots = "▰" * filled + "▱" * (10 - filled)
     section = f"\n-# {step['section']}" if step.get("section") else ""
+    # 1ステップだけの画面（UDIDだけ送ってもらうとき）は、進み具合を出さない
+    progress = f"**導入 {idx + 1} / {len(steps)}**　{dots}{section}" if len(steps) > 1 else ""
     items = [
-        _head(kicker, f"**導入 {idx + 1} / {len(steps)}**　{dots}{section}", f"## {step['title']}"),
+        _head(kicker, progress, f"## {step['title']}"),
         _sep(),
         _text(step["body"]),
     ]
@@ -2670,8 +2672,8 @@ async def on_udid_lookup_message(message):
     except discord.HTTPException as error:
         log_http_error("UDIDさがしの返事", error)
 
-def build_udid_modal():
-    modal = discord.ui.Modal(title="UDIDを送る", custom_id="ord:udidm", timeout=600)
+def build_udid_modal(custom_id="ord:udidm"):
+    modal = discord.ui.Modal(title="UDIDを送る", custom_id=custom_id, timeout=600)
     modal.add_item(discord.ui.TextInput(
         label="UDID（サイトでコピーした英数字）", custom_id="udid",
         placeholder="例：00000000-0000000000000000",
@@ -2747,7 +2749,7 @@ async def handle_udid_action(interaction, state, submitted):
 CHEAT_GUIDE_PREFIX = "cg:"
 
 
-def render_cheat_command_guide(guide_key, device, idx, target_id, *, finished=False, mention=False):
+def render_cheat_command_guide(guide_key, device, idx, target_id, *, finished=False, mention=False, udid=None):
     device = cheat_guide.command_guide_device(guide_key, device)
     steps = cheat_guide.command_guide_steps(guide_key, device)
     idx = max(0, min(idx, len(steps) - 1))
@@ -2757,9 +2759,23 @@ def render_cheat_command_guide(guide_key, device, idx, target_id, *, finished=Fa
     if finished:
         # 最後まで進んだ画面は画像を付けない（画像の欄だけ残ると、Discordに送れない）
         return _layout(_head(kicker, "### 🎉 お疲れさまでした！", guide["done"]))
+    tail = f"{guide_key}:{device}:{idx}:{target_id}"
+    if steps[idx].get("udid"):
+        # UDIDだけを送ってもらう画面：「できた」ではなく「UDIDを送る」で送る
+        items = _guide_step_items(kicker, steps, idx, (
+            _btn("UDIDを送り直す" if udid else "UDIDを送る", f"{CHEAT_GUIDE_PREFIX}udid:{tail}",
+                 style=discord.ButtonStyle.primary, emoji="📱"),
+        ))
+        if udid:
+            items.append(_text(f"-# ✅ 送ったUDID：`{udid}`"))
+        items.append(_sep())
+        if udid:
+            items.append(_text(f"### ✅ UDIDを受け取りました\n{guide['done']}"))
+        items.append(_row(_btn("うまくいかない", f"{CHEAT_GUIDE_PREFIX}help:{tail}", emoji="🆘")))
+        items.append(_text("-# 分からないことは、このチャンネルにそのまま書き込んでください。スタッフがお答えします"))
+        return _layout(*items, outside=f"<@{target_id}>" if mention and target_id else None)
     items = _guide_step_items(kicker, steps, idx)
     items.append(_sep())
-    tail = f"{guide_key}:{device}:{idx}:{target_id}"
     items.append(_row(
         _btn("戻る", f"{CHEAT_GUIDE_PREFIX}back:{tail}", emoji="◀️", disabled=idx == 0),
         _btn("できた", f"{CHEAT_GUIDE_PREFIX}next:{tail}", style=discord.ButtonStyle.success, emoji="✅"),
@@ -2774,9 +2790,69 @@ def cheat_command_guide_files(guide_key, device, idx):
     return _step_files(steps[max(0, min(idx, len(steps) - 1))])
 
 
+async def handle_command_guide_udid(interaction, guide_key, device, idx, target_id, submitted):
+    """/導入 種類:UDID の「UDIDを送る」：フォームを開き、届いたUDIDをりなのDMに送る。"""
+    tail = f"{guide_key}:{device}:{idx}:{target_id}"
+    if not submitted:
+        await open_modal(interaction, build_udid_modal(f"{CHEAT_GUIDE_PREFIX}udidm:{tail}"))
+        return
+    udid = normalize_udid(modal_values(interaction.data).get("udid"))
+    if udid is None:
+        return await _ephemeral(
+            interaction,
+            "UDIDの形が違うようです。サイトに出ている `00000000-0000000000000000` のような英数字を、"
+            "そのままコピーして貼り付けてください。",
+        )
+    channel = interaction.channel
+    customer_id = target_id or interaction.user.id
+    # このチケットに注文があれば、UDIDを注文にも残す（「証明書確認」チャンネルでUDIDから探せるように）
+    state = _latest_order_in_channel(channel.id)
+    order_line = ""
+    if state is not None:
+        state = copy.deepcopy(state)
+        state.setdefault("meta", {})["udid"] = udid
+        update_order(state)
+        product = display_value(state, "product")
+        order_line = f"注文ID：#{state['order_id']}" + (f"（{product}）" if product else "") + "\n"
+    info = (
+        f"<@{UDID_STAFF_USER_ID}>\n"
+        "📱 **UDIDが届きました**（/導入 のUDIDの画面から）\n"
+        f"{order_line}"
+        f"チケット：{channel.mention}（{channel.name}）\n"
+        f"お客様：<@{customer_id}>（ID: {customer_id}）\n"
+        "-# 次のメッセージがUDIDです。長押しでコピーできます"
+    )
+    sent = False
+    try:
+        staff = bot.get_user(UDID_STAFF_USER_ID) or await bot.fetch_user(UDID_STAFF_USER_ID)
+        await staff.send(info, allowed_mentions=discord.AllowedMentions(users=True))
+        await staff.send(udid)
+        sent = True
+    except discord.HTTPException as error:
+        log_http_error("UDIDのDM送信（/導入）", error)
+    logger.info("UDIDを受付（/導入）: #%s（DM %s）", channel.name, "OK" if sent else "失敗")
+    try:
+        await _edit_panel(interaction, render_cheat_command_guide(guide_key, device, idx, target_id, udid=udid))
+    except discord.HTTPException as error:
+        log_http_error("UDID送信後の案内の更新（/導入）", error)
+    if sent:
+        await safe_send(
+            channel,
+            f"📱 <@{customer_id}> さんのUDIDを受け付けました。スタッフからの案内をお待ちください。",
+            allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False),
+        )
+    else:
+        # DMに送れなかったときは、チケットでりなを呼んでUDIDを見せる
+        await safe_send(
+            channel,
+            f"📱 UDIDを受け付けました：`{udid}`　<@{UDID_STAFF_USER_ID}> ご確認をお願いします。",
+            allowed_mentions=STAFF_NOTIFY_MENTIONS,
+        )
+
+
 @bot.listen("on_interaction")
 async def on_cheat_guide_interaction(interaction):
-    if interaction.type != discord.InteractionType.component:
+    if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
         return
     custom_id = (interaction.data or {}).get("custom_id", "")
     if not custom_id.startswith(CHEAT_GUIDE_PREFIX):
@@ -2804,6 +2880,12 @@ async def on_cheat_guide_interaction(interaction):
             f"🆘 {user.mention} さんが {label}の「{steps[idx]['title']}」でつまずいています。　<@{CHEAT_STAFF_USER_ID}>",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
+        return
+    if action in ("udid", "udidm"):
+        if not steps[idx].get("udid"):
+            return await _ephemeral(interaction, "この画面からはUDIDを送れません。")
+        return await handle_command_guide_udid(interaction, guide_key, device, idx, target_id, action == "udidm")
+    if interaction.type != discord.InteractionType.component:
         return
     finished = False
     if action == "back":
@@ -6036,7 +6118,7 @@ async def stop_warn_command(interaction: discord.Interaction, channel_id: str = 
 
 @bot.tree.command(name="導入", description="チートの買い方・入れ方を、1ステップずつボタンで進む案内で出す（スタッフ用）")
 @app_commands.guild_only()
-@app_commands.describe(種類="出す案内（bsre・tale＋は買い方、taleは入れ方）",
+@app_commands.describe(種類="出す案内（UDIDはUDIDだけ送ってもらう画面、bsre・tale＋は買い方、taleは入れ方）",
                        端末="お客様の端末（bsre・taleはiPhoneだけ。tale＋のAndroidは支払いのステップだけ変わる）",
                        相手="ボタンを押せる人（チケットの中なら、なしでチケットを開いた人）")
 @app_commands.choices(
