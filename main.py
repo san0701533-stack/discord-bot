@@ -2190,6 +2190,48 @@ def _guide_step_items(kicker, steps, idx, extra_buttons=()):
     return items
 
 
+# 入金確認をBotで通していない（別に払ってもらった）チケットでも、導入の案内を出すチャンネル。
+# 起動したときに、そのチケットの注文（入力中のままのもの）に案内を1回だけ出す（入金扱い・売上にはしない）
+GUIDE_WITHOUT_PAYMENT_CHANNEL_IDS = {
+    1581987424085610557,   # tale（iPhone）：別に支払い済み。UDIDの手順から出す
+}
+
+
+def guide_active(state):
+    """導入の案内を進めてよい注文か（入金確認済み、または上のチャンネルで案内を出したもの）。"""
+    return state.get("status") == "paid" or bool(state.get("meta", {}).get("manual_guide"))
+
+
+async def start_guides_without_payment():
+    """GUIDE_WITHOUT_PAYMENT_CHANNEL_IDS のチケットに、まだ出していなければ導入の案内を出す。"""
+    for channel_id in GUIDE_WITHOUT_PAYMENT_CHANNEL_IDS:
+        state = _latest_order_in_channel(channel_id)
+        if state is None:
+            logger.warning("導入の案内（入金確認なし）: チャンネル %s の注文が見つかりません。", channel_id)
+            continue
+        state = copy.deepcopy(state)
+        product, device = state["answers"].get("product"), state["answers"].get("device")
+        if not is_cheat_order(state) or not cheat_guide.has_guide(product, device):
+            logger.warning("導入の案内（入金確認なし）: #%s は案内のある商品ではありません。", state["order_id"])
+            continue
+        if state.get("meta", {}).get("guide"):
+            continue                                  # もう出した
+        channel = bot.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await bot.fetch_channel(channel_id)
+            except discord.HTTPException as error:
+                log_http_error("導入の案内（入金確認なし）のチャンネル取得", error)
+                continue
+        async with order_locks[f"guide:{state['order_id']}"]:
+            meta = state.setdefault("meta", {})
+            meta["guide"] = {"step": 0, "finished": False}
+            meta["manual_guide"] = True
+            update_order(state)
+            await post_guide(channel, state, mention=True)
+        logger.info("導入の案内を出しました（入金確認なし）: #%s / #%s", state["order_id"], channel.name)
+
+
 def _waiting_cert(guide, step):
     """証明書のステップで、まだ証明書が届いていない（お客様は先に進めない）か。"""
     return bool(step.get("cert")) and not guide.get("cert_received") and not guide.get("finished")
@@ -2275,7 +2317,7 @@ async def handoff_to_staff(channel, state, step):
 async def mark_cert_received(channel, state):
     """証明書が届いた：証明書のステップから次へ進めて、新しい案内を出す。進めたら True。"""
     guide = state.get("meta", {}).get("guide")
-    if state.get("status") != "paid" or not guide or guide.get("finished") or guide.get("cert_received"):
+    if not guide_active(state) or not guide or guide.get("finished") or guide.get("cert_received"):
         return False
     steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
     if not steps:
@@ -2335,7 +2377,7 @@ async def handle_guide_cert_action(interaction, parts):
 
 async def handle_guide_action(interaction, state, action):
     guide = state.get("meta", {}).get("guide")
-    if (state["status"] != "paid" or guide is None
+    if (not guide_active(state) or guide is None
             or not cheat_guide.has_guide(state["answers"].get("product"), state["answers"].get("device"))):
         return await _ephemeral(interaction, "現在、導入の案内は行っていません。")
     steps = cheat_guide.guide_steps(state["answers"].get("product"), state["answers"].get("device"))
@@ -2411,7 +2453,7 @@ def build_udid_modal():
 
 async def handle_udid_action(interaction, state, submitted):
     guide = state.get("meta", {}).get("guide")
-    if (state["status"] != "paid" or guide is None or guide.get("finished")
+    if (not guide_active(state) or guide is None or guide.get("finished")
             or not cheat_guide.has_guide(state["answers"].get("product"), state["answers"].get("device"))):
         return await _ephemeral(interaction, "現在、UDIDは受け付けていません。")
     if not submitted:
@@ -5615,6 +5657,12 @@ async def on_ready():
             log_http_error("チュートリアルの送信", error)
         except Exception as error:
             log_unexpected_error("チュートリアルの送信", error)
+    if not getattr(bot, "_manual_guides_started", False):
+        bot._manual_guides_started = True
+        try:
+            await start_guides_without_payment()
+        except Exception as error:
+            log_unexpected_error("導入の案内（入金確認なし）", error)
     if not getattr(bot, "_warn_bug_notice_sent", False):
         bot._warn_bug_notice_sent = True
         try:
