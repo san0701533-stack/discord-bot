@@ -2607,6 +2607,57 @@ def normalize_udid(text):
     return udid if UDID_RE.match(udid) else None
 
 
+# ---- 情報用サーバーの「UDIDさがし」：UDIDを書き込むと、どのチケットの注文か返す ----
+UDID_LOOKUP_CHANNEL_ID = 1582297099767259176
+UDID_FIND_RE = re.compile(r"(?<![0-9A-F])(?:[0-9A-F]{8}-[0-9A-F]{16}|[0-9A-F]{40})(?![0-9A-F])")
+
+
+def find_udids(text):
+    """書き込みの中のUDIDを全部取り出す（全角・小文字でもよい。同じものは1つ）。"""
+    text = unicodedata.normalize("NFKC", text or "").upper().replace("ー", "-").replace("−", "-")
+    return list(dict.fromkeys(UDID_FIND_RE.findall(text)))
+
+
+def orders_with_udid(udid):
+    """このUDIDが送られた注文（新しい順）。注文の記録は ORDER_KEEP_DAYS 日まで残る。"""
+    entries = [e for e in _load_order_store().values()
+               if (e.get("state") or {}).get("meta", {}).get("udid") == udid]
+    return sorted(entries, key=lambda e: e.get("updated", 0), reverse=True)
+
+
+def udid_lookup_text(udid):
+    entries = orders_with_udid(udid)
+    if not entries:
+        return f"🔍 `{udid}`\nこのUDIDが送られた注文は見つかりませんでした（記録は{ORDER_KEEP_DAYS}日まで）。"
+    lines = [f"🔍 `{udid}`　{len(entries)}件"]
+    for entry in entries:
+        state = entry["state"]
+        channel = bot.get_channel(entry.get("channel_id"))
+        if channel is not None:
+            where = f"{channel.mention}　https://discord.com/channels/{channel.guild.id}/{channel.id}"
+        else:
+            where = "（チケットはもう消されています）"
+        product = display_value(state, "product") or "チート"
+        device = display_value(state, "device") or "iPhone"
+        lines.append(
+            f"・#{state['order_id']}　{product}（{device}）　<@{state.get('owner_id')}>"
+            f"　{STATUS_TEXT.get(state.get('status'), state.get('status'))}\n　{where}"
+        )
+    return "\n".join(lines)
+
+
+@bot.listen("on_message")
+async def on_udid_lookup_message(message):
+    if message.channel.id != UDID_LOOKUP_CHANNEL_ID or message.author.bot:
+        return
+    udids = find_udids(message.content)
+    text = ("\n\n".join(udid_lookup_text(u) for u in udids) if udids
+            else "UDIDが見つかりませんでした。`00000000-0000000000000000` のような形で書き込んでください。")
+    try:
+        await message.reply(text[:2000], mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        log_http_error("UDIDさがしの返事", error)
+
 def build_udid_modal():
     modal = discord.ui.Modal(title="UDIDを送る", custom_id="ord:udidm", timeout=600)
     modal.add_item(discord.ui.TextInput(
