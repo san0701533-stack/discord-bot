@@ -3,7 +3,7 @@
 文を直したいときは、このファイルだけ書き換えればよい。
 - PRODUCTS     : チケットのメニューに出す商品
 - 各ステップは {"title": 見出し, "body": 本文, "links": [(ボタンの文字, URL), ...]}
-  あってもなくてもよいもの："section"（まとまりの名前）・"image"（assets/ の中の画像）・
+  あってもなくてもよいもの："section"（まとまりの名前）・"image"（assets/ の中の画像）・"video"（assets/ の中の動画）・
   "tip"（うまくいかないとき）・"image_note"（画像の下の一言）・"android"（Android だけ差し替える title・body・image）
 - 本文の中の {bundle_id} {password} {search} {file} は自動で置き換わる
 - iPhone は「証明書を作る（UDID）」から始まり、証明書が届くまで先に進めない
@@ -425,7 +425,12 @@ SHOP_STEPS = {
 # iPhone は大きいファイルをブラウザだけでは落とせないので、MEGAのアプリを入れてもらう
 TALE_FILE_URL = "https://mega.nz/file/MEUFzLTL#hMVwRU4gA0ecC-HM47eylXsfn1UAgaIitz00o2uYJcw"
 ORANGE_NOTE = "オレンジの枠のところを押します"
-FORM_NOTE = "①〜⑦の順に入れていきます"
+# アプリ化は GBox で行う（前に使っていた署名サイトは使えなくなった）。動画はオーナーの画面録画から作ったもの
+# （tools/gbox_sign_guide。名前・UDIDなどはぼかしてある）
+GBOX_URL = "https://gbox.run/"
+GBOX_SITE_VIDEO = "gbox_sign_guide.mp4"    # サイトで証明書を入れて「署名」を押す前まで
+GBOX_APP_VIDEO = "gbox_app_guide.mp4"      # GBox のアプリで、証明書を入れて ipa にサインするところ
+VIDEO_NOTE = "動画のとおりに進めます（名前などはぼかしてあります）"
 TALE_IPA_STEPS = [
     {
         "section": "準備",
@@ -512,37 +517,91 @@ TALE_IPA_STEPS = [
         "links": [],
     },
     {
-        "section": "4. アプリ化",
-        "title": "署名サイトを開く",
+        "section": "4. GBoxを入れる",
+        "title": "GBoxのサイトを開く",
         "body": (
-            "下の **署名サイトを開く** を押して、下にスクロールし、"
-            "「**Step 1: Select your files**」まで進んでください。\n"
-            "このあとファイルを選ぶときは、**Browse** → **ファイルを選択** → **このiPhone内** から選びます。"
+            "アプリ化には **GBox** というアプリを使います。\n"
+            "① 下の **GBoxのサイトを開く** を押して、「**Discordを退出**」と出たら **サイトを見る** を押す\n"
+            "② 開いたら、右下の **コンパスのマーク** を押して **Safari** で開き直す\n"
+            "③ 下にスクロールして、「**GBoxに署名**」（ご自身の証明書でGBoxに署名）を押す"
         ),
-        "image": "tale_ipa_guide/05.jpg", "image_note": "この画面まで進みます（入れ方は次のステップで）",
-        "links": [("署名サイトを開く", SIGN_SITE_URL)],
+        "video": GBOX_SITE_VIDEO, "image_note": VIDEO_NOTE,
+        "links": [("GBoxのサイトを開く", GBOX_URL)],
     },
     {
-        "section": "4. アプリ化",
-        "title": "ファイルとパスワードを入れる",
+        "section": "4. GBoxを入れる",
+        "title": "証明書を入れて「署名」を押す",
         "body": (
-            "① **IPA File** → さっき保存したipa\n"
-            "② **P12 Certificate File** → 証明書フォルダの中の「**.p12**」\n"
-            "③ **P12 Certificate Password** → 「**{password}**」と入力\n"
-            "④ **Provisioning Profile** → 証明書フォルダの中の「**.mobileprovision**」（p12じゃない方）"
+            "① 上の **p12** の枠 → **ファイルを選択** → 証明書フォルダの中の「**.p12**」\n"
+            "② 下の **mp** の枠 → **ファイルを選択** → 証明書フォルダの中の「**.mobileprovision**」（p12じゃない方）\n"
+            "③ 「**p12証明書のパスワードを入力してください**」の欄に「**{password}**」と入力\n"
+            "④ **署名** を押す"
         ),
-        "image": "tale_ipa_guide/05.jpg", "image_note": FORM_NOTE,
+        "video": GBOX_SITE_VIDEO, "image_note": VIDEO_NOTE,
         "links": [],
     },
     {
-        "section": "4. アプリ化",
-        "title": "「Sign it now!」を押す",
+        "section": "4. GBoxを入れる",
+        "title": "GBoxをインストールする",
         "body": (
-            "⑤ **Bundle ID** → 好きなものでOK\n"
-            "⑥ **App Name** → 好きな名前でOK\n"
-            "⑦ 最後に **Sign it now!** を押せば、アプリ化できます。"
+            "「**ダウンロードしてインストール**」のボタンが出たら、押してください。\n"
+            "ダウンロードが始まるので、出てきた確認をそのまま押して進めます。\n"
+            "ホーム画面に **GBox**（緑のアイコン）が出ればOKです。"
         ),
-        "image": "tale_ipa_guide/05.jpg", "image_note": FORM_NOTE,
+        "image": "tale_ipa_guide/06.jpg", "image_note": ORANGE_NOTE,
+        "tip": (
+            "GBoxが開けないとき：**設定** → **プライバシーとセキュリティ** → **デベロッパモード** を"
+            "オンにしてください（サイトにも書いてあります）。"
+        ),
+        "links": [],
+    },
+    {
+        "section": "5. GBoxに証明書を入れる",
+        "title": "p12 を入れる",
+        "body": (
+            "① **GBox** を開いて、下の **設定** → **証明書管理** → **証明書をインポートする** を押す\n"
+            "② 「警告」が出たら **同意** を押す\n"
+            "③ **p12証明書をインポートする** → 証明書フォルダの中の「**.p12**」を選ぶ\n"
+            "パスワードを聞かれたら「**{password}**」と入力してください。"
+        ),
+        "video": GBOX_APP_VIDEO, "image_note": VIDEO_NOTE,
+        "links": [],
+    },
+    {
+        "section": "5. GBoxに証明書を入れる",
+        "title": "mobileprovision を入れる",
+        "body": (
+            "① もう一度 **証明書をインポートする** → **同意** を押す\n"
+            "② **mobileprovision 説明ファイルをインポートする** → "
+            "証明書フォルダの中の「**.mobileprovision**」（p12じゃない方）を選ぶ\n"
+            "「**私の証明書**」に、緑のチェックが付いた証明書が出ればOKです。"
+        ),
+        "video": GBOX_APP_VIDEO, "image_note": VIDEO_NOTE,
+        "links": [],
+    },
+    {
+        "section": "6. アプリ化",
+        "title": "ipaをGBoxに入れる",
+        "body": (
+            "① 左上の **＜** で戻って、下の **ファイル** を押す\n"
+            "② 右上の **箱に矢印のマーク**（「編集」の左）を押す\n"
+            "③ 「2.」で保存した **ipa** を選ぶ\n"
+            "一覧にipaが出ればOKです。"
+        ),
+        "video": GBOX_APP_VIDEO, "image_note": VIDEO_NOTE,
+        "links": [],
+    },
+    {
+        "section": "6. アプリ化",
+        "title": "「辞任」→「サイン」を押す",
+        "body": (
+            "① 一覧のipaを押して、赤い字の「**辞任**」（署名のことです）を押す\n"
+            "② 「**サイン設定**」が開いたら、何も変えずに、いちばん下の緑の **サイン** を押す\n"
+            "③ 終わったら、画面の案内どおりにインストールする\n"
+            "ホーム画面にアプリが出れば完了です。"
+        ),
+        "video": GBOX_APP_VIDEO, "image_note": VIDEO_NOTE,
+        "tip": "インストールの画面が出ないとき：一覧のipaをもう一度押して、**署名済みアプリをインストールする** を押してください。",
         "links": [],
     },
 ]
@@ -666,6 +725,7 @@ def _fill(steps, device, search, file_text):
             "links": list(step["links"]),
             "section": step.get("section"),
             "image": step.get("image"),     # assets/ の中の画像（赤枠がタップする場所）
+            "video": step.get("video"),     # assets/ の中の動画（あれば画像の代わりに出す）
             "tip": step.get("tip"),
             "image_note": step.get("image_note"),   # 画像の下の一言（なければ「赤い枠のところをタップします」）
             "udid": step.get("udid", False),
@@ -677,7 +737,7 @@ def _fill(steps, device, search, file_text):
 
 # 購入前のお客様に出してはいけない言葉（購入先・署名サイト・設定値）。AIの返事にこれが入っていたら止める
 PAID_ONLY_TERMS = [
-    "regear", "talepay", "ipasign", BUNDLE_ID, TALE_FILE_URL.split("/")[-1].split("#")[0],   # tale のファイル（MEGA）も購入前は出さない
+    "regear", "talepay", "ipasign", "gbox", BUNDLE_ID, TALE_FILE_URL.split("/")[-1].split("#")[0],   # tale のファイル（MEGA）も購入前は出さない
     *{url.split("/")[2] for steps in (SIGN_SETUP_STEPS, *SHOP_STEPS.values(), [FINAL_STEP], TALE_IPA_STEPS)
       for step in steps for _, url in step["links"]},
 ]
@@ -689,7 +749,7 @@ def contains_paid_only_info(text):
 
 
 # tale だけの手順に出てくる言葉。tale 以外を買ったお客様のAIの答えに混ぜない
-TALE_ONLY_TERMS = ["mega", "ipaをダウンロード", "ipaファイル"]
+TALE_ONLY_TERMS = ["mega", "gbox", "ipaをダウンロード", "ipaファイル"]
 
 
 def contains_tale_only_info(text):

@@ -2215,16 +2215,23 @@ def _guide_step(state):
 
 
 def _guide_image(step):
-    """そのステップの画像（assets/ の中）。ファイルがなければ None。"""
-    if not step.get("image"):
-        return None
-    path = os.path.join(BASE_DIR, "assets", step["image"])
-    return path if os.path.exists(path) else None
+    """そのステップの画像か動画（assets/ の中）。動画（"video"）があれば動画を出す。ファイルがなければ None。"""
+    for key in ("video", "image"):
+        if step.get(key):
+            path = os.path.join(BASE_DIR, "assets", step[key])
+            if os.path.exists(path):
+                return path
+    return None
+
+
+def _guide_media_name(path):
+    """添付するときの名前（guide_step.jpg・guide_step.mp4）。"""
+    return "guide_step" + os.path.splitext(path)[1].lower()
 
 
 def _step_files(step):
     path = _guide_image(step)
-    return [discord.File(path, filename="guide_step.jpg")] if path else []
+    return [discord.File(path, filename=_guide_media_name(path))] if path else []
 
 
 def guide_files(state):
@@ -2254,8 +2261,9 @@ def _guide_step_items(kicker, steps, idx, extra_buttons=()):
             discord.ui.Button(label=label, url=url, style=discord.ButtonStyle.link)
             for label, url in step["links"]
         ], *extra_buttons))
-    if _guide_image(step):
-        items.append(discord.ui.MediaGallery(discord.MediaGalleryItem("attachment://guide_step.jpg")))
+    media = _guide_image(step)
+    if media:
+        items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{_guide_media_name(media)}")))
         items.append(_text(f"-# {step.get('image_note') or '赤い枠のところをタップします'}"))
     if step.get("tip"):
         items.append(_text(f"-# 💡 {step['tip']}"))
