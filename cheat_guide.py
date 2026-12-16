@@ -17,6 +17,8 @@ import re
 REGEAR_URL = "https://regear.cc/r/84NbBc"
 GLOW_NOTE = "赤く光っているところを押します"
 STEPS_NOTE = "①→②の順に押します"
+# bsre の写真のスターの数（2500）は前の録画（Signify Pro 付き）のもの。期間でも変わるので「例」と書く
+EXAMPLE_GLOW_NOTE = GLOW_NOTE + "（写真のスターの数は例です）"
 CERT_PASSWORD = "1"
 
 # チケットのメニューに出す商品
@@ -93,9 +95,10 @@ HANDOFF_ANDROID_STEP = {
 
 # チートを買う（ショップごと）
 SHOP_STEPS = {
-    # bsre：REGeared（Telegramのミニアプリ）で、bsre ＋ Signify Pro（iPhoneに入れる追加機能）を、
-    # Telegram Stars をチャージした残高で買う。手順と画像はオーナーの画面録画のとおり。画像は assets/bsre_guide/
-    # （tools/bsre_guide/make_images.py で作る。押すところが赤く光る）
+    # bsre：REGeared（Telegramのミニアプリ）で、bsre を Telegram Stars をチャージした残高で買う。
+    # Signify Pro（TestFlight で入れる追加機能）は今使えないので付けない（入れるのは GBox）。
+    # 手順と画像はオーナーの画面録画のとおり。画像は assets/bsre_guide/
+    # （tools/bsre_guide/make_images.py で作る。押すところが赤く光る。09・10・13 は Signify Pro なしに手で直した）
     "regear": [
         {
             "section": "準備",
@@ -172,11 +175,10 @@ SHOP_STEPS = {
         },
         {
             "section": "2. bsreを選ぶ",
-            "title": "⚠️ Signify Pro をぜったいに付ける",
+            "title": "Signify Pro は付けない",
             "body": (
-                "「Signify Pro」と出たら、下の **Signify Pro**（1クリックインストール・+500）を押します。\n"
-                "⚠️ **ここは必ず Signify Pro を選んでください。「アドオンなし」はダメです。**\n"
-                "iPhoneにチートを入れるのに使います。"
+                "「Signify Pro」と出たら、上の **アドオンなし** を押します。\n"
+                "Signify Pro は今使えないので、付けないでください（アプリは、あとで **GBox** で入れます）。"
             ),
             "image": "bsre_guide/09.jpg", "image_note": GLOW_NOTE,
             "links": [],
@@ -185,8 +187,9 @@ SHOP_STEPS = {
             "section": "2. bsreを選ぶ",
             "title": "購入を確かめる",
             "body": (
-                "「購入の確認」に **BSRE** と **Signify Pro** の2つがあるか確かめて、**はい、購入します** を押します。\n"
-                "**合計** の数（スターの数）は、このあと使うので覚えておいてください。"
+                "「購入の確認」が **BSRE だけ** になっているか確かめて、**はい、購入します** を押します。\n"
+                "（Signify Pro が入っていたら **キャンセル** して、ひとつ前からやり直してください）\n"
+                "**合計** の数（スターの数。1ヶ月なら **2000**）は、このあと使うので覚えておいてください。"
             ),
             "image": "bsre_guide/10.jpg", "image_note": GLOW_NOTE,
             "links": [],
@@ -202,14 +205,14 @@ SHOP_STEPS = {
             "section": "3. スターをチャージ",
             "title": "チャージを押す",
             "body": "はじめは残高が0なので「スターが足りません」と出ます。**チャージ** を押します。",
-            "image": "bsre_guide/12.jpg", "image_note": GLOW_NOTE,
+            "image": "bsre_guide/12.jpg", "image_note": EXAMPLE_GLOW_NOTE,
             "links": [],
         },
         {
             "section": "3. スターをチャージ",
             "title": "チャージする数を選ぶ",
             "body": (
-                "① さっきの **合計** と同じ数のスターを選びます（例：合計が2500なら **2500**）\n"
+                "① さっきの **合計** と同じ数のスターを選びます（例：合計が2000なら **2000**）\n"
                 "② **支払いに進む** を押します"
             ),
             "image": "bsre_guide/13.jpg", "image_note": STEPS_NOTE,
@@ -220,14 +223,14 @@ SHOP_STEPS = {
             "section": "4. 支払う",
             "title": "Telegram Stars を選ぶ",
             "body": "支払い方法の画面が開くので、いちばん下の **Telegram Stars** を押します。",
-            "image": "bsre_guide/14.jpg", "image_note": GLOW_NOTE,
+            "image": "bsre_guide/14.jpg", "image_note": EXAMPLE_GLOW_NOTE,
             "links": [],
         },
         {
             "section": "4. 支払う",
             "title": "確認して支払う",
             "body": "Telegram に戻って「購入を確認」と出たら、**確認して支払う** を押します。",
-            "image": "bsre_guide/15.jpg", "image_note": GLOW_NOTE,
+            "image": "bsre_guide/15.jpg", "image_note": EXAMPLE_GLOW_NOTE,
             "links": [],
         },
         {
@@ -238,7 +241,7 @@ SHOP_STEPS = {
                 "Apple の画面で支払います（Face ID など）。\n"
                 "支払いが終わったら「できた」を押してください。"
             ),
-            "image": "bsre_guide/16.jpg", "image_note": GLOW_NOTE,
+            "image": "bsre_guide/16.jpg", "image_note": EXAMPLE_GLOW_NOTE,
             "tip": "支払いはお客様のApple IDで行います（App Storeでアプリを買うときと同じです）。",
             "links": [],
         },

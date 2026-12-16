@@ -18,6 +18,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "assets", "bsre_guide")
 
+# ※ 09・10・13 は、録画（Signify Pro を付けたとき）から作ったあと、Signify Pro なし・2000スターに手で直してある。
+#   作り直すと Signify Pro を押す写真に戻るので、作り直すときは新しい録画で。
 # (ファイル名, 録画の秒, 押すところ [(x0, y0, x1, y1), ...], ぼかすところ [...])
 # 押すところが2つ以上なら ①② の番号を付ける
 SHOTS = [
