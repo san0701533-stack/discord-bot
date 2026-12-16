@@ -369,8 +369,24 @@ def _rank_table(rows):
     return {(index[a], index[b]): price for a, goals in rows.items() for b, price in goals.items()}
 
 
-# ガチバ代行（表にある区間だけ選べる）
+# ガチバ代行（表にある区間だけ選べる）。2026年12月に値下げした（前の値段は RANK_PRICES_BEFORE）
 RANK_PRICES = _rank_table({
+    "エリート1": {"エリート2": 300, "エリート3": 600, "レジェンド1": 900, "レジェンド2": 1800, "レジェンド3": 2800,
+                 "マスター1": 4200, "マスター2": 10200, "マスター3": 28200, "プロ": 58200},
+    "エリート2": {"エリート3": 300, "レジェンド1": 600, "レジェンド2": 1500, "レジェンド3": 2500,
+                 "マスター1": 3900, "マスター2": 9900, "マスター3": 27900, "プロ": 57900},
+    "エリート3": {"レジェンド1": 300, "レジェンド2": 1200, "レジェンド3": 2200,
+                 "マスター1": 3600, "マスター2": 9600, "マスター3": 27600, "プロ": 57600},
+    "レジェンド1": {"レジェンド2": 900, "レジェンド3": 1900, "マスター1": 3300, "マスター2": 9300,
+                  "マスター3": 27300, "プロ": 57300},
+    "レジェンド2": {"レジェンド3": 1000, "マスター1": 2400, "マスター2": 8400, "マスター3": 26400, "プロ": 56400},
+    "レジェンド3": {"マスター1": 1400, "マスター2": 7400, "マスター3": 25400, "プロ": 55400},
+    "マスター1": {"マスター2": 6000, "マスター3": 24000, "プロ": 54000},
+    "マスター2": {"マスター3": 18000, "プロ": 48000},
+    "マスター3": {"プロ": 30000},
+})
+# 値下げの前の代行の値段（料金表で ~~前の値段~~ と「値下げ」を出すため。アピールが終わったら {} にする）
+RANK_PRICES_BEFORE = _rank_table({
     "エリート1": {"エリート2": 300, "エリート3": 600, "レジェンド1": 900, "レジェンド2": 1900, "レジェンド3": 3100,
                  "マスター1": 5100, "マスター2": 13100, "マスター3": 33100, "プロ": 73100},
     "エリート2": {"エリート3": 300, "レジェンド1": 600, "レジェンド2": 1600, "レジェンド3": 2800,
@@ -6540,9 +6556,19 @@ PRICE_BOARD_CARRY = [
 ]
 
 
-def _price_board_section(title, subtitle, groups, table):
+def _price_board_section(title, subtitle, groups, table, before=None):
+    """before：値下げの前の値段の表。安くなった区間は ~~前の値段~~ と「値下げ」を出す。"""
     index = {name: rank for rank, name in RANK_NAMES.items()}
+    before = before or {}
     lines = [f"## {title}", f"-# {subtitle}"]
+    cuts = {key: before[key] - price for key, price in table.items() if before.get(key, 0) > price}
+    if cuts:
+        top = max(cuts, key=cuts.get)
+        lines.append(
+            f"### 🎉 値下げしました！\n"
+            f"-# いちばんおトクなのは {RANK_NAMES[top[0]]} → {RANK_NAMES[top[1]]}："
+            f"~~¥{before[top]:,}~~ → ¥{table[top]:,}（**¥{cuts[top]:,} 安く**）"
+        )
     for group, rows in groups:
         lines.append(f"\n**◆ {group}**")
         for start, goal, note in rows:
@@ -6550,7 +6576,11 @@ def _price_board_section(title, subtitle, groups, table):
             if price is None:
                 logger.warning("料金表にない区間です: %s → %s", start, goal)
                 continue
-            lines.append(f"▸ {start}　→　{goal}　**¥{price:,}**")
+            old = before.get((index[start], index[goal]))
+            if old and old > price:
+                lines.append(f"▸ {start}　→　{goal}　~~¥{old:,}~~ → **¥{price:,}**　🔻¥{old - price:,}")
+            else:
+                lines.append(f"▸ {start}　→　{goal}　**¥{price:,}**")
             if note:
                 lines.append(f"-# 　 {note}")
     return _text("\n".join(lines))
@@ -6605,7 +6635,8 @@ def render_price_board(guild_id):
     return _board_view(
         _board_header("⚔️ ガチバ 料金表", "ランク帯ごとの代行・同行の料金です。"),
         _container(
-            _price_board_section("🎮 代行", "アカウントをお預かりして、スタッフがランクを上げます", PRICE_BOARD_RANKED, RANK_PRICES),
+            _price_board_section("🎮 代行", "アカウントをお預かりして、スタッフがランクを上げます", PRICE_BOARD_RANKED, RANK_PRICES,
+                                before=RANK_PRICES_BEFORE),
             accent=PRICE_BOARD_COLOR_RANKED,
         ),
         _container(
