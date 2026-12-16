@@ -2600,7 +2600,7 @@ async def mark_cert_received(channel, state):
     await safe_send(
         channel,
         f"🔑 <@{state['owner_id']}> さん、証明書が届きました！ 下の案内に進んでください。\n"
-        f"-# 🔐 証明書のパスワードは「{cheat_guide.CERT_PASSWORD}」です（どのお客様も同じです）",
+        f"-# 🔐 証明書のパスワードは「{cheat_guide.CERT_PASSWORD}」です",
         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
     )
     await post_guide(channel, state)
