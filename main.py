@@ -6566,8 +6566,7 @@ def _price_board_section(title, subtitle, groups, table, before=None):
         top = max(cuts, key=cuts.get)
         lines.append(
             f"### 🎉 値下げしました！\n"
-            f"-# いちばんおトクなのは {RANK_NAMES[top[0]]} → {RANK_NAMES[top[1]]}："
-            f"~~¥{before[top]:,}~~ → ¥{table[top]:,}（**¥{cuts[top]:,} 安く**）"
+            f"-# 最大 **¥{cuts[top]:,}** 安く（{RANK_NAMES[top[0]]} → {RANK_NAMES[top[1]]}）"
         )
     for group, rows in groups:
         lines.append(f"\n**◆ {group}**")
@@ -6576,11 +6575,11 @@ def _price_board_section(title, subtitle, groups, table, before=None):
             if price is None:
                 logger.warning("料金表にない区間です: %s → %s", start, goal)
                 continue
+            # スマホで折り返さないよう、1行目は区間と今の値段だけ。前の値段は2行目に小さく出す
+            lines.append(f"▸ {start} → {goal}　**¥{price:,}**")
             old = before.get((index[start], index[goal]))
             if old and old > price:
-                lines.append(f"▸ {start}　→　{goal}　~~¥{old:,}~~ → **¥{price:,}**　🔻¥{old - price:,}")
-            else:
-                lines.append(f"▸ {start}　→　{goal}　**¥{price:,}**")
+                lines.append(f"-# 　 ~~¥{old:,}~~　🔻 **¥{old - price:,} 値下げ**")
             if note:
                 lines.append(f"-# 　 {note}")
     return _text("\n".join(lines))
