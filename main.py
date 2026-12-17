@@ -249,6 +249,8 @@ CHEAT_STAFF_USER_ID = 1462791798891090084
 # ---- コマンドを使える人 ----
 # / コマンド（/貼る・/ai・/招待・/nuke対策 など。/実績 はスタッフ）はこのユーザーだけが使える
 COMMAND_OWNER_ID = 1462791798891090084
+# オーナーと同じようにBotを操作できる人（たまごっち）。ただしバックアップ（/nuke対策）は使えない
+COMMAND_EXTRA_USER_IDS = {1318679308688036023}
 
 # ---- Nuke対策 ----
 # NUKE_BACKUP_USER_ID     : バックアップと検知通知を送る相手（DM）
@@ -304,7 +306,7 @@ class SupportBot(commands.Bot):
             backup_user_id=NUKE_BACKUP_USER_ID,
             exclude_channel=is_ticket,
             whitelist_bot_ids=NUKE_WHITELIST_BOT_IDS,
-            command_user_ids={COMMAND_OWNER_ID},
+            command_user_ids={COMMAND_OWNER_ID},   # バックアップはりなだけ（COMMAND_EXTRA_USER_IDS は入れない）
         )
         try:
             synced = await self.tree.sync()
@@ -447,7 +449,9 @@ def is_staff_user_id(user_id):
 
 
 def is_command_owner(user):
-    return user is not None and user.id == COMMAND_OWNER_ID
+    """オーナー用の / コマンド・ボタンを使える人（りなと COMMAND_EXTRA_USER_IDS）。
+    バックアップ（/nuke対策）はりなだけ（setup_anti_nuke の command_user_ids）。"""
+    return user is not None and (user.id == COMMAND_OWNER_ID or user.id in COMMAND_EXTRA_USER_IDS)
 
 
 async def _owner_only(interaction):
@@ -7708,7 +7712,7 @@ def _target_guild(interaction, guild_id):
 
 
 def _can_judge(user, guild):
-    """BAN・解除のボタンを押せる人：りな、または本サーバーのスタッフ・従業員。"""
+    """BAN・解除のボタンを押せる人：りな・たまごっち、または本サーバーのスタッフ・従業員。"""
     if is_command_owner(user):
         return True
     member = guild.get_member(user.id) if guild is not None else None
