@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>認証ページの景色の調整</title>
+<meta name="claude:search" content="夜明けの海に立つ鳥居を WebGL で描いた景色を、その場で調整する画面。日の高さ・空と海の色・雲・日の光・波・カメラ・動き・画質の数字をスライダーで動かし、変更前と変更後を切り替えて見比べ、プリセットとして保存できる。シェーダーのパラメーター調整パネル、ライブプレビュー付きのチューナー。">
+<style>
+:root{color-scheme:dark;--bg:#070b16;--pn:#0c1324;--pn2:#121b31;--ln:#24304d;--ink:#ece6da;--dim:#9aa3b8;--gold:#f0d9a8;--hot:#ff8a5c;
+font-family:'Hiragino Sans','Noto Sans JP','Yu Gothic UI',system-ui,sans-serif}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.5;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+button{background:var(--pn2);border:1px solid var(--ln);border-radius:10px;min-height:40px;padding:0 14px;cursor:pointer}
+button:hover{border-color:#3a4a72}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+button.on{background:var(--gold);color:#1a1408;border-color:var(--gold)}
+select{background:var(--pn2);border:1px solid var(--ln);border-radius:10px;min-height:40px;padding:0 10px;font-size:16px}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 420px;height:100%}
+.stage{display:flex;flex-direction:column;height:100%;padding:14px;gap:10px}
+.head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:24px;line-height:1.1;margin:0;font-weight:700;letter-spacing:.02em}
+.ab{display:flex;border:1px solid var(--ln);border-radius:12px;overflow:hidden;margin-left:auto}
+.ab button{border:0;border-radius:0;min-height:44px;padding:0 18px;background:transparent;font-weight:700}
+.ab button.on{background:var(--gold);color:#1a1408}
+.chg{color:var(--hot);font-weight:700;font-size:14px}
+.view{flex:1;position:relative;display:grid;place-items:center;border-radius:14px;background:#03050a;overflow:hidden;min-height:260px}
+.frame{position:relative;overflow:hidden;background:#000}
+.frame.fill{position:absolute;inset:0}
+.frame.phone{height:100%;aspect-ratio:9/19.5;max-width:100%;border-radius:22px}
+.frame.wide{width:100%;aspect-ratio:16/9;max-height:100%}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.tag{position:absolute;left:12px;top:12px;padding:4px 12px;border-radius:999px;font-weight:700;font-size:14px;background:rgba(5,8,16,.72);border:1px solid var(--ln)}
+.tag.base{background:var(--gold);color:#1a1408;border-color:var(--gold)}
+.read{position:absolute;right:12px;bottom:10px;font-size:13px;color:#c9cfdc;background:rgba(5,8,16,.6);padding:3px 10px;border-radius:8px;font-variant-numeric:tabular-nums}
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.bar .sep{width:1px;height:28px;background:var(--ln);margin:0 4px}
+#holdBtn{background:#2a2112;border-color:#6b5428;font-weight:700;touch-action:none;user-select:none;-webkit-user-select:none}
+#holdBtn.press{background:var(--gold);color:#1a1408}
+.manual{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:4px 16px;background:var(--pn);border:1px solid var(--ln);border-radius:12px;padding:8px 12px}
+.manual[hidden]{display:none}
+.panel{background:var(--pn);border-left:1px solid var(--ln);height:100%;overflow-y:auto;padding:14px 14px 60px}
+.box{background:var(--pn2);border:1px solid var(--ln);border-radius:12px;padding:10px 12px;margin-bottom:12px}
+.box h2{font-size:15px;margin:0 0 8px}
+.line{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.line input[type=text]{flex:1;min-width:120px;min-height:40px;border-radius:10px;border:1px solid var(--ln);background:#0a1020;padding:0 10px;font-size:16px}
+textarea{width:100%;min-height:92px;border-radius:10px;border:1px solid var(--ln);background:#0a1020;color:var(--ink);font:13px/1.45 ui-monospace,Menlo,monospace;padding:8px;resize:vertical}
+.note{font-size:13px;color:var(--dim);margin:6px 0 0}
+details{border-top:1px solid var(--ln)}
+summary{display:flex;align-items:center;gap:8px;min-height:48px;cursor:pointer;font-weight:700;font-size:16px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:'';width:8px;height:8px;border-right:2px solid var(--dim);border-bottom:2px solid var(--dim);transform:rotate(-45deg);transition:transform .15s;margin-right:4px}
+details[open]>summary::before{transform:rotate(45deg)}
+summary .cnt{color:var(--hot);font-size:13px}
+summary button{margin-left:auto;min-height:32px;font-size:13px;padding:0 10px;font-weight:400}
+.gbody{padding:0 0 12px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 92px 50px;gap:2px 8px;align-items:center;padding:6px 0 6px 10px;border-left:3px solid transparent}
+.row label{grid-column:1/-1;font-size:14px;color:#d6d9e2}
+.row.changed{border-left-color:var(--hot)}
+.row.changed label{color:#fff}
+.row input[type=range]{width:100%;accent-color:var(--gold);height:30px}
+.row input[type=number]{width:92px;min-height:36px;border-radius:8px;border:1px solid var(--ln);background:#0a1020;padding:0 6px;font-size:16px;font-variant-numeric:tabular-nums}
+.row .rs{min-height:32px;padding:0;font-size:12px;visibility:hidden}
+.row.changed .rs{visibility:visible}
+.row.col{grid-template-columns:44px minmax(0,1fr) 92px 50px}
+.row.col input[type=color]{width:44px;height:36px;border:1px solid var(--ln);border-radius:8px;background:none;padding:2px}
+.row .was{grid-column:1/-1;font-size:12px;color:var(--dim);display:none}
+.row.changed .was{display:block}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 8px}
+.tabs button{min-height:36px;font-size:13px;padding:0 10px}
+.sub{font-size:14px;font-weight:700;margin:10px 0 0;color:var(--gold)}
+.kf-act{margin:6px 0}
+.baseNote{display:none;background:#2a2112;border:1px solid #6b5428;color:var(--gold);border-radius:10px;padding:8px 10px;font-size:13px;margin-bottom:10px}
+body.showBase .baseNote{display:block}
+@media(max-width:860px){
+  .app{display:block;height:auto}
+  .stage{height:auto;padding:12px}
+  .view{height:58vh;flex:none}
+  .panel{border-left:0;border-top:1px solid var(--ln);height:auto;overflow:visible}
+  .ab{margin-left:0}
+}
+@media(prefers-reduced-motion:reduce){summary::before{transition:none}}
+</style></head><body>
+<div class="app">
+<section class="stage">
+  <div class="head">
+    <h1>認証ページの景色</h1>
+    <span class="chg" id="chg"></span>
+    <div class="ab" role="group" aria-label="見比べ">
+      <button id="abBase" type="button">変更前</button>
+      <button id="abCur" type="button" class="on">変更後</button>
+    </div>
+  </div>
+  <div class="view" id="view">
+    <div class="frame phone" id="frame"><canvas id="cv"></canvas><div class="tag" id="tag">変更後</div><div class="read" id="read"></div></div>
+  </div>
+  <div class="bar" id="modes">
+    <button type="button" data-m="idle">待っているとき</button>
+    <button type="button" id="holdBtn">長押し（押し続ける）</button>
+    <button type="button" data-m="ok">認証できた</button>
+    <button type="button" data-m="hold">確認しています</button>
+    <button type="button" data-m="no_member">サーバーにいない</button>
+    <button type="button" data-m="expired">期限切れ</button>
+    <button type="button" data-m="banned">BAN</button>
+    <button type="button" data-m="error">エラー</button>
+    <button type="button" data-m="manual">手で動かす</button>
+    <button type="button" id="auto">通しで見る</button>
+  </div>
+  <div class="bar">
+    <label for="after">長押しのあと</label>
+    <select id="after"><option value="ok">認証できた</option><option value="hold">確認しています</option><option value="no_member">サーバーにいない</option><option value="expired">期限切れ</option><option value="banned">BAN</option><option value="error">エラー</option></select>
+    <span class="sep"></span>
+    <label for="shape">画面</label>
+    <select id="shape"><option value="phone">スマホ（縦）</option><option value="wide">PC（横）</option><option value="fill">広げる</option></select>
+    <span class="sep"></span>
+    <label for="speed">時間</label>
+    <select id="speed"><option value="1">ふつう</option><option value="0.25">ゆっくり</option><option value="3">はやく</option><option value="0">止める</option></select>
+  </div>
+  <div class="manual" id="manual" hidden></div>
+</section>
+<aside class="panel">
+  <div class="baseNote">いまは「変更前」（いまのページ）を表示しています。数字を動かすと「変更後」に戻ります。</div>
+  <div class="box">
+    <h2>プリセット</h2>
+    <div class="line">
+      <select id="pre" aria-label="プリセット"></select>
+      <button type="button" id="preLoad">読み込む</button>
+      <button type="button" id="preDel">消す</button>
+    </div>
+    <div class="line" style="margin-top:6px">
+      <input type="text" id="preName" placeholder="名前をつけて保存" aria-label="プリセットの名前">
+      <button type="button" id="preSave">保存</button>
+    </div>
+    <div class="line" style="margin-top:6px">
+      <button type="button" id="undo">元に戻す</button>
+      <button type="button" id="redo">やり直す</button>
+      <button type="button" id="resetAll">全部 変更前に戻す</button>
+    </div>
+    <p class="note">「例」のプリセットは見本です。保存したものはこのブラウザにだけ残ります。</p>
+  </div>
+  <div class="box">
+    <h2>ページに入れる</h2>
+    <textarea id="out" readonly aria-label="変更した値"></textarea>
+    <div class="line" style="margin-top:6px">
+      <button type="button" id="copy">コピー</button>
+      <span class="note" id="copyMsg" style="margin:0"></span>
+    </div>
+    <p class="note">コピーして Claude に送ると、認証ページに入れます（tools/scene_tuner/tune.py apply）。</p>
+    <details style="border:0">
+      <summary style="min-height:40px;font-size:14px">JSON を貼って読み込む</summary>
+      <textarea id="inp" aria-label="読み込む JSON"></textarea>
+      <div class="line" style="margin-top:6px"><button type="button" id="imp">読み込む</button><span class="note" id="impMsg" style="margin:0"></span></div>
+    </details>
+  </div>
+  <div id="groups"></div>
+</aside>
+</div>
+<script>
+const FS_SRC = "precision highp float;\nuniform float uK_cloudOp,uK_cloudX,uK_cloudY,uK_glow1,uK_glow2,uK_glow3,uK_glint,uK_glitter,uK_flare1,uK_flare2,uK_rim,uK_seaSpd,uK_fog,uK_bob,uK_hillNear,uK_hillFar,uK_vig,uK_grain;\nuniform vec2 uRes,uCam;uniform float uT,uStars,uExp,uCloud;\nuniform vec3 uSun,uZen,uHor,uLo,uHi,uSunCol,uCl,uCd,uWat,uTor;\n// CH:目の高さ(m) FL:レンズ ZT:鳥居までの距離 GH:鳥居の高さ SR:日の大きさ\nuniform float CH,FL,ZT,GH,SR,AMP;\nfloat hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}\nfloat noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);\n  return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}\nfloat fbm(vec2 p,int n){float v=0.,a=.5;\n  for(int i=0;i<5;i++){if(i>=n)break;v+=a*noise(p);p=p*2.03+vec2(17.3,9.1);a*=.5;}\n  return v;}\n// 波の高さ。向き・長さ・速さの違う波を n 枚重ねる（山がとがり、谷がなだらかな形）\nfloat sea(vec2 p,int n){\n  float h=0.,a=1.,f=.26,tot=0.;\n  for(int i=0;i<12;i++){\n    if(i>=n)break;\n    float th=sin(float(i)*2.31+.7)*.62;\n    vec2 dir=vec2(sin(th),-cos(th));\n    float ph=dot(p,dir)*f+uT*sqrt(9.8*f)*uK_seaSpd+float(i)*1.7;\n    float s=.5+.5*sin(ph);\n    p+=dir*cos(ph)*a*.2;\n    h+=pow(s,1.7)*a;tot+=a;a*=.79;f*=1.38;}\n  return (h/tot-.36)*AMP;}\n// 鳥居の形（q.x:横 q.y:水面からの高さ。高さ1）。中なら負\nfloat sdBox(vec2 p,vec2 b){vec2 d=abs(p)-b;return length(max(d,0.))+min(max(d.x,d.y),0.);}\nfloat torii(vec2 q){\n  float ax=abs(q.x);\n  float d=sdBox(vec2(ax-(.362-.028*q.y),q.y-.3),vec2(.037-.007*q.y,.6));     // 柱（少し内側に傾く）\n  d=min(d,sdBox(vec2(q.x,q.y-.655),vec2(.5,.027)));                         // 貫\n  d=min(d,sdBox(vec2(ax-.362+.02,q.y-.655),vec2(.06,.04)));                 // くさび\n  d=min(d,sdBox(vec2(q.x,q.y-.765),vec2(.028,.09)));                        // 額束\n  float c=.105*pow(ax/.62,2.3);                                             // 両はしの反り\n  d=min(d,sdBox(vec2(q.x,q.y-.868-c*.72),vec2(.535,.03)));                  // 島木\n  d=min(d,sdBox(vec2(q.x,q.y-.935-c),vec2(.635-.5*max(q.y-.935-c,-.04),.036+.012*ax)));   // 笠木\n  return d;}\nvec3 skyBase(vec3 d){\n  float y=max(d.y,0.);\n  float az=max(dot(normalize(d.xz+vec2(0.,1e-4)),normalize(uSun.xz)),0.);\n  vec3 c=mix(uHor,uZen,1.-exp(-y*3.3));\n  c+=uHi*exp(-y*5.2)*(.3+.7*az*az);\n  c+=uLo*exp(-y*16.)*(.16+.84*pow(az,5.));\n  return c;}\n// 雲（高い空の筋雲と、低いところの帯）。日に近い側が照らされる\nvec4 clouds(vec3 d,int n){\n  float y=max(d.y,0.)+.07;\n  vec2 uv=d.xz/y*vec2(.2,.46)+vec2(uT*uK_cloudX,uT*uK_cloudY);\n  float m=fbm(uv,n)+.22*noise(uv*vec2(.35,1.4)+4.2);\n  float lo=1.-uCloud;\n  float cv=smoothstep(lo+.12,lo+.52,m)*smoothstep(-.005,.05,d.y);\n  float m2=fbm(uv+vec2(0.,.2),n==5?4:2);\n  float lit=clamp(.06+(m-m2)*3.6+exp(-d.y*9.)*.5,0.,1.);\n  float fwd=pow(max(dot(d,uSun),0.),10.);\n  vec3 col=mix(uCd,uCl,lit*(.55+.45*fwd));\n  col=mix(col,skyBase(vec3(d.x,0.,d.z)),exp(-d.y*22.)*.75);\n  return vec4(col,cv*uK_cloudOp);}\nfloat stars(vec3 d){\n  vec2 p=d.xy/(d.z+.6)*58.;vec2 i=floor(p),f=fract(p)-.5;\n  float h=hash(i+3.);\n  vec2 o=(vec2(hash(i+11.),hash(i+29.))-.5)*.7;\n  return step(.93,h)*smoothstep(.1,0.,length(f-o))*(h-.91)*11.*(.6+.4*sin(uT*(1.5+h*3.)+h*80.));}\n// 遠くの山（2重）。日のあたりは海がひらけている\nvec3 hills(vec3 c,vec3 d,vec3 hz){\n  if(d.y>.1)return c;\n  float az=atan(d.x,d.z),a=abs(az);\n  float m1=(.004+uK_hillNear*fbm(vec2(az*17.+3.,1.),5))*smoothstep(.085,.3,a);\n  float m2=(.002+uK_hillFar*fbm(vec2(az*9.-8.,5.),5))*smoothstep(.2,.55,a);\n  c=mix(c,mix(uCd,hz,.34)*.8,(1.-smoothstep(m1-.0013,m1+.0013,d.y))*step(.0005,m1));\n  c=mix(c,mix(uCd,hz,.12)*.5,(1.-smoothstep(m2-.0013,m2+.0013,d.y))*step(.0005,m2));\n  return c;}\nvec3 glow(vec3 d){\n  float ang=acos(clamp(dot(d,uSun),-1.,1.));\n  return uSunCol*(exp(-ang*58.)*uK_glow1+exp(-ang*15.)*uK_glow2+exp(-ang*4.2)*uK_glow3);}\nvec3 sunDisc(vec3 d){\n  vec2 a=d.xy/d.z-uSun.xy/uSun.z;a.y*=1.1;                                  // 低い日は少しつぶれて見える\n  float r=length(a)/SR;\n  float disc=1.-smoothstep(.94,1.05,r);\n  return uSunCol*disc*mix(.5,1.,sqrt(max(1.-r*r,0.)))*mix(vec3(.8,.42,.16),vec3(1.),smoothstep(-.01,.085,d.y));}\nvec3 sky(vec3 d,bool full){\n  vec3 hz=skyBase(vec3(d.x,0.,d.z));\n  vec3 c=skyBase(d);\n  if(full){c+=vec3(.75,.85,1.)*stars(d)*uStars;c+=sunDisc(d);}\n  c+=glow(d);\n  vec4 cl=clouds(d,full?5:3);\n  c=mix(c,cl.rgb,cl.a);\n  c+=glow(d)*cl.a*.5;\n  return hills(c,d,hz);}\nfloat cover(vec2 q,float px){return 1.-smoothstep(-px,px,torii(q));}\nvoid main(){\n  vec2 uv=(gl_FragCoord.xy*2.-uRes)/uRes.y;\n  vec3 ro=vec3(uCam.x*.9,CH+sin(uT*.42)*uK_bob+uCam.y*.12,0.);\n  vec3 rd=normalize(vec3(uv.x-uCam.x*.035,uv.y+uCam.y*.02,FL));\n  float px=2.4/(uRes.y*FL);                                                 // 1ピクセルの角度\n  float tp=(ZT-ro.z)/rd.z;vec3 pt=ro+rd*tp;                                 // 鳥居の面\n  vec3 col;float tw=-1.;\n  if(rd.y<0.){\n    float t=(ro.y-AMP*.7)/(-rd.y);\n    for(int i=0;i<18;i++){\n      vec3 p=ro+rd*t;float hg=p.y-sea(p.xz,5);\n      if(hg<.0015*t)break;\n      t+=hg/(-rd.y+.42);}\n    tw=t;}\n  if(tw<0.){\n    col=sky(rd,true);\n  }else{\n    vec3 p=ro+rd*tw;\n    float far=1.-exp(-tw*uK_fog);\n    float e=max(.016,tw*.0035);\n    int n=int(clamp(12.-log2(1.+tw*.05)*1.9,5.,12.));\n    float h0=sea(p.xz,n);\n    vec3 nr=normalize(vec3(h0-sea(p.xz+vec2(e,0.),n),e,h0-sea(p.xz+vec2(0.,e),n)));\n    nr=normalize(mix(nr,vec3(0.,1.,0.),far*.55));\n    vec3 R=reflect(rd,nr);R.y=abs(R.y)+far*.035;R=normalize(R);\n    float F=.02+.98*pow(1.-max(dot(nr,-rd),0.),5.);\n    F*=mix(1.,.78,far);\n    vec3 rf=sky(R,false);\n    float tr=(ZT-p.z)/R.z,kr=0.;                                            // 鳥居の映り込み\n    if(tr>0.){vec3 q=p+R*tr;\n      kr=cover(q.xy/GH,(px*(tw+tr)+.02+tr*.0012)/GH)*step(0.,q.y);\n      rf=mix(rf,uTor*.8,kr);}\n    col=mix(uWat*(.6+.9*smoothstep(-.12,.2,h0/AMP)),rf,F);\n    float rs=max(dot(R,uSun),0.);                                           // 日のきらめきの道\n    float gn=noise(vec2(p.x*9./(1.+tw*.16),log(tw)*46.+uT*1.7));           // 細かい光のつぶ（遠くでも同じ細かさ）\n    float gn2=noise(vec2(p.x*3./(1.+tw*.1)+7.,log(tw)*17.-uT*.9));\n    float gl=pow(rs,mix(900.,150.,far))*uK_glint+pow(rs,mix(230.,60.,far))*(.006+uK_glitter*pow(gn,4.)+.05*gn2*gn2);\n    col+=uSunCol*gl*smoothstep(-.012,.02,uSun.y)*(1.-kr);\n    col=mix(col,skyBase(vec3(rd.x,0.,rd.z))*.82,smoothstep(.72,1.,far)*.7);\n  }\n  if(tw<0.||tp<tw){                                                         // 鳥居（水面より手前にあるところだけ）\n    float sd=torii(pt.xy/GH);\n    vec3 tc=uTor+(uLo*uK_rim+uSunCol*.0004)*smoothstep(-.007,0.,sd);         // ふちに回り込む光\n    col=mix(col,mix(tc,skyBase(vec3(rd.x,0.,rd.z)),.025),cover(pt.xy/GH,px*tp/GH));\n  }\n  // レンズに入る日の光\n  vec2 sp2=uv-vec2(uSun.x/uSun.z*FL+uCam.x*.035,uSun.y/uSun.z*FL-uCam.y*.02);\n  float sv=smoothstep(-.02,.025,uSun.y);\n  col+=uSunCol*sv*(exp(-length(sp2)*9.)*uK_flare1+exp(-abs(sp2.y)*52.)*exp(-abs(sp2.x)*2.6)*uK_flare2);\n  col*=uExp;\n  col=clamp((col*(2.51*col+.03))/(col*(2.43*col+.59)+.14),0.,1.);\n  col=pow(col,vec3(.4545));\n  col*=1.-uK_vig*dot(uv*vec2(.62,.5),uv*vec2(.62,.5));\n  col+=(hash(gl_FragCoord.xy+fract(uT)*91.7)-.5)/uK_grain;\n  gl_FragColor=vec4(col,1.);}";
+const BASE = {"sky": [{"el": -9, "zen": [0.004, 0.008, 0.022], "hor": [0.012, 0.022, 0.05], "lo": [0.06, 0.035, 0.05], "hi": [0.01, 0.02, 0.04], "sun": [0, 0, 0], "cl": [0.03, 0.03, 0.05], "cd": [0.006, 0.009, 0.018], "wat": [0.002, 0.005, 0.012], "tor": [0.003, 0.003, 0.005], "stars": 1, "exp": 1.3}, {"el": -5, "zen": [0.009, 0.02, 0.058], "hor": [0.03, 0.052, 0.11], "lo": [0.8, 0.27, 0.075], "hi": [0.05, 0.05, 0.08], "sun": [0, 0, 0], "cl": [0.42, 0.14, 0.11], "cd": [0.014, 0.021, 0.045], "wat": [0.004, 0.011, 0.024], "tor": [0.004, 0.004, 0.006], "stars": 0.6, "exp": 1.2}, {"el": -2, "zen": [0.024, 0.052, 0.135], "hor": [0.085, 0.12, 0.21], "lo": [1.5, 0.56, 0.13], "hi": [0.24, 0.16, 0.11], "sun": [6, 1.8, 0.3], "cl": [1.05, 0.37, 0.18], "cd": [0.032, 0.042, 0.082], "wat": [0.007, 0.019, 0.038], "tor": [0.006, 0.005, 0.006], "stars": 0.12, "exp": 1.08}, {"el": 1.6, "zen": [0.04, 0.092, 0.24], "hor": [0.17, 0.17, 0.2], "lo": [1.8, 0.74, 0.16], "hi": [0.52, 0.29, 0.11], "sun": [64, 25, 6], "cl": [1.6, 0.7, 0.24], "cd": [0.055, 0.062, 0.105], "wat": [0.01, 0.026, 0.05], "tor": [0.01, 0.007, 0.007], "stars": 0, "exp": 1}, {"el": 7, "zen": [0.048, 0.115, 0.31], "hor": [0.27, 0.21, 0.15], "lo": [1.9, 0.95, 0.22], "hi": [0.72, 0.4, 0.13], "sun": [96, 60, 24], "cl": [2.0, 1.12, 0.4], "cd": [0.085, 0.088, 0.125], "wat": [0.012, 0.031, 0.058], "tor": [0.011, 0.008, 0.008], "stars": 0, "exp": 0.92}], "bad": {"zen": [0.012, 0.004, 0.008], "hor": [0.05, 0.012, 0.016], "lo": [0.75, 0.05, 0.03], "hi": [0.12, 0.02, 0.02], "sun": [0, 0, 0], "cl": [0.32, 0.03, 0.03], "cd": [0.01, 0.006, 0.01], "wat": [0.006, 0.003, 0.005], "tor": [0.004, 0.003, 0.003], "stars": 0.25, "exp": 1.25}, "num": {"EL_IDLE": -5.0, "EL_HELD": 1.6, "EL_OK": 6.6, "EL_WAIT": 0.5, "EL_WARN": -3.4, "EL_BAD": -8.0, "curve": 1.6, "cloudIdle": 0.6, "cloudOp": 0.93, "cloudX": 0.004, "cloudY": 0.0015, "glow1": 0.03, "glow2": 0.0075, "glow3": 0.0009, "glint": 0.3, "glitter": 0.22, "flare1": 0.002, "flare2": 0.0011, "rim": 0.014, "AMP": 0.6, "seaSpd": 0.62, "fog": 0.011, "CH": 1.7, "FL": 1.62, "ZT": 46.0, "GH": 12.6, "SR": 0.03, "bob": 0.035, "hillNear": 0.05, "hillFar": 0.085, "stiffHold": 60.0, "dampHold": 15.0, "stiffFree": 9.0, "dampFree": 5.4, "badRate": 1.6, "cloudRate": 0.8, "camRate": 3.0, "hold": 2000.0, "scale": 0.62, "dprMax": 2.0, "vig": 0.26, "grain": 200.0}, "marks": {"ok": {"el": "EL_OK", "bad": 0.0, "cloud": 0.44}, "hold": {"el": "EL_WAIT", "bad": 0.0, "cloud": 0.7}, "banned": {"el": "EL_BAD", "bad": 1.0, "cloud": 0.62}, "no_member": {"el": "EL_WARN", "bad": 0.0, "cloud": 0.6}, "expired": {"el": "EL_WARN", "bad": 0.0, "cloud": 0.6}, "error": {"el": "EL_BAD", "bad": 1.0, "cloud": 0.62}}};
+const KNOBS = [{"id": "EL_IDLE", "g": "sun", "label": "待っているとき", "min": -10, "max": 8, "step": 0.1, "where": "js"}, {"id": "EL_HELD", "g": "sun", "label": "長押しが終わったとき", "min": -10, "max": 8, "step": 0.1, "where": "js"}, {"id": "EL_OK", "g": "sun", "label": "認証できた", "min": -10, "max": 8, "step": 0.1, "where": "js"}, {"id": "EL_WAIT", "g": "sun", "label": "確認しています（サブ垢かも）", "min": -10, "max": 8, "step": 0.1, "where": "js"}, {"id": "EL_WARN", "g": "sun", "label": "サーバーにいない・期限切れ", "min": -10, "max": 8, "step": 0.1, "where": "js"}, {"id": "EL_BAD", "g": "sun", "label": "BAN・エラー", "min": -10, "max": 8, "step": 0.1, "where": "js"}, {"id": "curve", "g": "sun", "label": "昇り方（大きいほど はじめに速く昇る）", "min": 0.5, "max": 4, "step": 0.05, "where": "js"}, {"id": "cloudIdle", "g": "cloud", "label": "待っているときの雲の量", "min": 0, "max": 1, "step": 0.01, "where": "js"}, {"id": "cloudOp", "g": "cloud", "label": "雲の濃さ", "min": 0, "max": 1, "step": 0.01, "where": "u"}, {"id": "cloudX", "g": "cloud", "label": "雲の流れる速さ（横）", "min": 0, "max": 0.03, "step": 0.0005, "where": "u"}, {"id": "cloudY", "g": "cloud", "label": "雲の流れる速さ（奥）", "min": 0, "max": 0.02, "step": 0.0005, "where": "u"}, {"id": "glow1", "g": "light", "label": "日のまわりの光（近く）", "min": 0, "max": 0.12, "step": 0.001, "where": "u"}, {"id": "glow2", "g": "light", "label": "日のまわりの光（中くらい）", "min": 0, "max": 0.03, "step": 0.0005, "where": "u"}, {"id": "glow3", "g": "light", "label": "日のまわりの光（広く）", "min": 0, "max": 0.004, "step": 0.0001, "where": "u"}, {"id": "glint", "g": "light", "label": "海に映る日（まん中の強さ）", "min": 0, "max": 1.2, "step": 0.01, "where": "u"}, {"id": "glitter", "g": "light", "label": "海のきらめきのつぶ", "min": 0, "max": 0.8, "step": 0.01, "where": "u"}, {"id": "flare1", "g": "light", "label": "レンズに入る光（丸）", "min": 0, "max": 0.01, "step": 0.0001, "where": "u"}, {"id": "flare2", "g": "light", "label": "レンズに入る光（横の筋）", "min": 0, "max": 0.005, "step": 0.0001, "where": "u"}, {"id": "rim", "g": "light", "label": "鳥居のふちに回り込む光", "min": 0, "max": 0.06, "step": 0.001, "where": "u"}, {"id": "AMP", "g": "sea", "label": "波の高さ", "min": 0, "max": 1.6, "step": 0.01, "where": "const"}, {"id": "seaSpd", "g": "sea", "label": "波の速さ", "min": 0, "max": 2, "step": 0.01, "where": "u"}, {"id": "fog", "g": "sea", "label": "遠くの海のかすみ", "min": 0, "max": 0.05, "step": 0.0005, "where": "u"}, {"id": "CH", "g": "shape", "label": "目の高さ（m）", "min": 0.3, "max": 6, "step": 0.05, "where": "const"}, {"id": "FL", "g": "shape", "label": "レンズ（大きいほど望遠）", "min": 0.8, "max": 3.5, "step": 0.01, "where": "const"}, {"id": "ZT", "g": "shape", "label": "鳥居までの距離（m）", "min": 15, "max": 120, "step": 0.5, "where": "const"}, {"id": "GH", "g": "shape", "label": "鳥居の高さ（m）", "min": 4, "max": 30, "step": 0.1, "where": "const"}, {"id": "SR", "g": "shape", "label": "日の大きさ", "min": 0.008, "max": 0.08, "step": 0.001, "where": "const"}, {"id": "bob", "g": "shape", "label": "目線のゆれ", "min": 0, "max": 0.15, "step": 0.001, "where": "u"}, {"id": "hillNear", "g": "shape", "label": "手前の山の高さ", "min": 0, "max": 0.15, "step": 0.001, "where": "u"}, {"id": "hillFar", "g": "shape", "label": "奥の山の高さ", "min": 0, "max": 0.2, "step": 0.001, "where": "u"}, {"id": "stiffHold", "g": "motion", "label": "押している間の日の追いつき（ばねの強さ）", "min": 1, "max": 150, "step": 1, "where": "js"}, {"id": "dampHold", "g": "motion", "label": "押している間の止まりやすさ", "min": 0.5, "max": 40, "step": 0.1, "where": "js"}, {"id": "stiffFree", "g": "motion", "label": "離したあと・結果の日の動き（ばねの強さ）", "min": 0.5, "max": 60, "step": 0.1, "where": "js"}, {"id": "dampFree", "g": "motion", "label": "離したあと・結果の止まりやすさ", "min": 0.2, "max": 30, "step": 0.1, "where": "js"}, {"id": "badRate", "g": "motion", "label": "赤い空になる速さ", "min": 0.1, "max": 8, "step": 0.05, "where": "js"}, {"id": "cloudRate", "g": "motion", "label": "雲が増える・減る速さ", "min": 0.05, "max": 5, "step": 0.05, "where": "js"}, {"id": "camRate", "g": "motion", "label": "マウス・傾きに景色がついてくる速さ", "min": 0.2, "max": 12, "step": 0.1, "where": "js"}, {"id": "hold", "g": "motion", "label": "長押しの長さ（ミリ秒）", "min": 500, "max": 6000, "step": 50, "where": "hold"}, {"id": "scale", "g": "finish", "label": "はじめの細かさ（重いと自動で下がる）", "min": 0.2, "max": 1, "step": 0.01, "where": "js"}, {"id": "dprMax", "g": "finish", "label": "細かさの上限（画面の密度）", "min": 1, "max": 3, "step": 0.25, "where": "js"}, {"id": "vig", "g": "finish", "label": "画面のすみを暗く", "min": 0, "max": 0.8, "step": 0.01, "where": "u"}, {"id": "grain", "g": "finish", "label": "ざらつきの弱さ（大きいほど弱い）", "min": 40, "max": 2000, "step": 10, "where": "u"}];
+{
+const $ = id => document.getElementById(id);
+const clone = o => JSON.parse(JSON.stringify(o));
+const LS = 'sceneTuner.v1.';
+const store = {get(k){try{return JSON.parse(localStorage.getItem(LS+k))}catch(e){return null}},set(k,v){try{localStorage.setItem(LS+k,JSON.stringify(v))}catch(e){}}};
+const SKY_KEYS = ['zen','hor','lo','hi','sun','cl','cd','wat','tor'];
+const SKY_NAMES = {zen:'空の上',hor:'地平線の近くの空',lo:'地平線の光の帯',hi:'その上の光',sun:'日',cl:'雲（明るい側）',cd:'雲（暗い側）・山',wat:'海',tor:'鳥居'};
+const KF_NAMES = ['夜','夜明け前','日の出の前','日の出','朝'];
+const EL_NAMES = {EL_IDLE:'待っているとき',EL_HELD:'長押しが終わったとき',EL_OK:'認証できた',EL_WAIT:'確認しています',EL_WARN:'サーバーにいない・期限切れ',EL_BAD:'BAN・エラー'};
+const MARK_NAMES = {ok:'認証できた',hold:'確認しています（サブ垢かも）',no_member:'サーバーにいない',expired:'期限切れ',banned:'BAN',error:'エラー'};
+const GROUPS = [['result','結果ごとの景色',true],['sun','日の高さ（度）',true],['color','空・海・鳥居の色',true],['cloud','雲'],['light','日の光'],['sea','海・波'],['shape','カメラ・鳥居・山'],['motion','動き'],['finish','画質・仕上げ']];
+
+/* ---------- 値 ---------- */
+function fill(o){                                  // 古いプリセットに足りない値は変更前で埋める
+  const c = clone(BASE); if (!o) return c;
+  if (o.num) for (const k in c.num) if (typeof o.num[k] === 'number') c.num[k] = o.num[k];
+  if (o.marks) for (const k in c.marks) if (o.marks[k]) Object.assign(c.marks[k], o.marks[k]);
+  if (Array.isArray(o.sky) && o.sky.length === c.sky.length) c.sky = clone(o.sky);
+  if (o.bad) Object.assign(c.bad, clone(o.bad));
+  return c;
+}
+let CUR = fill(store.get('cur'));
+let showBase = false;
+const A = () => showBase ? BASE : CUR;
+const get = (o, p) => p.split('.').reduce((a, k) => a == null ? a : a[k], o);
+function set(o, p, v){const ks = p.split('.'), last = ks.pop(); ks.reduce((a, k) => a[k], o)[last] = v;}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const r4 = v => Math.abs(v) >= 100 ? Math.round(v * 10) / 10 : +v.toPrecision(4);
+
+/* ---------- 元に戻す ---------- */
+const undoS = [], redoS = []; let pend = null;
+function before(){ if (pend == null) pend = JSON.stringify(CUR); }
+function commit(){ if (pend != null && pend !== JSON.stringify(CUR)) { undoS.push(pend); if (undoS.length > 200) undoS.shift(); redoS.length = 0; } pend = null; saved(); }
+function replace(next){ undoS.push(JSON.stringify(CUR)); redoS.length = 0; CUR = next; setBase(false); syncAll(); saved(); }
+$('undo').onclick = () => { if (!undoS.length) return; redoS.push(JSON.stringify(CUR)); CUR = JSON.parse(undoS.pop()); syncAll(); saved(); };
+$('redo').onclick = () => { if (!redoS.length) return; undoS.push(JSON.stringify(CUR)); CUR = JSON.parse(redoS.pop()); syncAll(); saved(); };
+addEventListener('keydown', e => {
+  if (e.target.matches('input[type=text],input[type=number],textarea')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? 'redo' : 'undo').click(); }
+  else if (e.key === 'b' || e.key === 'B') setBase(!showBase);
+});
+
+/* ---------- 見比べ ---------- */
+function setBase(on){
+  showBase = on; document.body.classList.toggle('showBase', on);
+  $('abBase').classList.toggle('on', on); $('abCur').classList.toggle('on', !on);
+  $('tag').textContent = on ? '変更前（いまのページ）' : '変更後'; $('tag').classList.toggle('base', on);
+}
+$('abBase').onclick = () => setBase(true);
+$('abCur').onclick = () => setBase(false);
+
+/* ---------- コントロール ---------- */
+const rows = [];                                   // {path, el, sync()}
+function slider(path, label, min, max, step, opt = {}){
+  const id = 'c_' + path.replace(/\./g, '_');
+  const d = document.createElement('div'); d.className = 'row';
+  d.innerHTML = `<label for="${id}"></label><input type="range" id="${id}" min="${min}" max="${max}" step="${step}"><input type="number" step="${step}" aria-label=""><button type="button" class="rs">戻す</button><span class="was"></span>`;
+  d.querySelector('label').textContent = label; d.querySelector('input[type=number]').setAttribute('aria-label', label);
+  const [rg, nb] = d.querySelectorAll('input'), rs = d.querySelector('.rs'), was = d.querySelector('.was');
+  const put = v => { before(); set(CUR, path, v); setBase(false); mark(); opt.after && opt.after(); };
+  rg.addEventListener('input', () => { put(+rg.value); nb.value = r4(+rg.value); });
+  rg.addEventListener('change', commit);
+  nb.addEventListener('input', () => { if (nb.value === '' || isNaN(+nb.value)) return; put(+nb.value); rg.value = nb.value; });
+  nb.addEventListener('change', commit);
+  rs.onclick = () => { before(); set(CUR, path, clone(get(BASE, path))); commit(); setBase(false); sync(); opt.after && opt.after(); };
+  function mark(){ const c = !same(get(CUR, path), get(BASE, path)); d.classList.toggle('changed', c); was.textContent = '変更前：' + r4(get(BASE, path)); countChanges(); }
+  function sync(){ const v = get(CUR, path); rg.value = v; nb.value = r4(v); mark(); }
+  rows.push({path, el: d, sync}); sync(); return d;
+}
+// 色：明るい色は1を超えるので、「色」と「明るさ」に分けて動かす
+const lin2s = v => Math.round(255 * Math.pow(Math.max(0, Math.min(1, v)), 1 / 2.2));
+const s2lin = h => Math.pow(parseInt(h, 16) / 255, 2.2);
+const hues = {};
+function colorRow(path, label){
+  const id = 'c_' + path.replace(/\./g, '_');
+  const d = document.createElement('div'); d.className = 'row col';
+  d.innerHTML = `<label for="${id}"></label><input type="color" aria-label=""><input type="range" id="${id}" min="-3.3" max="2.1" step=".01"><input type="number" step="any" min="0" aria-label=""><button type="button" class="rs">戻す</button><span class="was"></span>`;
+  d.querySelector('label').textContent = label + '（色・明るさ）';
+  const [cp, rg, nb] = d.querySelectorAll('input'), rs = d.querySelector('.rs'), was = d.querySelector('.was');
+  cp.setAttribute('aria-label', label + 'の色'); nb.setAttribute('aria-label', label + 'の明るさ');
+  const mx = v => Math.max(...v);
+  function hueOf(v){ const m = mx(v); return m > 0 ? v.map(x => x / m) : (hues[path] || [1, 1, 1]); }
+  const hex = h => '#' + h.map(x => lin2s(x).toString(16).padStart(2, '0')).join('');
+  function put(h, b){ before(); hues[path] = h; set(CUR, path, h.map(x => +(x * b).toPrecision(4))); setBase(false); mark(); }
+  cp.addEventListener('input', () => { const h = [1, 3, 5].map(i => s2lin(cp.value.slice(i, i + 2))), m = Math.max(...h) || 1; put(h.map(x => x / m), mx(get(CUR, path)) || .05); nb.value = r4(mx(get(CUR, path))); rg.value = Math.log10(mx(get(CUR, path))); });
+  cp.addEventListener('change', commit);
+  rg.addEventListener('input', () => { const b = +rg.value <= -3.29 ? 0 : Math.pow(10, +rg.value); put(hueOf(get(CUR, path)), b); nb.value = r4(b); });
+  rg.addEventListener('change', commit);
+  nb.addEventListener('input', () => { if (nb.value === '' || isNaN(+nb.value) || +nb.value < 0) return; const b = +nb.value; put(hueOf(get(CUR, path)), b); rg.value = b > 0 ? Math.log10(b) : -3.3; });
+  nb.addEventListener('change', commit);
+  rs.onclick = () => { before(); set(CUR, path, clone(get(BASE, path))); commit(); setBase(false); sync(); };
+  function mark(){ const c = !same(get(CUR, path), get(BASE, path)); d.classList.toggle('changed', c); was.textContent = '変更前：[' + get(BASE, path).join(', ') + ']'; countChanges(); }
+  function sync(){ const v = get(CUR, path), m = mx(v); cp.value = hex(hueOf(v)); rg.value = m > 0 ? Math.log10(m) : -3.3; nb.value = r4(m); mark(); }
+  rows.push({path, el: d, sync}); sync(); return d;
+}
+function elSelect(path, label){
+  const d = document.createElement('div'); d.className = 'row';
+  const id = 'c_' + path.replace(/\./g, '_');
+  d.innerHTML = `<label for="${id}"></label><select id="${id}" style="grid-column:1/3"></select><button type="button" class="rs">戻す</button><span class="was"></span>`;
+  d.querySelector('label').textContent = label;
+  const s = d.querySelector('select'), rs = d.querySelector('.rs'), was = d.querySelector('.was');
+  for (const k in EL_NAMES) { const o = document.createElement('option'); o.value = k; o.textContent = '日の高さ：' + EL_NAMES[k]; s.appendChild(o); }
+  s.onchange = () => { before(); set(CUR, path, s.value); commit(); setBase(false); mark(); };
+  rs.onclick = () => { before(); set(CUR, path, get(BASE, path)); commit(); sync(); };
+  function mark(){ d.classList.toggle('changed', get(CUR, path) !== get(BASE, path)); was.textContent = '変更前：' + EL_NAMES[get(BASE, path)]; countChanges(); }
+  function sync(){ s.value = get(CUR, path); mark(); }
+  rows.push({path, el: d, sync}); sync(); return d;
+}
+const groupEls = {};
+function buildGroups(){
+  const root = $('groups');
+  for (const [gid, name, open] of GROUPS) {
+    const det = document.createElement('details'); if (open) det.open = true;
+    det.innerHTML = `<summary><span></span><span class="cnt"></span><button type="button">このまとまりを戻す</button></summary><div class="gbody"></div>`;
+    det.querySelector('summary span').textContent = name;
+    const body = det.querySelector('.gbody');
+    groupEls[gid] = {det, body, cnt: det.querySelector('.cnt'), paths: []};
+    det.querySelector('summary button').onclick = e => {
+      e.preventDefault(); before();
+      for (const r of rows) if (groupEls[gid].body.contains(r.el)) set(CUR, r.path, clone(get(BASE, r.path)));
+      commit(); setBase(false); syncAll();
+    };
+    root.appendChild(det);
+  }
+  for (const k of KNOBS) groupEls[k.g].body.appendChild(slider('num.' + k.id, k.label, k.min, k.max, k.step));
+  for (const kind of ['ok', 'hold', 'no_member', 'expired', 'banned', 'error']) {
+    const b = groupEls.result.body, h = document.createElement('p'); h.className = 'sub'; h.textContent = MARK_NAMES[kind];
+    const go = document.createElement('button'); go.type = 'button'; go.textContent = '見る'; go.style.cssText = 'min-height:30px;font-size:12px;margin-left:8px'; go.onclick = () => setMode(kind);
+    h.appendChild(go); b.appendChild(h);
+    b.appendChild(elSelect('marks.' + kind + '.el', '日の高さ'));
+    b.appendChild(slider('marks.' + kind + '.bad', '暗く赤い空にする（0〜1）', 0, 1, .01));
+    b.appendChild(slider('marks.' + kind + '.cloud', '雲の量', 0, 1, .01));
+  }
+  // 空の色：日の高さごとの表
+  const cb = groupEls.color.body, tabs = document.createElement('div'); tabs.className = 'tabs'; cb.appendChild(tabs);
+  const p = document.createElement('p'); p.className = 'note'; p.textContent = '日の高さごとの色です。間の高さは、となりの2つをなめらかにつないだ色になります。'; cb.appendChild(p);
+  const panes = [];
+  const names = BASE.sky.map((f, i) => KF_NAMES[i] || ('高さ' + (i + 1))).concat(['BAN・エラーの空']);
+  names.forEach((n, i) => {
+    const t = document.createElement('button'); t.type = 'button'; t.textContent = n; tabs.appendChild(t);
+    const pane = document.createElement('div'); pane.hidden = i !== 1; panes.push(pane); cb.appendChild(pane);
+    t.onclick = () => { panes.forEach((x, j) => x.hidden = j !== i); [...tabs.children].forEach((x, j) => x.classList.toggle('on', j === i)); };
+    if (i === 1) t.classList.add('on');
+    const isBad = i === BASE.sky.length, pre = isBad ? 'bad' : 'sky.' + i;
+    const act = document.createElement('div'); act.className = 'kf-act';
+    const see = document.createElement('button'); see.type = 'button'; see.textContent = isBad ? 'この空を見る' : 'この高さで見る';
+    see.onclick = () => isBad ? manualAt(get(A(), 'num.EL_BAD'), 1, null) : manualAt(get(A(), pre + '.el'), 0, null);
+    act.appendChild(see); pane.appendChild(act);
+    if (!isBad) pane.appendChild(slider(pre + '.el', 'この色にする日の高さ（度）', -12, 12, .1));
+    pane.appendChild(slider(pre + '.stars', '星の明るさ', 0, 1.5, .01));
+    pane.appendChild(slider(pre + '.exp', '全体の明るさ（露出）', .3, 2.5, .01));
+    for (const k of SKY_KEYS) pane.appendChild(colorRow(pre + '.' + k, SKY_NAMES[k]));
+  });
+}
+let building = true;
+function countChanges(){
+  if (building) return;
+  let all = 0;
+  for (const gid in groupEls) {
+    let n = 0; for (const r of rows) if (groupEls[gid].body.contains(r.el) && r.el.classList.contains('changed')) n++;
+    groupEls[gid].cnt.textContent = n ? '変更 ' + n : ''; all += n;
+  }
+  $('chg').textContent = all ? '変更 ' + all + ' か所' : '変更なし';
+  out();
+}
+function syncAll(){ for (const r of rows) r.sync(); countChanges(); }
+function saved(){ store.set('cur', CUR); }
+
+/* ---------- 書き出し ---------- */
+function diff(){
+  const d = {num: {}, marks: {}};
+  for (const k in CUR.num) if (!same(CUR.num[k], BASE.num[k])) d.num[k] = CUR.num[k];
+  for (const k in CUR.marks) if (!same(CUR.marks[k], BASE.marks[k])) d.marks[k] = CUR.marks[k];
+  if (!same(CUR.sky, BASE.sky)) d.sky = CUR.sky;
+  if (!same(CUR.bad, BASE.bad)) d.bad = CUR.bad;
+  if (!Object.keys(d.num).length) delete d.num;
+  if (!Object.keys(d.marks).length) delete d.marks;
+  return d;
+}
+function out(){ const d = diff(); $('out').value = Object.keys(d).length ? JSON.stringify(d) : '（まだ何も変えていません）'; }
+$('copy').onclick = async () => {
+  const t = $('out').value;
+  try { await navigator.clipboard.writeText(t); $('copyMsg').textContent = 'コピーしました'; }
+  catch (e) { $('out').focus(); $('out').select(); $('copyMsg').textContent = '選んだので、長押しかキーでコピーしてください'; }
+};
+$('imp').onclick = () => {
+  try { const o = JSON.parse($('inp').value); replace(fill(o)); $('impMsg').textContent = '読み込みました'; }
+  catch (e) { $('impMsg').textContent = 'JSON の形がちがいます'; }
+};
+
+/* ---------- プリセット ---------- */
+const EXAMPLES = {
+  '例：波をおだやかに': {num: {AMP: .32, seaSpd: .45, glitter: .12}},
+  '例：雲の少ない朝': {num: {cloudIdle: .38}, marks: {ok: {cloud: .2}, hold: {cloud: .5}}},
+  '例：大きな日': {num: {SR: .046, glow1: .05, glow2: .011}},
+};
+const exampleOf = n => { const c = fill(null), e = EXAMPLES[n]; Object.assign(c.num, e.num || {}); for (const k in e.marks || {}) Object.assign(c.marks[k], e.marks[k]); return c; };
+const userPre = () => store.get('presets') || {};
+function listPre(sel){
+  const s = $('pre'); s.innerHTML = '';
+  const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; s.appendChild(o); };
+  add('base', '変更前（いまのページ）');
+  for (const n in userPre()) add('u:' + n, n);
+  for (const n in EXAMPLES) add('e:' + n, n);
+  if (sel) s.value = sel;
+}
+$('preLoad').onclick = () => {
+  const v = $('pre').value;
+  if (v === 'base') replace(fill(null));
+  else if (v.startsWith('e:')) replace(exampleOf(v.slice(2)));
+  else { const p = userPre()[v.slice(2)]; if (p) replace(fill(p)); }
+};
+$('preSave').onclick = () => {
+  const n = $('preName').value.trim(); if (!n) { $('preName').focus(); return; }
+  const all = userPre(); all[n] = clone(CUR); store.set('presets', all); $('preName').value = ''; listPre('u:' + n);
+};
+$('preDel').onclick = () => {
+  const v = $('pre').value; if (!v.startsWith('u:')) return;
+  const all = userPre(); delete all[v.slice(2)]; store.set('presets', all); listPre();
+};
+$('resetAll').onclick = () => replace(fill(null));
+
+/* ---------- 場面の動き（page.html と同じ） ---------- */
+const S = {mode: 'idle', el: BASE.num.EL_IDLE, to: BASE.num.EL_IDLE, vel: 0, bad: 0, badTo: 0, cloud: BASE.num.cloudIdle, cloudTo: BASE.num.cloudIdle,
+           cx: 0, cy: 0, tx: 0, ty: 0, holding: false, start: 0, sendAt: 0, man: {el: -5, bad: 0, cloud: .6, cx: 0, cy: 0}};
+let autoOn = false, autoAt = 0, clock = 0;
+function setMode(m){
+  S.mode = m; S.holding = false;
+  document.querySelectorAll('#modes [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  $('manual').hidden = m !== 'manual';
+  if (m === 'manual') syncMan();
+}
+function manualAt(el, bad, cloud){ S.man.el = el; S.man.bad = bad; if (cloud != null) S.man.cloud = cloud; setMode('manual'); }
+document.querySelectorAll('#modes [data-m]').forEach(b => b.onclick = () => { stopAuto(); if (b.dataset.m === 'manual') { S.man.el = S.el; S.man.bad = S.bad; S.man.cloud = S.cloud; } setMode(b.dataset.m); });
+function holdDown(e){ e && e.preventDefault(); stopAuto(); setMode('pressing'); S.holding = true; S.start = clock; $('holdBtn').classList.add('press'); }
+function holdUp(){ if (S.mode === 'pressing') setMode('idle'); S.holding = false; $('holdBtn').classList.remove('press'); }
+const hb = $('holdBtn');
+hb.addEventListener('pointerdown', e => { try { hb.setPointerCapture(e.pointerId); } catch (x) {} holdDown(e); });
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach(n => hb.addEventListener(n, holdUp));
+hb.addEventListener('keydown', e => { if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) holdDown(e); });
+hb.addEventListener('keyup', e => { if (e.code === 'Space' || e.code === 'Enter') holdUp(); });
+hb.addEventListener('contextmenu', e => e.preventDefault());
+function stopAuto(){ autoOn = false; $('auto').classList.remove('on'); }
+$('auto').onclick = () => { if (autoOn) { stopAuto(); return; } autoOn = true; autoAt = clock; $('auto').classList.add('on'); setMode('idle'); };
+function autoStep(){                                // 待つ → 長押し → 結果 → 待つ …
+  const t = (clock - autoAt) / 1000, H = A().num.hold / 1000;
+  const phase = t < 1.4 ? 'idle' : t < 1.4 + H ? 'pressing' : t < 2.1 + H ? 'sending' : t < 6.5 + H ? $('after').value : null;
+  if (phase == null) { autoAt = clock; return; }
+  if (phase === 'pressing' && S.mode !== 'pressing') { setMode('pressing'); S.holding = true; S.start = clock; }
+  else if (phase !== 'pressing' && S.mode !== phase) setMode(phase);
+}
+function targets(){
+  const P = A(), n = P.num;
+  if (S.mode === 'idle') { S.to = n.EL_IDLE; S.badTo = 0; S.cloudTo = n.cloudIdle; }
+  else if (S.mode === 'pressing') {
+    const p = Math.min(1, (clock - S.start) / n.hold);
+    S.to = n.EL_IDLE + (n.EL_HELD - n.EL_IDLE) * (1 - Math.pow(1 - p, n.curve)); S.badTo = 0;
+    if (p >= 1 && !autoOn) { S.holding = false; hb.classList.remove('press'); setMode('sending'); S.sendAt = clock; }
+  }
+  else if (S.mode === 'sending') { S.to = n.EL_HELD; if (!autoOn && clock - S.sendAt > 700) setMode($('after').value); }
+  else if (P.marks[S.mode]) { const m = P.marks[S.mode]; S.to = n[m.el]; S.badTo = m.bad; S.cloudTo = m.cloud; }
+}
+
+/* ---------- 手で動かす ---------- */
+const MAN = [['el', '日の高さ（度）', -12, 12, .1], ['bad', '暗く赤い空（0〜1）', 0, 1, .01], ['cloud', '雲の量', 0, 1, .01], ['cx', 'カメラ 横（マウス・傾き）', -1, 1, .01], ['cy', 'カメラ 縦', -1, 1, .01]];
+const manIn = {};
+for (const [k, l, mi, ma, st] of MAN) {
+  const d = document.createElement('div'); d.className = 'row'; d.style.gridTemplateColumns = 'minmax(0,1fr) 92px';
+  d.innerHTML = `<label for="m_${k}"></label><input type="range" id="m_${k}" min="${mi}" max="${ma}" step="${st}"><input type="number" step="${st}" aria-label="">`;
+  d.querySelector('label').textContent = l; d.querySelector('input[type=number]').setAttribute('aria-label', l);
+  const [rg, nb] = d.querySelectorAll('input');
+  rg.oninput = () => { S.man[k] = +rg.value; nb.value = r4(+rg.value); };
+  nb.oninput = () => { if (nb.value !== '' && !isNaN(+nb.value)) { S.man[k] = +nb.value; rg.value = nb.value; } };
+  manIn[k] = [rg, nb]; $('manual').appendChild(d);
+}
+function syncMan(){ for (const k in manIn) { manIn[k][0].value = S.man[k]; manIn[k][1].value = r4(S.man[k]); } }
+$('frame').addEventListener('pointermove', e => {
+  if (e.pointerType === 'touch' || S.mode === 'manual') return;
+  const r = $('frame').getBoundingClientRect();
+  S.tx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width - .5) * 2));
+  S.ty = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height - .5) * 2));
+});
+$('frame').addEventListener('pointerleave', () => { S.tx = S.ty = 0; });
+$('shape').onchange = () => { $('frame').className = 'frame ' + $('shape').value; };
+
+/* ---------- WebGL ---------- */
+const cvs = $('cv'); let gl = null;
+try { gl = cvs.getContext('webgl', {alpha: false, antialias: false, depth: false, stencil: false}); } catch (e) {}
+let U = {}, ok = false;
+if (gl) {
+  const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) { console.warn(gl.getShaderInfoLog(x)); return null; } return x; };
+  const vs = sh(gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'), fs = sh(gl.FRAGMENT_SHADER, FS_SRC);
+  if (vs && fs) {
+    const pr = gl.createProgram(); gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.bindAttribLocation(pr, 0, 'a'); gl.linkProgram(pr);
+    if (gl.getProgramParameter(pr, gl.LINK_STATUS)) {
+      gl.useProgram(pr); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      const n = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS);
+      for (let i = 0; i < n; i++) { const u = gl.getActiveUniform(pr, i); U[u.name] = gl.getUniformLocation(pr, u.name); }
+      ok = true;
+    }
+  }
+}
+if (!ok) { $('read').textContent = 'この端末では WebGL が使えないので、景色を出せません'; }
+const KEYS = SKY_KEYS, mix = (a, b, k) => a + (b - a) * k;
+function palette(P, el, bad){
+  const sky = P.sky.slice().sort((a, b) => a.el - b.el);
+  let i = 0; while (i < sky.length - 2 && el > sky[i + 1].el) i++;
+  const X = sky[i], Y = sky[i + 1];
+  let k = Math.max(0, Math.min(1, (el - X.el) / ((Y.el - X.el) || 1e-6))); k = k * k * (3 - 2 * k);
+  const C = {stars: mix(X.stars, Y.stars, k), exp: mix(X.exp, Y.exp, k)};
+  for (const key of KEYS) C[key] = X[key].map((v, j) => mix(v, Y[key][j], k));
+  if (bad > 0) { C.stars = mix(C.stars, P.bad.stars, bad); C.exp = mix(C.exp, P.bad.exp, bad); for (const key of KEYS) C[key] = C[key].map((v, j) => mix(v, P.bad[key][j], bad)); }
+  return C;
+}
+let w = 0, h = 0, fpsN = 0, fpsT = 0, fps = 0;
+function size(){
+  const P = A(), dpr = Math.min(devicePixelRatio || 1, P.num.dprMax), r = $('frame').getBoundingClientRect();
+  const nw = Math.max(2, Math.round(r.width * dpr * P.num.scale)), nh = Math.max(2, Math.round(r.height * dpr * P.num.scale));
+  if (nw !== w || nh !== h) { w = cvs.width = nw; h = cvs.height = nh; if (ok) gl.viewport(0, 0, w, h); }
+}
+const t0 = Math.random() * 600; let simT = 0, last = performance.now();
+function frame(now){
+  const real = Math.min(.05, (now - last) / 1000); last = now;
+  const dt = real * +$('speed').value; clock += dt * 1000; simT += dt;
+  if (autoOn) autoStep();
+  targets();
+  const P = A(), n = P.num;
+  if (S.mode === 'manual') { S.el = S.man.el; S.vel = 0; S.bad = S.man.bad; S.cloud = S.man.cloud; S.cx = S.man.cx; S.cy = S.man.cy; }
+  else {
+    const stiff = S.holding ? n.stiffHold : n.stiffFree, damp = S.holding ? n.dampHold : n.dampFree;
+    S.vel += ((S.to - S.el) * stiff - S.vel * damp) * dt; S.el += S.vel * dt;
+    S.bad += (S.badTo - S.bad) * Math.min(1, dt * n.badRate);
+    S.cloud += (S.cloudTo - S.cloud) * Math.min(1, dt * n.cloudRate);
+    S.cx += (S.tx - S.cx) * Math.min(1, real * n.camRate); S.cy += (S.ty - S.cy) * Math.min(1, real * n.camRate);
+  }
+  fpsN++; if (now - fpsT > 500) { fps = Math.round(fpsN * 1000 / (now - fpsT)); fpsN = 0; fpsT = now; }
+  if (ok) {
+    size();
+    const C = palette(P, S.el, S.bad), e = S.el * Math.PI / 180;
+    gl.uniform2f(U.uRes, w, h); gl.uniform2f(U.uCam, S.cx, S.cy);
+    gl.uniform1f(U.uT, (t0 + simT) % 3600);
+    gl.uniform1f(U.uStars, C.stars); gl.uniform1f(U.uExp, C.exp); gl.uniform1f(U.uCloud, S.cloud);
+    gl.uniform3f(U.uSun, 0, Math.sin(e), Math.cos(e));
+    const v3 = {uZen: 'zen', uHor: 'hor', uLo: 'lo', uHi: 'hi', uSunCol: 'sun', uCl: 'cl', uCd: 'cd', uWat: 'wat', uTor: 'tor'};
+    for (const u in v3) gl.uniform3fv(U[u], C[v3[u]]);
+    for (const k of KNOBS) { if (k.where === 'const' && U[k.id]) gl.uniform1f(U[k.id], n[k.id]); else if (U['uK_' + k.id]) gl.uniform1f(U['uK_' + k.id], n[k.id]); }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    $('read').textContent = '日の高さ ' + S.el.toFixed(1) + '°　' + w + '×' + h + '　' + fps + ' fps';
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------- 始める ---------- */
+var hot = window.claude && window.claude.hot;
+function start(data){
+  if (data && data.cur) CUR = fill(data.cur);
+  if (hot && hot.snapshot) hot.snapshot(() => ({cur: CUR}));
+  buildGroups(); building = false; listPre(); syncAll(); setMode('idle'); syncMan();
+  requestAnimationFrame(frame);
+}
+if (hot && hot.ready) hot.ready(start); else start(hot && hot.data || {});
+}
+</script>
+</body></html>
