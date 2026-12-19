@@ -3335,6 +3335,7 @@ REGEAR_ERROR_TEXT = {
     "request_in_progress": "前の頼みがまだ終わっていません（少し待ってください）",
     "customer_unlinked": "このお客様は REGeared のアカウントとのつながりを自分で外しています",
     "bad_response": "REGeared の返事が読めませんでした",
+    "product_missing": "買えたはずですが、買った bsre が見つかりません。もう一度押してもだめなら、REGeared に聞いてください",
     "Server error": "REGeared の中でエラーが起きました",
     "incompatible_device": "その端末では bsre を使えません（iPhone 用とちがう端末かもしれません）",
     "product_not_found": "買った bsre が見つかりません（期限が切れたかもしれません）",
@@ -3449,8 +3450,8 @@ async def _regear_buy(interaction, state, channel):
                                                _regear_key(state, f"buy-{auto.get('buy_try', 0)}"))
             if not result.get("product_id"):        # 買えたのに番号が返らなかった：お客様の持ち物から探す
                 found = regear_api.bought_since(auto["before"], await regear_api.bsre_marks(customer["id"]))
-                if not found:
-                    raise regear_api.RegearError("bad_response", "買ったものの番号が分かりません", 500)
+                if not found:                       # 買えたはずなのに見つからない：勝手にもう一度は買わない（同じ印のまま）
+                    raise regear_api.RegearError("product_missing", "買ったものの番号が分かりません")
                 result["product_id"] = found
     except regear_api.RegearError as error:
         unclear = error.status >= 500 or error.code == "bad_response"
