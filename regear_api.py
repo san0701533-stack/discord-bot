@@ -8,6 +8,7 @@
   → bsre を買う → ダウンロードのリンク → お客様がアプリのコードを送る → その端末で使えるようにする
 スターを買う（りなの仕入れ用のスターを増やす）ことは API ではできない。りなが Mini App でチャージする。
 """
+import asyncio
 import os
 
 import aiohttp
@@ -51,7 +52,7 @@ async def _call(method, path, *, json=None, idem=None, params=None):
                 except ValueError:
                     body = None
                 status = resp.status
-    except (aiohttp.ClientError, TimeoutError) as error:
+    except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, OSError) as error:
         raise RegearError("network", repr(error)) from error
     if not isinstance(body, dict):
         raise RegearError("bad_response", "", status)
@@ -66,7 +67,11 @@ async def me():
 
 
 async def star_balance():
-    return int(((await me()).get("balances") or {}).get("star_balance") or 0)
+    """りなの仕入れ用のスター。"""
+    try:
+        return int(((await me()).get("balances") or {}).get("star_balance") or 0)
+    except (TypeError, ValueError) as error:
+        raise RegearError("bad_response", "残高が読めません") from error
 
 
 async def bsre_plan(cycle_name="monthly"):
@@ -78,7 +83,13 @@ async def bsre_plan(cycle_name="monthly"):
             if cycle_name not in cycles:
                 raise RegearError("cycle_missing", f"bsre に {cycle_name} がありません")
             index = cycles.index(cycle_name)
-            return {"item_id": item["id"], "cycle": index, "stars": int(item["price"][index])}
+            try:
+                plan = {"item_id": str(item["id"]), "cycle": index, "stars": int(item["price"][index])}
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                raise RegearError("bad_response", "bsre の値段が読めません") from error
+            if plan["stars"] <= 0:
+                raise RegearError("bad_response", "bsre の値段が読めません")
+            return plan
     raise RegearError("item_missing", "bsre が売られていません")
 
 
@@ -86,23 +97,35 @@ async def ensure_customer(user_id, display_name):
     """そのお客様のアカウント（なければ作る）。"""
     ext = external_id(user_id)
     try:
-        return (await _call("GET", f"/customers/by-external-id/{ext}"))["customer"]
+        return _customer(await _call("GET", f"/customers/by-external-id/{ext}"))
     except RegearError as error:
         if error.code != "customer_not_found":
             raise
-    name = (display_name or "").strip()[:64] or ext
-    try:
-        return (await _call("POST", "/customers", json={"display_name": name, "external_id": ext,
-                                                         "note": "Discord のチケットから"},
-                            idem=f"rsgy-cust-{ext}"))["customer"]
-    except RegearError as error:
-        if error.code == "external_id_taken":      # 同時に作られていた
-            return (await _call("GET", f"/customers/by-external-id/{ext}"))["customer"]
-        raise
+    # 同じ目印（external_id）では2つ作れないので、二重に作られることはない
+    for name in ((display_name or "").strip()[:64] or ext, ext):
+        try:
+            return _customer(await _call("POST", "/customers", json={"display_name": name, "external_id": ext,
+                                                                      "note": "Discord"}))
+        except RegearError as error:
+            if error.code == "external_id_taken":      # 同時に作られていた
+                return _customer(await _call("GET", f"/customers/by-external-id/{ext}"))
+            if error.code != "invalid_display_name" or name == ext:
+                raise                                   # 名前が使えない字だけのときは、目印を名前にして作り直す
+
+
+def _customer(data):
+    customer = data.get("customer")
+    if not isinstance(customer, dict) or not customer.get("id"):
+        raise RegearError("bad_response", "お客様のアカウントが読めません")
+    return customer
 
 
 def spendable(customer):
-    return int((((customer.get("account") or {}).get("balances") or {}).get("spendable")) or 0)
+    """そのお客様が買い物に使えるスター。"""
+    try:
+        return max(0, int((((customer.get("account") or {}).get("balances") or {}).get("spendable")) or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 async def topup(customer_id, stars, note, idem):
@@ -115,7 +138,29 @@ async def purchase(customer_id, item_id, cycle, idem):
 
 
 async def product(customer_id, product_id):
-    return await _call("GET", f"/customers/{customer_id}/products/{product_id}")
+    data = await _call("GET", f"/customers/{customer_id}/products/{product_id}")
+    inner = data.get("product")
+    return inner if isinstance(inner, dict) else data
+
+
+async def bsre_marks(customer_id):
+    """そのお客様が持っている bsre の「しるし」（{プロダクトのID: 払った時刻と期限}）。
+    買う前に控えておくと、あとで比べて「買えたかどうか」が分かる（買うと、増えるか、時刻・期限が変わる）。"""
+    products = (await _call("GET", f"/customers/{customer_id}/products")).get("products") or []
+    marks = {}
+    for item in products:
+        name = str(((item.get("item") or {}).get("name")) or "").upper()
+        if name == BSRE_NAME and item.get("id") and item.get("is_active"):
+            marks[item["id"]] = f"{item.get('last_paid_at')}|{item.get('next_payment_at')}"
+    return marks
+
+
+def bought_since(before, after):
+    """控え（before）と今（after）を比べて、新しく買えた（か延びた）bsre のID。なければ None。"""
+    for product_id, mark in after.items():
+        if before.get(product_id) != mark:
+            return product_id
+    return None
 
 
 def ios_downloads(product_data):

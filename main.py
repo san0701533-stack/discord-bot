@@ -2921,6 +2921,8 @@ BODY_PREFIX = "bb:"
 BODY_HANDLER_IDS = {PAYPAY_CHEAT_USER_ID, COMMAND_OWNER_ID}   # りなのDMのボタンを押せる人
 BSRE_BUYER_ROLE_NAME = "bsre購入者"   # 本体代を払った人に付ける（お知らせ・配布の相手）。なければBotが作る
 ACTIVATION_CODE_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
+# Bot が bsre 1ヶ月に使ってよいスターの上限（今は2000。REGeared が値上げしたら、気づかずに高く買わないように止める）
+BODY_MAX_STARS = _parse_int_env("REGEAR_MAX_STARS") or 3000
 
 
 def _body(state):
@@ -3069,7 +3071,7 @@ def _body_owner_view(order_id, body):
         if regear_api.enabled() or bought:
             buttons.append(_button("REGeared で購入済み" if bought else "スターを入れた・買う",
                                    f"{BODY_PREFIX}buy:{order_id}", style=discord.ButtonStyle.primary,
-                                   emoji="⭐", row=0, disabled=bought))
+                                   emoji="⭐", row=0, disabled=bought or bool(body.get("url"))))
         buttons.append(_button("本体のリンクを送り直す" if body.get("url") else "本体のリンクを手で送る",
                                f"{BODY_PREFIX}send:{order_id}",
                                style=discord.ButtonStyle.secondary if regear_api.enabled() else discord.ButtonStyle.primary,
@@ -3290,7 +3292,10 @@ async def _deliver_body(state, channel, url, *, resend=False):
         "-# ⚠️ このリンクは、ほかの人に教えないでください",
         allowed_mentions=PANEL_MENTIONS,
     )
-    await _refresh_guide_if_at(channel, state, "body_wait")
+    try:
+        await _refresh_guide_if_at(channel, state, "body_wait")
+    except discord.HTTPException as error:      # リンクはもう注文に残してある。案内は次に開いたときに新しくなる
+        log_http_error("本体が届いたあとの案内の更新", error)
 
 
 async def _finish_bsre(state, channel):
@@ -3327,6 +3332,14 @@ REGEAR_ERROR_TEXT = {
     "item_missing": "bsre が売られていません",
     "cycle_missing": "bsre の1ヶ月が売られていません",
     "rate_limited": "REGeared に続けて頼みすぎました（少し待ってください）",
+    "request_in_progress": "前の頼みがまだ終わっていません（少し待ってください）",
+    "customer_unlinked": "このお客様は REGeared のアカウントとのつながりを自分で外しています",
+    "bad_response": "REGeared の返事が読めませんでした",
+    "Server error": "REGeared の中でエラーが起きました",
+    "incompatible_device": "その端末では bsre を使えません（iPhone 用とちがう端末かもしれません）",
+    "product_not_found": "買った bsre が見つかりません（期限が切れたかもしれません）",
+    "device_not_found": "そのコードの端末が見つかりません（コードがちがうか、古くなったかもしれません）",
+    "invalid_code": "コードの形がちがいます",
 }
 
 
@@ -3347,6 +3360,9 @@ async def _after_body_paid_text():
                 "bsre 1ヶ月分のスターを入れてから **スターを入れた・買う** を押してください。")
     need = max(0, plan["stars"] - balance)
     now = f"今の仕入れ用のスター：**{balance:,}**（bsre 1ヶ月＝**{plan['stars']:,}スター**）\n"
+    if plan["stars"] > BODY_MAX_STARS:
+        return (head + now + f"⚠️ REGeared の値段が上がっています（Bot が買うのは {BODY_MAX_STARS:,}スターまで）。"
+                "Bot では買えないので、手で買って **本体のリンクを手で送る** から送ってください。")
     if need:
         return (head + now + f"REGeared の Mini App で、あと **{need:,}スター** 以上チャージしてから、"
                 "**スターを入れた・買う** を押してください。あとは Bot が買って、お客様に届けます。")
@@ -3364,47 +3380,98 @@ async def _owner_name(user_id, channel):
     return f"{getattr(user, 'display_name', '') or user.name}（@{user.name}）"[:64]
 
 
+def _regear_key(state, what):
+    """同じ操作を2回しないための印（REGeared は同じ印の頼みを1回しか実行しない）。"""
+    return f"rsgy-{state['order_id']}-{state['owner_id']}-{what}"
+
+
 async def _regear_buy(interaction, state, channel):
     """りなが「スターを入れた・買う」を押した：REGeared で、そのお客様の bsre 1ヶ月を買って、リンクを届ける。
-    （_handle_body_staff の中、その注文のロックを持った状態で呼ぶ）"""
+    （_handle_body_staff の中、その注文のロックを持った状態で呼ぶ）
+
+    お金（スター）が動くので、途中で失敗しても2回買わないようにしている：
+    ・スターを入れる数は、毎回お客様の今の残高を見て決める（もう入っていれば入れない）
+    ・買う頼みには注文ごとの印を付ける（通信が切れてもう一度頼んでも、REGeared は1回しか買わない）
+    ・「買う」で失敗したあとは、先に「実は買えていないか」を見る（買う前に控えた持ち物と比べる）。
+      買えていなければもう一度頼む（REGeared の中のエラーのあとだけ、新しい印で）
+    """
     order_id = state["order_id"]
     body = _body(state)
     auto = body.setdefault("auto", {})
     if auto.get("product_id"):
         return await _ephemeral(interaction, "この注文の bsre は、もう REGeared で買ってあります。")
+    if body.get("url"):
+        return await _ephemeral(interaction, "この注文は、もう本体のリンクを手で届けてあります。REGeared では買いません。")
     if not regear_api.enabled():
         return await _ephemeral(interaction, "REGeared のキー（REGEAR_API_KEY）が入っていません。本体のリンクを手で送ってください。")
+    stage = "調べる"
     try:
         plan = await regear_api.bsre_plan()
+        if plan["stars"] > BODY_MAX_STARS:
+            return await _ephemeral(
+                interaction,
+                f"⚠️ bsre 1ヶ月が **{plan['stars']:,}スター** になっています（Bot が買うのは {BODY_MAX_STARS:,}スターまで）。\n"
+                "値段が変わったようなので、買いませんでした。本体代を見直すか、手で買って **本体のリンクを手で送る** から送ってください。",
+            )
         customer = await regear_api.ensure_customer(state["owner_id"], await _owner_name(state["owner_id"], channel))
         auto["customer_id"] = customer["id"]
-        need = plan["stars"] - regear_api.spendable(customer)
-        if need > 0:
-            balance = await regear_api.star_balance()
-            if balance < need:
-                update_order(state)
-                return await _ephemeral(
-                    interaction,
-                    f"⭐ スターが足りません。今の仕入れ用のスターは **{balance:,}** で、あと **{need - balance:,}スター** 要ります。\n"
-                    "REGeared の Mini App でチャージしてから、もう一度 **スターを入れた・買う** を押してください。",
-                )
-            await regear_api.topup(customer["id"], need, f"Discord #{order_id}", f"rsgy-{order_id}-topup-{need}")
-            auto["topup"] = auto.get("topup", 0) + need
-        result = await regear_api.purchase(customer["id"], plan["item_id"], plan["cycle"], f"rsgy-{order_id}-buy")
+        result = None
+        if auto.get("buy_failed"):                  # 前に「買う」で失敗した：実は買えていないか、先に見る
+            stage = "買えたかの確認"
+            found = regear_api.bought_since(auto.get("before") or {}, await regear_api.bsre_marks(customer["id"]))
+            if found:
+                result = {"product_id": found}
+            elif auto["buy_failed"] == "new":       # REGeared の中のエラーだった：同じ印だと同じエラーが返るので、新しい印で頼む
+                auto["buy_try"] = auto.get("buy_try", 0) + 1
+            auto.pop("buy_failed", None)
+            update_order(state)
+        if result is None:
+            need = plan["stars"] - regear_api.spendable(customer)
+            if need > 0:
+                balance = await regear_api.star_balance()
+                if balance < need:
+                    update_order(state)
+                    return await _ephemeral(
+                        interaction,
+                        f"⭐ スターが足りません。今の仕入れ用のスターは **{balance:,}** で、あと **{need - balance:,}スター** 要ります。\n"
+                        "REGeared の Mini App でチャージしてから、もう一度 **スターを入れた・買う** を押してください。",
+                    )
+                stage = "スターを入れる"
+                await regear_api.topup(customer["id"], need, f"Discord #{order_id}",
+                                       _regear_key(state, f"topup-{need}-{auto.get('topup_try', 0)}"))
+                auto["topup"] = auto.get("topup", 0) + need
+            stage = "買う前の確認"
+            if "before" not in auto:                # 買う前の持ち物を控える（あとで「買えたか」を比べるため）
+                auto["before"] = await regear_api.bsre_marks(customer["id"])
+            update_order(state)                     # 買う前に残す（買ったあとで止まっても、次に確かめられるように）
+            stage = "買う"
+            result = await regear_api.purchase(customer["id"], plan["item_id"], plan["cycle"],
+                                               _regear_key(state, f"buy-{auto.get('buy_try', 0)}"))
+            if not result.get("product_id"):        # 買えたのに番号が返らなかった：お客様の持ち物から探す
+                found = regear_api.bought_since(auto["before"], await regear_api.bsre_marks(customer["id"]))
+                if not found:
+                    raise regear_api.RegearError("bad_response", "買ったものの番号が分かりません", 500)
+                result["product_id"] = found
     except regear_api.RegearError as error:
+        unclear = error.status >= 500 or error.code == "bad_response"
+        if stage == "買う":                          # 次は、実は買えていないかを先に見る（通信が切れただけで、買えていることがある）
+            auto["buy_failed"] = "new" if unclear else "same"
+        elif unclear and stage == "スターを入れる":
+            auto["topup_try"] = auto.get("topup_try", 0) + 1   # 次は今の残高を見直して、新しい印で入れる
         auto["error"] = error.code
         update_order(state)
-        logger.warning("REGeared で bsre を買えませんでした: #%s %s", order_id, error)
+        logger.warning("REGeared で bsre を買えませんでした（%s）: #%s %s", stage, order_id, error)
         return await _ephemeral(
             interaction,
-            f"⚠️ REGeared で買えませんでした：{_regear_error_text(error)}\n"
-            "直してから、もう一度 **スターを入れた・買う** を押してください"
+            f"⚠️ REGeared で買えませんでした（「{stage}」のところ）：{_regear_error_text(error)}\n"
+            "少し待って、もう一度 **スターを入れた・買う** を押してください"
             "（2回買われることはありません）。だめなら、手で買って **本体のリンクを手で送る** から送ってください。",
         )
     auto.update({"product_id": result.get("product_id"), "stars": result.get("charged_stars"),
                  "extended": bool(result.get("extended")), "until": result.get("next_payment_at"),
                  "bought_at": time.time()})
     auto.pop("error", None)
+    auto.pop("before", None)
     update_order(state)
     logger.info("REGeared で bsre を買いました: #%s product=%s", order_id, auto["product_id"])
     try:
@@ -3449,32 +3516,38 @@ def _start_build_watch(order_id):
 async def _watch_build(order_id, *, limit=45 * 60):
     """REGeared が本体のファイルを作り終えたら、お客様に届ける（20秒ごとに見る。45分たってもできなければ、りなに知らせる）。"""
     started = time.time()
-    while time.time() - started < limit:
-        await asyncio.sleep(20)
-        entry = load_order(order_id)
-        auto = ((entry or {}).get("state", {}).get("meta", {}).get("body") or {}).get("auto") or {}
-        if not entry or not auto.get("waiting_build"):
-            return
-        links = await _regear_links(auto)
-        if not links:
-            continue
-        async with order_locks[f"body:{order_id}"]:
+    try:
+        while time.time() - started < limit:
+            await asyncio.sleep(20)
             entry = load_order(order_id)
-            if entry is None:
+            auto = ((entry or {}).get("state", {}).get("meta", {}).get("body") or {}).get("auto") or {}
+            if not entry or not auto.get("waiting_build"):
                 return
-            state = copy.deepcopy(entry["state"])
-            body = _body(state)
-            body.setdefault("auto", {}).pop("waiting_build", None)
-            channel = await _body_order_channel(entry)
-            if body.get("url"):
-                update_order(state)
-                return
-            await _deliver_body(state, channel, links[0][1])
-        await _dm_body_staff(f"📦 **bsre 本体ができたので、お客様に届けました**（注文ID：#{order_id}）\n" + _links_text(links))
-        return
+            links = await _regear_links(auto)
+            if not links:
+                continue
+            async with order_locks[f"body:{order_id}"]:
+                entry = load_order(order_id)
+                if entry is None:
+                    return
+                state = copy.deepcopy(entry["state"])
+                body = _body(state)
+                body.setdefault("auto", {}).pop("waiting_build", None)
+                channel = await _body_order_channel(entry)
+                if body.get("url"):                 # 待っている間に、手で届けてあった
+                    update_order(state)
+                    return
+                await _deliver_body(state, channel, links[0][1])
+            await _dm_body_staff(f"📦 **bsre 本体ができたので、お客様に届けました**（注文ID：#{order_id}）\n" + _links_text(links))
+            return
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        log_unexpected_error("bsre 本体のファイル待ち", error)
     await _dm_body_staff(
-        f"⚠️ **REGeared の bsre 本体のファイルが、45分たってもできません**（注文ID：#{order_id}）\n"
-        "REGeared の Mini App で確かめて、できていれば **本体のリンクを手で送る** から送ってください。"
+        f"⚠️ **REGeared で買った bsre 本体のファイルを、まだ届けられていません**（注文ID：#{order_id}）\n"
+        "REGeared がファイルを作るのに時間がかかっているか、エラーになっています。REGeared に聞いてみてください。\n"
+        "-# Bot を再起動すると、また見に行きます。別のリンクがあれば **本体のリンクを手で送る** から送れます"
     )
 
 
@@ -3487,8 +3560,30 @@ async def resume_build_watch():
             _start_build_watch(order_id)
 
 
+async def _regear_try_activate(auto, code):
+    """REGeared で、そのコードの端末を使えるようにする。(結果, エラー) を返す。
+    通信が切れた・REGeared の中のエラー・同時に頼んだ、のときは少し待ってやり直す（同じ端末を2回使えるようにしても困らない）。"""
+    error = None
+    for attempt in range(3):
+        try:
+            return await regear_api.activate(auto["customer_id"], code, auto["product_id"], 0), None
+        except regear_api.RegearError as err:
+            error = err
+            if not (err.status >= 500 or err.code in ("network", "slot_busy", "request_in_progress", "bad_response")):
+                break
+            await asyncio.sleep(2)
+    return None, error
+
+
+def _activate_retry_view(order_id):
+    return _view([
+        _button("もう一度ためす", f"{BODY_PREFIX}retry:{order_id}", style=discord.ButtonStyle.primary, emoji="🔁", row=0),
+        _button("使えるようにした", f"{BODY_PREFIX}act:{order_id}", style=discord.ButtonStyle.success, emoji="✅", row=0),
+    ])
+
+
 async def _regear_activate(interaction, state, code):
-    """お客様がコードを送った：REGeared で、その端末の bsre を使えるようにする。うまくいかなければ、りなが手でする。"""
+    """お客様がコードを送った：REGeared で、その端末の bsre を使えるようにする。うまくいかなければ、りなに知らせる。"""
     channel = interaction.channel
     order_id = state["order_id"]
     await _ack(interaction)
@@ -3500,22 +3595,17 @@ async def _regear_activate(interaction, state, code):
         auto = body.get("auto") or {}
         if body.get("activated_at"):
             return await _ephemeral(interaction, "bsre は、もう使えるようになっています。")
-        error = result = None
-        for attempt in range(2):
-            try:
-                result = await regear_api.activate(auto["customer_id"], code, auto["product_id"], 0)
-                break
-            except regear_api.RegearError as err:
-                error = err
-                if err.code != "slot_busy" or attempt:
-                    break
-                await asyncio.sleep(2)
+        result, error = await _regear_try_activate(auto, code)
         if result is not None:
-            device = ((result or {}).get("device") or {}).get("name") or "?"
+            device = (result.get("device") or {}).get("name") or "?"
             body.update({"code": code, "code_at": time.time()})
-            auto["device"] = device
+            body.setdefault("auto", {})["device"] = device
             await _finish_bsre(state, channel)
-            await _dm_body_staff(f"🔑 **bsre を自動で使えるようにしました**（注文ID：#{order_id}・端末：{device}）")
+            await _dm_body_staff(
+                f"🔑 **bsre を自動で使えるようにしました**（注文ID：#{order_id}・端末：{device}）\n"
+                f"チケット：{channel.mention}　お客様：<@{state['owner_id']}>\n"
+                "-# 導入は全部おわりました。チケットの注文を「完了」にしてください"
+            )
             return await _ephemeral(interaction, "🎉 使えるようにしました！")
         if error.code in ("device_not_found", "invalid_code", "invalid_request"):
             return await _ephemeral(
@@ -3532,13 +3622,12 @@ async def _regear_activate(interaction, state, code):
     except discord.HTTPException as err:
         log_http_error("コード送信後の案内の更新", err)
     await _ephemeral(interaction, "🔑 コードを受け付けました。今、お客様のiPhoneで使えるようにしています。少しお待ちください。")
-    view = _view([_button("使えるようにした", f"{BODY_PREFIX}act:{order_id}", style=discord.ButtonStyle.success,
-                          emoji="✅", row=0)])
     sent = await _dm_body_staff(
         f"<@{PAYPAY_CHEAT_USER_ID}>\n⚠️ **bsre を自動で使えるようにできませんでした**：{_regear_error_text(error)}\n"
         f"注文ID：#{order_id}\nチケット：{channel.mention}\nお客様：<@{state['owner_id']}>\n"
-        "-# 次のメッセージがコードです。REGeared の Mini App で使えるようにしたら、その下の **使えるようにした** を押してください"
-    ) and await _dm_body_staff(code, view)
+        "-# 次のメッセージがコードです。少し待って **もう一度ためす** を押してください（Bot がもう一度 REGeared に頼みます）。\n"
+        "-# この bsre は Bot が作ったお客様用のアカウントに入っているので、Mini App からは使えるようにできません"
+    ) and await _dm_body_staff(code, _activate_retry_view(order_id))
     if not sent:
         await safe_send(channel, f"🔑 コード：`{code}`　<@{PAYPAY_CHEAT_USER_ID}> 使えるようにしてください。",
                         allowed_mentions=STAFF_NOTIFY_MENTIONS)
@@ -3603,7 +3692,6 @@ async def _handle_body_staff(interaction, parts):
             update_order(state)
             logger.info("本体代の入金を確認: #%s", order_id)
             await _edit_panel(interaction, _body_owner_view(order_id, body))
-            await _ephemeral(interaction, await _after_body_paid_text())
             await give_bsre_buyer_role(channel.guild if channel else None, state["owner_id"])
             await _refresh_body_pay_panel(channel, state)
             await _ticket_send(
@@ -3616,7 +3704,8 @@ async def _handle_body_staff(interaction, parts):
                 allowed_mentions=PANEL_MENTIONS,
             )
             await _refresh_guide_if_at(channel, state, "body_wait")
-            return
+            # REGeared に残高を聞くので、少し時間がかかることがある。お客様への知らせを先に出してから
+            return await _ephemeral(interaction, await _after_body_paid_text())
         if action == "buy":
             if body.get("status") != "paid":
                 return await _ephemeral(interaction, "先に本体代の **受け取りました** を押してください。")
@@ -3634,6 +3723,28 @@ async def _handle_body_staff(interaction, parts):
             except (discord.HTTPException, AttributeError) as error:
                 logger.info("本体のDMのボタンを更新できませんでした: %s", error)
             return await _ephemeral(interaction, "📦 本体のリンクをチケットに届けました。")
+        if action == "retry":                       # 自動で使えるようにできなかったコードを、もう一度 REGeared に頼む
+            auto = body.get("auto") or {}
+            if body.get("activated_at"):
+                return await _ephemeral(interaction, "bsre は、もう使えるようになっています。")
+            if not (body.get("code") and auto.get("product_id") and regear_api.enabled()):
+                return await _ephemeral(interaction, "やり直せるコードがありません。")
+            result, error = await _regear_try_activate(auto, body["code"])
+            if result is None:
+                return await _ephemeral(
+                    interaction,
+                    f"⚠️ まだ使えるようにできません：{_regear_error_text(error)}\n"
+                    "-# コードがちがう（device_not_found）ときは、お客様に案内の **コードを送り直す** から送り直してもらってください",
+                )
+            auto["device"] = (result.get("device") or {}).get("name") or "?"
+            await _finish_bsre(state, channel)
+            try:
+                await interaction.message.edit(view=_view([_button(
+                    "使えるようにしました", f"{BODY_PREFIX}done:{order_id}", style=discord.ButtonStyle.success,
+                    emoji="✅", row=0, disabled=True)]))
+            except (discord.HTTPException, AttributeError) as error:
+                logger.info("コードのDMのボタンを更新できませんでした: %s", error)
+            return await _ephemeral(interaction, f"✅ 使えるようにしました（端末：{auto['device']}）。チケットの注文を「完了」にしてください。")
         if action == "act":
             guide = state.get("meta", {}).get("guide")
             if not guide or guide.get("finished"):
