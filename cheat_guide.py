@@ -702,7 +702,7 @@ GBOX_STEPS = [
         "body": (
             "「**サイン設定**」が開いたら、何も変えずに、いちばん下の緑の **サイン** を押します。\n"
             "サインが終わったら、画面の案内どおりにインストールしてください。\n"
-            "ホーム画面にアプリが出れば完了です。"
+            "ホーム画面にアプリが出ればOKです。"
         ),
         "image": "gbox_guide/16.jpg", "image_note": GLOW_NOTE,
         "tip": "インストールの画面が出ないときは、GBox の **ファイル** の一覧で {ipa} をもう一度押して、**署名済みアプリをインストールする** を押してください。",
@@ -812,6 +812,46 @@ BS_STEPS = [
 ]
 
 
+# bsre（iPhone）の今の流れ：本体はこちらで買って、チケットに届ける（お客様は Telegram もスターもいらない）。
+# 証明書を待っている間に「bsre 本体代のお支払い」の画面を出し（main.py の render_body_pay）、
+# りなが「受け取りました」を押したら本体を用意して、ダウンロードのリンクをチケットに届ける。
+# 最後に、入れた bsre のアプリに出る「アクティベーションコード」を送ってもらい、りなが使えるようにする。
+BODY_PRICE = 8000          # bsre 本体（1ヶ月）の代金。導入代とは別。週のまとめの2割には入れない
+BODY_TERM = "1ヶ月"
+BODY_STEP = {
+    "section": "bsre 本体を保存",
+    "title": "bsre 本体を保存する",
+    "body": (
+        "お客様用の **bsre 本体** を、iPhoneの中に保存します。\n"
+        "① 下の **bsre 本体をダウンロード** を押します\n"
+        "-# 「**Discordを退出**」と出たら **サイトを見る** を押します（Discord の外のサイトを開くときの確認です。サーバーから抜けることはありません）\n"
+        "② 出てきたファイル（名前の最後が「**.ipa**」）を押して開き、共有ボタン（四角から上に矢印が出ているマーク）→ **\"ファイル\"に保存** を押します\n"
+        "③ **このiPhone内** を選んで、右上の **保存** を押します\n"
+        "このファイルが bsre 本体（アプリのもとになるファイル）です。この先の案内では「{ipa}」と呼びます。\n"
+        "⚠️ **このリンクは、ほかの人に教えないでください。** お客様のために用意したものです。"
+    ),
+    "tip": "リンクが開けないとき・保存のしかたが分からないときは、**うまくいかない** を押してください。スタッフがご案内します。",
+    "links": [],
+    "body_wait": True,     # 本体が届くまで「できた」で先に進めない（届いたらダウンロードのボタンを出す）
+}
+ACTIVATE_STEP = {
+    "section": "bsre を使えるようにする",
+    "title": "bsre を開いて、コードを送る",
+    "body": (
+        "**最後のステップです。** 入れた bsre を、このiPhoneで使えるようにします。\n"
+        "① ホーム画面に出たアプリ（今入れた bsre）を開きます\n"
+        "② 画面に **アクティベーションコード**（英語と数字のならび）が出るので、メモします（コピーできるときは、コピーでOKです）\n"
+        "③ Discord のこの案内に戻って、下の **コードを送る** を押します\n"
+        "④ 出てきた、文字を入れるところにコードを入れて、送ります\n"
+        "送ると、こちらでお客様のiPhoneの bsre を使えるようにします。できたら、このチケットでお知らせします。\n"
+        "-# コードが出ていれば、ここまではうまくいっています。故障ではありません"
+    ),
+    "tip": "コードは、見えているとおりに入れてください（0（ゼロ）と O（オー）などに注意）。アプリが開けない・コードが出ないときは、**うまくいかない** を押してください。",
+    "links": [],
+    "activate": True,      # 「できた」の代わりに「コードを送る」を出す。使えるようになったら案内が終わる
+}
+
+
 # チケットの案内の最初：証明書（UDID）。証明書は zip で届き、保存のしかたは CERT_SAVE_STEPS で案内する
 TALE_CERT_STEP = {
     **CERT_STEP,
@@ -879,13 +919,14 @@ def is_android(device):
     return device == "android"
 
 
-def guide_steps(product_key, device=None, *, legacy=False):
+def guide_steps(product_key, device=None, *, legacy=False, body=False):
     """商品と端末に合わせた手順の一覧を返す。空なら、チケットに案内を出さない。
 
     - tale（iPhone）     ：証明書を作る（UDID）→ （届いたら）ipa のダウンロード → 証明書の保存 → GBox で入れる
     - tale（Android）    ：スタッフに引き継ぐ
     - bsre（iPhone）     ：証明書を作る（UDID）→ （届いたら）REGeared での買い方 → ipa・証明書の保存 → GBox で入れる
                            legacy=True は GBox にする前に始めた注文（REGeared での買い方 → スタッフに引き継ぐ）
+                           body=True は本体をこちらで買う注文（証明書 → 本体を保存 → 証明書の保存 → GBox → コードを送る）
     - bsre（Android）・bsクラック：案内はまだ作っていないので、何も出さない（スタッフが案内する）
     """
     product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
@@ -895,6 +936,9 @@ def guide_steps(product_key, device=None, *, legacy=False):
         search = product.get("search") or "商品"
         if legacy:
             return _fill(SHOP_STEPS["regear"], device, search, "ファイル")
+        if body:
+            return _fill([TALE_CERT_STEP, BODY_STEP, *CERT_SAVE_STEPS, *GBOX_STEPS, ACTIVATE_STEP],
+                         device, search, "ファイル", ipa="bsre の ipa", number=True)
         return _fill([TALE_CERT_STEP, *BS_STEPS], device, search, "ファイル", ipa="bsre の ipa", number=True)
     if product.get("guide") != "tale_ipa":
         return []
@@ -942,6 +986,8 @@ def _fill(steps, device, search, file_text, *, ipa="ipa", number=False):
             "udid": step.get("udid", False),
             "cert": step.get("cert", False),        # 証明書が届くまで先に進めない
             "handoff": step.get("handoff", False),  # ここから先はスタッフが案内する
+            "body_wait": step.get("body_wait", False),  # bsre 本体が届くまで先に進めない
+            "activate": step.get("activate", False),    # アクティベーションコードを送ってもらう
         })
     return filled
 
@@ -982,12 +1028,12 @@ def command_guide_steps(guide_key, device=None):
                  ipa=guide.get("ipa", "ipa"), number=guide.get("number", False))
 
 
-def guide_text_for_order(product_key, device, *, legacy=False):
+def guide_text_for_order(product_key, device, *, legacy=False, body=False):
     """購入した商品・端末の手順だけを、AIに渡す文にする。"""
     product = PRODUCTS.get(product_key) or PRODUCTS["bs"]
     device_label = "Android" if is_android(device) else "iPhone"
     lines = [f"### {product['label']} の導入手順（{device_label}）"]
-    steps = guide_steps(product_key, device, legacy=legacy)
+    steps = guide_steps(product_key, device, legacy=legacy, body=body)
     if not steps:
         lines.append("（この商品の導入は、スタッフがこのチケットで案内する。UDID・証明書・入れ方の手順は"
                      "AIからは何も教えず、スタッフの案内を待ってもらう）")

@@ -1250,9 +1250,12 @@ def sale_record(state):
         label = display_value(state, "product") or "そのほか"
     else:
         label = None
+    body = (state.get("meta") or {}).get("body") or {}
     return {
         "owner_id": state.get("owner_id"), "category": category, "label": label,
         "amount": order_amount(state), "base": order_base_amount(state), "paid_at": _paid_at(state),
+        # bsre 本体代（導入代とは別。注文の金額・2割には入れない）
+        "body": (body.get("amount") or 0) if body.get("status") == "paid" else 0,
     }
 
 
@@ -1749,7 +1752,6 @@ def render_step(state, step, ret="n"):
         items.append(_text(
             "-# 料金は証明書込みです。"
             + ("ほかの商品の料金はスタッフが個別にご案内します。" if unpriced else "")
-            + "チート本体はご自身で購入していただきます（日数は自由に選べます）"
         ))
 
     elif step == "device":
@@ -1805,6 +1807,11 @@ def render_step(state, step, ret="n"):
     return _layout(*items)
 
 
+def answers_product_self_buy(state):
+    """チート本体をお客様が自分で買う商品か（bsクラック）。bsre はこちらで買って届け、tale はファイルを渡す。"""
+    return state["answers"].get("product") == "bscrack"
+
+
 def render_confirm(state):
     is_cheat = state["answers"].get("category") == "cheat"
     fixed_price = cheat_fixed_price(state)
@@ -1816,7 +1823,8 @@ def render_confirm(state):
     ]
     discount = draft_discount(state)
     if fixed_price:
-        items.append(_text(_price_text("合計", fixed_price, discount) + "\n-# 証明書込み　·　チート本体はご自身で購入していただきます"))
+        self_buy = "　·　チート本体はご自身で購入していただきます" if answers_product_self_buy(state) else ""
+        items.append(_text(_price_text("合計", fixed_price, discount) + f"\n-# 証明書込み{self_buy}"))
     elif is_cheat:
         items.append(_text("-# 料金\n### スタッフが個別にご案内します\n-# 送信後、このチケットで金額をご案内します"))
     else:
@@ -2223,9 +2231,22 @@ def update_order(state):
         save_order(state, entry["channel_id"], entry["message_id"])
 
 
-def new_guide():
-    """導入の案内を始めるときの記録。"flow": "gbox" は GBox で入れる流れで始めた印。"""
-    return {"step": 0, "finished": False, "flow": "gbox"}
+def new_guide(state=None):
+    """導入の案内を始めるときの記録。"flow": "gbox" は GBox で入れる流れで始めた印。
+
+    bsre（iPhone）は "body": True（本体をこちらで買ってチケットに届ける流れ）。この印がない bsre の注文は、
+    この流れにする前に始めたもので、前のまま（お客様が REGeared で買う）進める。
+    """
+    guide = {"step": 0, "finished": False, "flow": "gbox"}
+    answers = (state or {}).get("answers") or {}
+    if answers.get("product") == "bs" and not cheat_guide.is_android(answers.get("device")):
+        guide["body"] = True
+    return guide
+
+
+def guide_has_body(state):
+    """本体をこちらで買って届ける流れの注文か（bsre の iPhone で、この流れにしてから案内を始めたもの）。"""
+    return bool(((state or {}).get("meta") or {}).get("guide", {}).get("body"))
 
 
 def guide_is_legacy(state):
@@ -2237,7 +2258,8 @@ def guide_is_legacy(state):
 def order_guide_steps(state):
     """その注文の導入の手順の一覧。"""
     answers = state["answers"]
-    return cheat_guide.guide_steps(answers.get("product"), answers.get("device"), legacy=guide_is_legacy(state))
+    return cheat_guide.guide_steps(answers.get("product"), answers.get("device"), legacy=guide_is_legacy(state),
+                                   body=guide_has_body(state))
 
 
 def _guide_step(state):
@@ -2330,7 +2352,7 @@ async def start_guides_without_payment():
                 continue
         async with order_locks[f"guide:{state['order_id']}"]:
             meta = state.setdefault("meta", {})
-            meta["guide"] = new_guide()
+            meta["guide"] = new_guide(state)
             meta["manual_guide"] = True
             update_order(state)
             await post_guide(channel, state, mention=True)
@@ -2523,11 +2545,17 @@ def render_guide(state, *, mention=False):
     """チートの導入の案内（1ステップ分）。画像があれば guide_files() を一緒に添付して送る。"""
     guide, steps, idx, step = _guide_step(state)
     udid = state.get("meta", {}).get("udid")
+    body = state.get("meta", {}).get("body") or {}
     waiting = _waiting_cert(guide, step)
+    body_waiting = _waiting_body(state, guide, step)
+    activating = bool(step.get("activate")) and not guide.get("finished")
     extra = ()
     if waiting:
         extra = (_btn("UDIDを送り直す" if udid else "UDIDを送る", "ord:udid",
                       style=discord.ButtonStyle.primary, emoji="📱"),)
+    elif step.get("body_wait") and body.get("url"):
+        extra = (discord.ui.Button(label="bsre 本体をダウンロード", url=body["url"],
+                                   style=discord.ButtonStyle.link, emoji="📥"),)
     items = _guide_step_items(_kicker(state), steps, idx, extra)
     if step.get("udid") and udid:
         items.append(_text(f"-# ✅ 送ったUDID：`{udid}`"))
@@ -2547,6 +2575,28 @@ def render_guide(state, *, mention=False):
         items.append(_row(
             _btn("うまくいかない", "ord:guide:help", emoji="🆘"),
             _btn("証明書を送った（スタッフ用）", "ord:guide:cert", emoji="🔑"),
+        ))
+        items.append(_text("-# 分からないことは、このチケットにそのまま書き込んでください。スタッフがお答えします"))
+    elif body_waiting:
+        items.extend(_body_waiting_items(body))
+        items.append(_row(
+            _btn("戻る", "ord:guide:back", emoji="◀️", disabled=idx == 0),
+            _btn("うまくいかない", "ord:guide:help", emoji="🆘"),
+        ))
+        items.append(_text("-# 分からないことは、このチケットにそのまま書き込んでください。スタッフがお答えします"))
+    elif activating:
+        if body.get("code"):
+            items.append(_text(
+                f"-# ✅ 送ったコード：`{body['code']}`\n"
+                "### ⏳ 使えるようにしています\n"
+                "コードを受け取りました。今、お客様のiPhoneの bsre を使えるようにしています。\n"
+                "**お客様がすることはありません。** できたら、このチケットでお知らせします。"
+            ))
+        items.append(_row(
+            _btn("戻る", "ord:guide:back", emoji="◀️"),
+            _btn("コードを送り直す" if body.get("code") else "コードを送る", "ord:act",
+                 style=discord.ButtonStyle.primary, emoji="🔑"),
+            _btn("うまくいかない", "ord:guide:help", emoji="🆘"),
         ))
         items.append(_text("-# 分からないことは、このチケットにそのまま書き込んでください。スタッフがお答えします"))
     elif step.get("handoff"):
@@ -2690,6 +2740,14 @@ async def handle_guide_action(interaction, state, action):
             )
         if steps[idx].get("handoff"):
             return await _ephemeral(interaction, "ここから先はスタッフがご案内します。少しお待ちください。")
+        if _waiting_body(state, guide, steps[idx]):
+            return await _ephemeral(
+                interaction,
+                "まだ bsre 本体が届いていません。届いたら、この案内にダウンロードのボタンが出ます"
+                "（このチケットでもお知らせします）。",
+            )
+        if steps[idx].get("activate"):
+            return await _ephemeral(interaction, "下の **コードを送る** から、アプリに出たコードを送ってください。")
         if idx >= len(steps) - 1:
             guide["finished"] = True
         else:
@@ -2846,6 +2904,495 @@ async def handle_udid_action(interaction, state, submitted):
             f"📱 UDIDを受け付けました：`{udid}`　<@{UDID_STAFF_USER_ID}> 証明書の用意をお願いします。",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
+    # bsre（本体をこちらで買う流れ）：証明書を待っている間に、本体代のお支払いの画面を出す
+    if guide_has_body(state):
+        await post_body_pay_panel(channel, state)
+
+
+# ---- bsre 本体をこちらで買う（本体代 → りなが「受け取りました」→ 本体のリンクを届ける → コードで使えるようにする） ----
+# 本体代は PayPay。リンクは専用フォームで受け付けて、りなのDMにだけ送る（チケットには出さない）。
+# りなのDMのボタンは bb:<操作>:<注文ID>（ok＝受け取りました・hold＝保留・send＝本体のリンクを送る・act＝使えるようにした）。
+# 本体代は meta.body に残す（注文の金額・週のまとめの2割には入れない。/売上 全部 には別に出す）。
+# ※ 今は REGeared の API を使っていないので、本体を買う・使えるようにするのは、りながパネル（Telegram）で手でする
+BODY_PREFIX = "bb:"
+BODY_HANDLER_IDS = {PAYPAY_CHEAT_USER_ID, COMMAND_OWNER_ID}   # りなのDMのボタンを押せる人
+BSRE_BUYER_ROLE_NAME = "bsre購入者"   # 本体代を払った人に付ける（お知らせ・配布の相手）。なければBotが作る
+ACTIVATION_CODE_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
+
+
+def _body(state):
+    return state.setdefault("meta", {}).setdefault("body", {})
+
+
+def _waiting_body(state, guide, step):
+    """本体を保存するステップで、まだ本体が届いていない（お客様は先に進めない）か。"""
+    return (bool(step.get("body_wait")) and not guide.get("finished")
+            and not (state.get("meta", {}).get("body") or {}).get("url"))
+
+
+def _body_pay_buttons(body):
+    return _row(
+        _btn("PayPayリンクを入力・送信", "ord:body:pay", style=discord.ButtonStyle.primary, emoji="💳",
+             disabled=body.get("status") in ("link_sent", "paid")),
+        _btn("メリット", "ord:body:merit", emoji="🎁"),
+    )
+
+
+def _body_waiting_items(body):
+    """本体を保存するステップで、本体がまだ届いていないときの文（お支払いの前・確認中・用意中）。"""
+    if body.get("status") == "paid":
+        return [_text(
+            "### ⏳ bsre 本体を用意しています\n"
+            "お支払いを確認しました。今、こちらで本体を買って、お渡しする準備をしています。\n"
+            "**お客様がすることはありません。** できたら、この案内にダウンロードのボタンが出ます"
+            "（このチケットでもお知らせします）。"
+        )]
+    if body.get("status") == "link_sent":
+        return [_text(
+            "### ⏳ 本体代のお支払いを確かめています\n"
+            "PayPayリンクを受け付けました。今、受け取りを確かめています。\n"
+            "**お客様がすることはありません。** 確認できたら、本体の用意を始めます。"
+        ), _body_pay_buttons(body)]
+    return [_text(
+        f"### 💴 bsre 本体代（{cheat_guide.BODY_TERM}　¥{cheat_guide.BODY_PRICE:,}）のお支払いがまだです\n"
+        "本体はこちらで買って、このチケットにお届けします。下の **PayPayリンクを入力・送信** から、"
+        "PayPay受け取りリンクを送ってください。"
+    ), _body_pay_buttons(body)]
+
+
+def render_body_pay(state):
+    """bsre 本体代のお支払いの画面（証明書を待っている間に出す）。"""
+    body = state.get("meta", {}).get("body") or {}
+    price = f"¥{cheat_guide.BODY_PRICE:,}"
+    items = [
+        _head(_kicker(state), "## 💴 bsre 本体代のお支払い"),
+        _sep(),
+        _text(
+            "証明書ができるまでの間に、**bsre 本体**（チートのアプリそのもの）の代金をお支払いください。\n"
+            "本体は **こちらで買って、このチケットにお届けします。**\n\n"
+            "✅ 買うために、ほかのアプリを入れる必要はありません\n"
+            "✅ ほかのお金（ポイントなど）を買う必要もありません\n"
+            "✅ お支払いは PayPay だけです"
+        ),
+        _sep(),
+    ]
+    if body.get("status") == "paid":
+        items.append(_text(f"### ✅ お支払いを確認しました（{price}）\n本体ができたら、このチケットでお知らせします。"))
+        items.append(_row(_btn("メリット", "ord:body:merit", emoji="🎁")))
+    elif body.get("status") == "link_sent":
+        items.append(_text(
+            f"**bsre 本体（{cheat_guide.BODY_TERM}）　{price}**\n"
+            "### ⏳ PayPayリンクを受け付けました\n"
+            "今、受け取りを確かめています。**お客様がすることはありません。** このままお待ちください。"
+        ))
+        items.append(_body_pay_buttons(body))
+    else:
+        items.append(_text(
+            f"**bsre 本体（{cheat_guide.BODY_TERM}）　{price}**\n"
+            "-# さきほどの導入代（証明書込み）とは別の、bsre そのものの代金です\n\n"
+            f"下の **PayPayリンクを入力・送信** を押して、{price} のPayPay受け取りリンクを送ってください。\n"
+            "-# やり方は導入代のときと同じです（リンクは新しく作ります）。送ったリンクは、このチケットには出ません\n"
+            "-# 買った方だけのいいことは、**メリット** を押すと見られます"
+        ))
+        items.append(_body_pay_buttons(body))
+    items.append(_footer(state))
+    return _layout(*items)
+
+
+BODY_MERIT_TEXT = (
+    "## 🎁 本体を買った方だけの、3つのいいこと\n"
+    "**① 新しくなったら、すぐお知らせ**\n"
+    "bsre が新しくなったら（アップデート）、すぐ DM でお知らせします。\n\n"
+    "**② 危ないときも、すぐお知らせ**\n"
+    "BAN（ゲームのアカウントを止められること）される人が一気に増えたら、すぐ DM でお知らせします。\n\n"
+    "**③ 買った方だけの配布に参加できる**\n"
+    "本体を買った方だけの配布（プレゼント）に参加できます。\n"
+    "-# 例：bsre 1ヶ月分の配布 など\n\n"
+    "-# DM＝Discord で、お客様だけに届くメッセージです。受け取らない設定にしていると届きません\n"
+    "-# お支払いは、**PayPayリンクを入力・送信** からできます"
+)
+
+
+async def post_body_pay_panel(channel, state):
+    """本体代のお支払いの画面を、まだ出していなければ出す。"""
+    body = _body(state)
+    if body.get("panel_id") or body.get("status") in ("link_sent", "paid"):
+        return
+    try:
+        sent = await channel.send(view=render_body_pay(state), allowed_mentions=PANEL_MENTIONS)
+    except discord.HTTPException as error:
+        log_http_error("本体代のお支払いの画面の送信", error)
+        return
+    body["panel_id"] = sent.id
+    update_order(state)
+
+
+async def _refresh_body_pay_panel(channel, state):
+    panel_id = (state.get("meta", {}).get("body") or {}).get("panel_id")
+    if not panel_id or channel is None:
+        return
+    try:
+        await channel.get_partial_message(panel_id).edit(view=render_body_pay(state), allowed_mentions=PANEL_MENTIONS)
+    except discord.HTTPException as error:
+        log_http_error("本体代のお支払いの画面の更新", error)
+
+
+async def _refresh_guide_if_at(channel, state, key, *, mention=False):
+    """案内が今 key（"body_wait" か "activate"）のステップにいたら、出し直して新しい状態を見せる。"""
+    guide = state.get("meta", {}).get("guide")
+    if not guide or guide.get("finished") or channel is None:
+        return
+    steps = order_guide_steps(state)
+    idx = min(guide.get("step", 0), len(steps) - 1)
+    if steps and steps[idx].get(key):
+        await post_guide(channel, state, mention=mention)
+
+
+def build_body_pay_modal():
+    modal = discord.ui.Modal(title="本体代のPayPay受け取りリンク", custom_id="ord:bodym", timeout=600)
+    modal.add_item(discord.ui.TextInput(
+        label=f"PayPay受け取りリンク（{cheat_guide.BODY_PRICE:,}円）", custom_id="paypay_url",
+        placeholder="https://pay.paypay.ne.jp/...", required=True, max_length=300,
+    ))
+    return modal
+
+
+def _body_owner_view(order_id, body):
+    """りなのDMのボタン（本体代を受け取ったか・本体のリンクを送る）。"""
+    if body.get("status") == "paid":
+        return _view([
+            _button("受け取り済み", f"{BODY_PREFIX}done:{order_id}", style=discord.ButtonStyle.success,
+                    emoji="✅", row=0, disabled=True),
+            _button("本体のリンクを送り直す" if body.get("url") else "本体のリンクを送る",
+                    f"{BODY_PREFIX}send:{order_id}", style=discord.ButtonStyle.primary, emoji="📦", row=0),
+        ])
+    return _view([
+        _button("受け取りました", f"{BODY_PREFIX}ok:{order_id}", style=discord.ButtonStyle.success, emoji="✅", row=0),
+        _button("保留を通知済み" if body.get("held") else "保留", f"{BODY_PREFIX}hold:{order_id}",
+                emoji="⏸️", row=0, disabled=bool(body.get("held"))),
+    ])
+
+
+async def _dm_body_staff(content, view=None):
+    """りなのDMに送る。送れたら True。"""
+    try:
+        staff = bot.get_user(PAYPAY_CHEAT_USER_ID) or await bot.fetch_user(PAYPAY_CHEAT_USER_ID)
+        await staff.send(content, view=view, allowed_mentions=discord.AllowedMentions(users=True))
+        return True
+    except discord.HTTPException as error:
+        log_http_error("bsre 本体のDM送信", error)
+        return False
+
+
+async def handle_body_pay_action(interaction, state, what, submitted):
+    """お客様：本体代の PayPayリンクを送る（フォームを開く・送る）／メリットを見る。"""
+    if not guide_has_body(state) or not guide_active(state):
+        return await _ephemeral(interaction, "この注文では、本体代のお支払いは受け付けていません。")
+    if what == "merit":
+        return await _ephemeral(interaction, BODY_MERIT_TEXT)
+    body = _body(state)
+    if body.get("status") == "paid":
+        return await _ephemeral(interaction, "本体代のお支払いは、もう確認できています。本体ができるまでお待ちください。")
+    if body.get("status") == "link_sent":
+        return await _ephemeral(interaction, "PayPayリンクは、もう受け付けています。受け取りの確認をお待ちください。")
+    if not submitted:
+        await open_modal(interaction, build_body_pay_modal())
+        return
+    raw = (modal_values(interaction.data).get("paypay_url") or "").strip()
+    match = PAYPAY_URL_RE.search(raw)
+    if not match:
+        return await _ephemeral(
+            interaction,
+            "PayPay受け取りリンクの形が違うようです。`https://pay.paypay.ne.jp/...` のリンクを、そのまま貼り付けてください。",
+        )
+    channel = interaction.channel
+    await _ack(interaction)
+    async with order_locks[f"body:{state['order_id']}"]:
+        entry = load_order(state["order_id"])          # ロックの中で読み直す（二重に送らないように）
+        if entry:
+            state = copy.deepcopy(entry["state"])
+        body = _body(state)
+        if body.get("status") in ("link_sent", "paid"):
+            return await _ephemeral(interaction, "PayPayリンクは、もう受け付けています。受け取りの確認をお待ちください。")
+        content = (
+            f"<@{PAYPAY_CHEAT_USER_ID}>\n"
+            "💳 **bsre 本体代のPayPayリンクが届きました**\n"
+            f"注文ID：#{state['order_id']}\n"
+            f"内容：bsre 本体（{cheat_guide.BODY_TERM}）\n"
+            f"金額：¥{cheat_guide.BODY_PRICE:,}\n"
+            f"チケット：{channel.mention}（{channel.name}）\n"
+            f"お客様：<@{state['owner_id']}>（ID: {state['owner_id']}）\n"
+            f"リンク：{match.group(0)}\n"
+            "-# 導入代とは別の、本体代の入金です。受け取ったら **受け取りました**、PayPay で保留になっていたら **保留** を押してください\n"
+            "-# 「受け取りました」を押すと入金確認になり、チケットに「本体を用意しています」と出ます"
+        )
+        body.update({"status": "link_sent", "amount": cheat_guide.BODY_PRICE, "sent_at": time.time()})
+        if not await _dm_body_staff(content, _body_owner_view(state["order_id"], body)):
+            body.pop("status", None)
+            return await _ephemeral(
+                interaction,
+                "PayPayリンクを担当に送れませんでした。少し時間をおいて、もう一度 **PayPayリンクを入力・送信** から送るか、"
+                "このチケットでスタッフにお知らせください。",
+            )
+        update_order(state)
+        logger.info("本体代のPayPayリンクを受付: #%s", state["order_id"])
+        await _refresh_body_pay_panel(channel, state)
+        await _refresh_guide_if_at(channel, state, "body_wait")
+        await safe_send(
+            channel,
+            f"💳 <@{state['owner_id']}> さん、**bsre 本体代（¥{cheat_guide.BODY_PRICE:,}）のPayPayリンクを受け付けました。**\n"
+            "今、担当のスタッフが受け取りを確かめています。**お客様がすることはありません。** このままお待ちください。\n"
+            "確認できたら、本体の用意を始めて、このチケットでお知らせします。\n"
+            "-# 送っていただいたリンクは、このチケットには出していません",
+            allowed_mentions=discord.AllowedMentions(users=False, roles=False, everyone=False),
+        )
+
+
+def build_activation_modal():
+    modal = discord.ui.Modal(title="アクティベーションコードを送る", custom_id="ord:actm", timeout=600)
+    modal.add_item(discord.ui.TextInput(
+        label="アクティベーションコード（アプリに出た英語と数字）", custom_id="code",
+        placeholder="例：A1B2C3D4", required=True, max_length=40,
+    ))
+    return modal
+
+
+async def handle_activate_action(interaction, state, submitted):
+    """お客様：bsre のアプリに出たアクティベーションコードを送る。りなのDMに届ける。"""
+    guide = state.get("meta", {}).get("guide")
+    if not guide_has_body(state) or not guide_active(state) or not guide or guide.get("finished"):
+        return await _ephemeral(interaction, "現在、コードは受け付けていません。")
+    steps = order_guide_steps(state)
+    if not steps[min(guide.get("step", 0), len(steps) - 1)].get("activate"):
+        return await _ephemeral(interaction, "コードは、案内の最後のステップで送ってください。")
+    if not submitted:
+        await open_modal(interaction, build_activation_modal())
+        return
+    code = re.sub(r"\s+", "", modal_values(interaction.data).get("code") or "")
+    if not ACTIVATION_CODE_RE.match(code):
+        return await _ephemeral(
+            interaction,
+            "コードの形が違うようです。アプリの画面に出ている英語と数字だけを、そのまま入れてください。\n"
+            "-# スペース（空白）や記号は入れません。もう一度 **コードを送る** を押すと、入れ直せます",
+        )
+    channel = interaction.channel
+    body = _body(state)
+    body.update({"code": code, "code_at": time.time()})
+    update_order(state)
+    info = (
+        f"<@{PAYPAY_CHEAT_USER_ID}>\n"
+        "🔑 **bsre のアクティベーションコードが届きました**（使えるようにしてください）\n"
+        f"注文ID：#{state['order_id']}\n"
+        f"チケット：{channel.mention}（{channel.name}）\n"
+        f"お客様：<@{state['owner_id']}>（ID: {state['owner_id']}）\n"
+        "-# 次のメッセージがコードです。使えるようにしたら、その下の **使えるようにした** を押してください"
+    )
+    view = _view([_button("使えるようにした", f"{BODY_PREFIX}act:{state['order_id']}",
+                          style=discord.ButtonStyle.success, emoji="✅", row=0)])
+    sent = await _dm_body_staff(info) and await _dm_body_staff(code, view)
+    logger.info("アクティベーションコードを受付: #%s（DM %s）", state["order_id"], "OK" if sent else "失敗")
+    try:
+        await _edit_panel(interaction, render_guide(state))
+    except discord.HTTPException as error:
+        log_http_error("コード送信後の案内の更新", error)
+    await _ephemeral(interaction, "🔑 コードを受け付けました。今、お客様のiPhoneで使えるようにしています。少しお待ちください。")
+    if not sent:
+        await safe_send(
+            channel,
+            f"🔑 アクティベーションコードを受け付けました：`{code}`　<@{PAYPAY_CHEAT_USER_ID}> 使えるようにしてください"
+            "（DMに送れなかったので、ここでお知らせしています。終わったらチケットで声をかけてください）。",
+            allowed_mentions=STAFF_NOTIFY_MENTIONS,
+        )
+
+
+async def ensure_bsre_buyer_role(guild):
+    """「bsre購入者」のロール（環境変数 BSRE_BUYER_ROLE_ID があればそのID）。なければ作る。"""
+    role_id = os.getenv("BSRE_BUYER_ROLE_ID", "").strip()
+    role = guild.get_role(int(role_id)) if role_id.isdigit() else None
+    role = role or discord.utils.get(guild.roles, name=BSRE_BUYER_ROLE_NAME)
+    if role is None:
+        try:
+            role = await guild.create_role(name=BSRE_BUYER_ROLE_NAME, reason="bsre 本体を買った人のロール（お知らせ・配布の相手）")
+            logger.info("「%s」のロールを作りました。", BSRE_BUYER_ROLE_NAME)
+        except discord.HTTPException as error:
+            log_http_error("bsre購入者のロールの作成", error)
+            return None
+    return role
+
+
+async def give_bsre_buyer_role(guild, user_id):
+    if guild is None:
+        return
+    role = await ensure_bsre_buyer_role(guild)
+    member = await fetch_ticket_owner_member(guild, user_id)
+    if role is None or member is None or role in member.roles:
+        return
+    try:
+        await member.add_roles(role, reason="bsre 本体代の入金を確認した")
+    except discord.HTTPException as error:
+        log_http_error("bsre購入者のロールを付ける", error)
+
+
+async def _ticket_send(channel, content, **kwargs):
+    """チケットに書く（チケットが消されていたら何もしない）。"""
+    if channel is None:
+        return None
+    return await safe_send(channel, content, **kwargs)
+
+
+async def _body_order_channel(entry):
+    channel_id = (entry or {}).get("channel_id")
+    if not channel_id:
+        return None
+    channel = bot.get_channel(channel_id)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(channel_id)
+        except discord.HTTPException:
+            return None
+    return channel
+
+
+def build_body_url_modal(order_id):
+    modal = discord.ui.Modal(title="bsre 本体のリンクを送る", custom_id=f"{BODY_PREFIX}sendm:{order_id}", timeout=900)
+    modal.add_item(discord.ui.TextInput(
+        label="ダウンロードのリンク（ipa）", custom_id="url",
+        placeholder="https://...", required=True, max_length=400,
+    ))
+    return modal
+
+
+@bot.listen("on_interaction")
+async def on_body_staff_interaction(interaction):
+    """りなのDMのボタン：本体代を受け取りました・保留・本体のリンクを送る・使えるようにした。"""
+    if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
+        return
+    custom_id = (interaction.data or {}).get("custom_id", "")
+    if not custom_id.startswith(BODY_PREFIX):
+        return
+    try:
+        await _handle_body_staff(interaction, custom_id[len(BODY_PREFIX):].split(":"))
+    except discord.HTTPException as error:
+        log_http_error("bsre 本体のボタン", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("bsre 本体のボタン", error)
+        await _ephemeral(interaction, "エラーが発生しました。")
+
+
+async def _handle_body_staff(interaction, parts):
+    if interaction.user.id not in BODY_HANDLER_IDS:
+        return await _ephemeral(interaction, "このボタンは担当の方だけが押せます。")
+    action, order_id = parts[0], (parts[1] if len(parts) > 1 else "")
+    if action == "send":
+        await open_modal(interaction, build_body_url_modal(order_id))
+        return
+    await _ack(interaction)
+    async with order_locks[f"body:{order_id}"]:
+        entry = load_order(order_id)
+        if entry is None:
+            return await _ephemeral(interaction, "注文が見つかりませんでした（消えたか、90日をすぎたかもしれません）。")
+        state = copy.deepcopy(entry["state"])
+        body = _body(state)
+        channel = await _body_order_channel(entry)
+        owner = f"<@{state['owner_id']}>"
+        if action == "hold":
+            if body.get("status") != "link_sent":
+                return await _ephemeral(interaction, "この本体代は、もう受け取り済みか、リンクが届いていません。")
+            body["held"] = True
+            update_order(state)
+            await _ticket_send(
+                channel,
+                f"{owner}\n⏸️ **PayPay のお支払いが「保留」になっています**\n"
+                f"送っていただいた bsre 本体代（¥{cheat_guide.BODY_PRICE:,}）が、PayPay の中でいったん止まっていて、"
+                "こちらでまだ受け取れていません。\n"
+                "**PayPay のアプリを開いて、この送金の「承認」をしてください。** 承認されると、こちらで受け取れるようになります。\n"
+                "承認できたら、このままお待ちください。受け取りを確認したら、このチケットでお知らせします。\n"
+                "-# やり方が分からないときは、このチケットにそのまま書き込んでください。スタッフがお答えします",
+                allowed_mentions=PANEL_MENTIONS,
+            )
+            await _edit_panel(interaction, _body_owner_view(order_id, body))
+            return await _ephemeral(interaction, "お客様に、保留になったことを知らせました。")
+        if action == "ok":
+            if body.get("status") == "paid":
+                return await _ephemeral(interaction, "この本体代は、もう受け取り済みです。")
+            body.update({"status": "paid", "paid_at": time.time()})
+            body.setdefault("amount", cheat_guide.BODY_PRICE)
+            update_order(state)
+            logger.info("本体代の入金を確認: #%s", order_id)
+            await _edit_panel(interaction, _body_owner_view(order_id, body))
+            await _ephemeral(
+                interaction,
+                "✅ 入金を確認しました。お客様のチケットに「本体を用意しています」と出しました。\n"
+                "bsre 本体（1ヶ月）を用意して、ダウンロードのリンクを **本体のリンクを送る** から送ってください。",
+            )
+            await give_bsre_buyer_role(channel.guild if channel else None, state["owner_id"])
+            await _refresh_body_pay_panel(channel, state)
+            await _ticket_send(
+                channel,
+                f"✅ {owner} さん、**bsre 本体代（¥{cheat_guide.BODY_PRICE:,}）のお支払いを確認しました。** ありがとうございます！\n"
+                "### ⏳ 今、bsre 本体を用意しています\n"
+                "こちらで本体を買って、お渡しする準備をしています。\n"
+                "**お客様がすることはありません。** できたら、このチケットでお知らせします。\n"
+                "-# アプリを入れるには、証明書と本体の両方を使います。どちらも、届いたらこのチケットでお知らせします",
+                allowed_mentions=PANEL_MENTIONS,
+            )
+            await _refresh_guide_if_at(channel, state, "body_wait")
+            return
+        if action == "sendm":
+            if body.get("status") != "paid":
+                return await _ephemeral(interaction, "先に本体代の **受け取りました** を押してください。")
+            url = (modal_values(interaction.data).get("url") or "").strip()
+            if not re.match(r"^https://\S+$", url):
+                return await _ephemeral(interaction, "リンクは `https://` から始まる形で入れてください。")
+            resend = bool(body.get("url"))
+            body.update({"url": url, "delivered_at": time.time()})
+            update_order(state)
+            logger.info("本体のリンクを受付: #%s（%s）", order_id, "送り直し" if resend else "はじめて")
+            try:
+                await interaction.message.edit(view=_body_owner_view(order_id, body))
+            except (discord.HTTPException, AttributeError) as error:
+                logger.info("本体のDMのボタンを更新できませんでした: %s", error)
+            guide = state.get("meta", {}).get("guide") or {}
+            steps = order_guide_steps(state)
+            at_body = bool(steps) and steps[min(guide.get("step", 0), len(steps) - 1)].get("body_wait")
+            where = ("下の案内の **bsre 本体をダウンロード** から受け取ってください。" if at_body else
+                     "証明書が届いて案内が進むと、案内の中で受け取れます。")
+            await _ticket_send(
+                channel,
+                f"📦 {owner} さん、**bsre 本体{'のリンクを新しくしました' if resend else 'ができました'}！** {where}\n"
+                "-# ⚠️ このリンクは、ほかの人に教えないでください",
+                allowed_mentions=PANEL_MENTIONS,
+            )
+            await _refresh_guide_if_at(channel, state, "body_wait")
+            return await _ephemeral(interaction, "📦 本体のリンクをチケットに届けました。")
+        if action == "act":
+            guide = state.get("meta", {}).get("guide")
+            if not guide or guide.get("finished"):
+                return await _ephemeral(interaction, "この注文の案内は、もう終わっています。")
+            body["activated_at"] = time.time()
+            guide["finished"] = True
+            update_order(state)
+            logger.info("bsre を使えるようにした: #%s", order_id)
+            try:
+                await interaction.message.edit(view=_view([_button(
+                    "使えるようにしました", f"{BODY_PREFIX}done:{order_id}", style=discord.ButtonStyle.success,
+                    emoji="✅", row=0, disabled=True)]))
+            except (discord.HTTPException, AttributeError) as error:
+                logger.info("コードのDMのボタンを更新できませんでした: %s", error)
+            if channel is not None:
+                await post_guide(channel, state)
+            await _ticket_send(
+                channel,
+                f"🎉 {owner} さん、**bsre が使えるようになりました！**\n"
+                "bsre のアプリを開いて、使えるか確かめてください。\n\n"
+                "**これで導入は全部おわりです。お疲れさまでした！**\n"
+                "-# うまく使えないときは、このチケットにそのまま書き込んでください。スタッフがお答えします\n"
+                "-# 新しいバージョンや BAN の注意などのお知らせは、これから DM（お客様だけに届くメッセージ）で届きます",
+                allowed_mentions=PANEL_MENTIONS,
+            )
+            return await _ephemeral(interaction, "✅ お客様に知らせました。チケットの注文を「完了」にしてください。")
+        await _ephemeral(interaction, "不明な操作です。")
 
 
 # ---- /導入 で出す、チートの買い方の案内（注文とは別。スタッフがチケットに出す） ----
@@ -3551,6 +4098,10 @@ async def handle_customer_action(interaction, parts):
         return await handle_guide_action(interaction, state, parts[2] if len(parts) > 2 else "")
     if action in ("udid", "udidm"):     # 導入の案内：UDIDを送る（フォームを開く・送る）
         return await handle_udid_action(interaction, state, action == "udidm")
+    if action in ("body", "bodym"):     # bsre 本体代のお支払い（PayPayリンク・メリット）
+        return await handle_body_pay_action(interaction, state, parts[2] if len(parts) > 2 else "", action == "bodym")
+    if action in ("act", "actm"):       # 導入の案内の最後：アクティベーションコードを送る
+        return await handle_activate_action(interaction, state, action == "actm")
     if _ticket_closed_for(channel, owner_id):
         await _ephemeral(interaction, "このチケットはクローズされています。")
         return
@@ -4288,7 +4839,7 @@ async def apply_status_change(channel, panel, state, new_status):
                                "🗝️ 入金を確認しました。この商品の導入の案内はまだないので、チケットでご案内をお願いします。")
         elif state["answers"].get("category") == "cheat" and state["answers"].get("product") in cheat_guide.PRODUCTS:
             # チートは導入の案内を始める（iPhone は最初にりなが証明書を送るのを待つ）
-            state.setdefault("meta", {})["guide"] = new_guide()
+            state.setdefault("meta", {})["guide"] = new_guide(state)
             update_order(state)
             await post_guide(channel, state, mention=True)
             first_step = order_guide_steps(state)[0]
@@ -4414,7 +4965,9 @@ def _opens_modal(interaction, parts):
     if interaction.type != discord.InteractionType.component:
         return False
     action = parts[1] if len(parts) > 1 else ""
-    return action in ("open", "acct", "udid") or (action == "pay" and len(parts) > 2 and parts[2] == "paypay")
+    return (action in ("open", "acct", "udid", "act")
+            or (action == "pay" and len(parts) > 2 and parts[2] == "paypay")
+            or (action == "body" and len(parts) > 2 and parts[2] == "pay"))
 
 
 async def _edit_panel(interaction, view):
@@ -5618,7 +6171,7 @@ def build_ai_system_prompt(state, question=""):
         guide_text = (
             "このお客様は購入済み。購入した商品・端末の手順だけを、この内容どおりに案内してよい。\n"
             + cheat_guide.guide_text_for_order(state["answers"].get("product"), state["answers"].get("device"),
-                                               legacy=guide_is_legacy(state))
+                                               legacy=guide_is_legacy(state), body=guide_has_body(state))
         )
     else:
         guide_text = (
@@ -5702,10 +6255,10 @@ def build_ai_system_prompt(state, question=""):
   - bsクラック：1つのチートに3つのチートが入っている（bs（old）・Switchgear+（new）など）。メニューで切り替えて使える。色んな機能を試したい方、高レートで勝ちたい方、転売用に使いたい方向けで、2番目におすすめ。まだ出回っていない。新バージョンにも対応。¥5,000（証明書込み）。本体は ¥1,600 もしない。
   - tale：コスパが良くて安く、機能もたくさんある「楽しむ専用」のチート。それでもマスター2くらいまでは十分いける。¥3,000（証明書込み）。
 - おすすめを聞かれたら：一番は、自分の用途に合ったチートを選ぶこと（楽しみたい・安く済ませたい・色んな機能を試したい・高レートで勝ちたい など、目的を聞いて選ぶ）。迷っているなら bsre を選んでおけば間違いなし✅（オーナーいちおし）。2番目は bsクラック。
-- 料金は「導入のお手伝い＋証明書」の料金。チート本体はお客様が自分で購入する（どこで買うかは、購入後の導入の案内で伝える）。本体の日数はお客様が自由に選べる。本体の代金はこちらでは出さない。
+- 料金は「導入のお手伝い＋証明書」の料金。bsre の本体（アプリそのもの）は、お支払いのあと、こちらで買ってチケットに届ける（本体代は、証明書を待っている間にチケットの画面で案内する。AIからは本体の金額を言わない。聞かれたら「お支払いのあとにチケットでご案内します」）。bsクラックの本体はお客様が自分で購入する（どこで買うかは、購入後の導入の案内で伝える）。
 - 証明書とは：iPhoneにチートのアプリを入れるために必要な、そのiPhone専用の「許可証」のようなファイル。こちらで作って渡す（料金に込み）。お客様が自分で用意・購入するものではない。証明書が分からないお客様には、この言い方でかみくだいて説明する。
 - tale（iPhone）：お支払いのあと、チケットの案内でUDID（iPhone1台ごとに違う番号）を調べて「UDIDを送る」から送ってもらう。それを使って担当が証明書を作り、チケットに送る。届くまでお客様がすることはなく、待ってもらうだけ（届くと案内が自動で次に進む）。届く前に先の手順を案内しない。届いたあと、チケットの案内で入れ方（MEGAのアプリ・ipaのダウンロード → 証明書の保存 → GBox というアプリでアプリにする）に進む。
-- bsre（iPhone）：tale と同じく、お支払いのあと、まずUDIDを送ってもらい、担当が証明書を作ってチケットに送る（届くまで待ってもらうだけ。届く前に先の手順を案内しない）。届いたあと、チケットの案内でREGeared（Telegramの中のお店）での買い方（bsre だけ。Signify Pro は今使えないので付けない。Telegram Starsをチャージした残高で払う）→ bsre の ipa と証明書を「ファイル」に保存 → GBox というアプリでアプリにする、を1ステップずつ案内する。
+- bsre（iPhone）：tale と同じく、お支払いのあと、まずUDIDを送ってもらい、担当が証明書を作ってチケットに送る（届くまで待ってもらうだけ。届く前に先の手順を案内しない）。UDIDを送ったあと、証明書を待っている間に、チケットに「bsre 本体代のお支払い」の画面が出る（PayPay で払うだけ。ほかのアプリを入れたり、ほかのお金を買ったりする必要はない）。お支払いを確認したら、こちらで本体を買ってチケットに届ける。証明書と本体が届いたら、本体と証明書を「ファイル」に保存 → GBox というアプリでアプリにする → アプリに出るアクティベーションコードを「コードを送る」から送る、を1ステップずつ案内する（担当が使えるようにしたら終わり）。本体を買った方には、アップデート・BAN が増えたときのお知らせが DM で届き、買った方だけの配布にも参加できる。
 - bsre（Android）・bsクラック：お支払いのあとの導入は、すべてスタッフがチケットで案内する。AIからは手順を何も教えず、スタッフを待ってもらう。
 - MEGAのアプリ・ipaのダウンロードはtaleだけの手順なので、bsre・bsクラックのお客様には絶対に言わない（GBox は tale・bsre の両方で使う）。
 - Android：証明書はいらない。お支払いのあと、入れ方はスタッフがチケットで案内する。
@@ -6016,7 +6569,7 @@ def total_sales():
     data = {
         "all": bucket(), "categories": {key: bucket() for key in SALES_CATEGORIES},
         "details": {key: {} for key in SALES_CATEGORIES}, "months": {}, "buyers": {},
-        "discount": bucket(), "no_amount": 0, "first": None, "last": None,
+        "discount": bucket(), "body": bucket(), "no_amount": 0, "first": None, "last": None,
     }
     for record in sale_records():
         category = record.get("category")
@@ -6040,6 +6593,9 @@ def total_sales():
         for target in targets:
             target["count"] += 1
             target["amount"] += amount
+        if record.get("body"):
+            data["body"]["count"] += 1
+            data["body"]["amount"] += record["body"]
         cut = (record.get("base") or 0) - amount
         if cut > 0:
             data["discount"]["count"] += 1
@@ -6083,6 +6639,8 @@ def render_total_sales():
         details = sorted(data["details"][category].items(), key=lambda kv: -kv[1]["amount"])
         lines.extend(f"　・{label}：{yen(detail)}" for label, detail in details)
     lines.append(f"**代行・チートの2割**：**{share(shared)}**")
+    if data["body"]["count"]:
+        lines.append(f"**bsre 本体代**：{yen(data['body'])}（上の合計・2割には入っていません）")
     if data["months"]:
         lines.append(DIVIDER)
         lines.append("**月ごと**")
@@ -6722,7 +7280,7 @@ def render_bsre_board(guild_id):
             _text(
                 "## 💰 料金\n"
                 f"# ¥{BSRE_PRICE:,}\n"
-                "-# 導入に必要な証明書込みの料金です（チート本体はご自身で購入していただきます）\n\n"
+                "-# 導入に必要な証明書込みの料金です\n\n"
                 "> 📲 導入はチケットの中で、1ステップずつ案内します\n"
                 "> 🗝️ チケットのメニューで **チート** を選んでください"
             ),
@@ -8863,7 +9421,102 @@ async def link_block_command(interaction: discord.Interaction, todo: app_command
         await link_block_check_command.callback(interaction)
 
 
-@bot.tree.command(name="メンバー", description="招待・クーポン・認証（オーナー用）")
+# ---- bsre購入者へのお知らせ（/メンバー やること:購入者にお知らせ）----
+# フォームに書いた文を、「bsre購入者」のロールの人全員に DM で送る（送る前に見本と人数を見せて、ボタンで送る）
+BROADCAST_PREFIX = "bcast:"
+_broadcast_drafts = {}
+
+
+def broadcast_dm_text(guild, title, body):
+    return (
+        f"📢 **{title or 'お知らせ'}**\n"
+        f"-# {guild.name} で bsre 本体を買ってくださった方へのお知らせです\n\n"
+        f"{body}\n\n"
+        "-# 分からないときは、サーバーでチケットを開いて声をかけてください。この DM に返事を書いても、スタッフには届きません"
+    )
+
+
+def build_broadcast_modal():
+    modal = discord.ui.Modal(title="bsre購入者にお知らせ", custom_id=f"{BROADCAST_PREFIX}m", timeout=1800)
+    modal.add_item(discord.ui.TextInput(
+        label="見出し", custom_id="title", required=False, max_length=60,
+        placeholder="例：bsre の新しいバージョンが出ました／今、BAN が増えています／配布のお知らせ",
+    ))
+    modal.add_item(discord.ui.TextInput(
+        label="本文", custom_id="body", style=discord.TextStyle.paragraph, required=True, max_length=1700,
+        placeholder="お客様に伝えたいこと（何が変わったか・お客様にしてほしいこと・しめきり など）",
+    ))
+    return modal
+
+
+def _broadcast_targets(guild):
+    role = discord.utils.get(guild.roles, name=BSRE_BUYER_ROLE_NAME)
+    role_id = os.getenv("BSRE_BUYER_ROLE_ID", "").strip()
+    if role_id.isdigit():
+        role = guild.get_role(int(role_id)) or role
+    return [m for m in (role.members if role else []) if not m.bot]
+
+
+@bot.listen("on_interaction")
+async def on_broadcast_interaction(interaction):
+    if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
+        return
+    custom_id = (interaction.data or {}).get("custom_id", "")
+    if not custom_id.startswith(BROADCAST_PREFIX):
+        return
+    if not is_command_owner(interaction.user):
+        return await _ephemeral(interaction, "オーナーだけが使えます。")
+    action, _, key = custom_id[len(BROADCAST_PREFIX):].partition(":")
+    try:
+        if action == "m":
+            guild = interaction.guild
+            if guild is None:
+                return await _ephemeral(interaction, "サーバーの中で使ってください。")
+            values = modal_values(interaction.data)
+            title, body = (values.get("title") or "").strip(), (values.get("body") or "").strip()
+            targets = _broadcast_targets(guild)
+            key = str(interaction.id)
+            _broadcast_drafts[key] = {"guild_id": guild.id, "title": title, "body": body}
+            preview = broadcast_dm_text(guild, title, body)
+            view = _view([
+                _button(f"{len(targets)}人に送る", f"{BROADCAST_PREFIX}go:{key}", style=discord.ButtonStyle.primary,
+                        emoji="📨", row=0, disabled=not targets),
+                _button("やめる", f"{BROADCAST_PREFIX}no:{key}", row=0),
+            ])
+            head = (f"「{BSRE_BUYER_ROLE_NAME}」のロールの **{len(targets)}人** に、次の DM を送ります。よければ **送る** を押してください。"
+                    if targets else f"「{BSRE_BUYER_ROLE_NAME}」のロールの人がまだいないので、送れません。")
+            await interaction.response.send_message(f"{head}\n────────\n{preview}"[:2000], view=view, ephemeral=True)
+            return
+        draft = _broadcast_drafts.pop(key, None)
+        if action == "no":
+            return await interaction.response.edit_message(content="やめました。", view=None)
+        if draft is None:
+            return await interaction.response.edit_message(
+                content="この見本は古くなりました（Botが再起動したかもしれません）。もう一度 `/メンバー やること:購入者にお知らせ` からやり直してください。",
+                view=None)
+        guild = bot.get_guild(draft["guild_id"])
+        targets = _broadcast_targets(guild) if guild else []
+        await interaction.response.edit_message(content=f"📨 {len(targets)}人に送っています…（1人1秒くらい）", view=None)
+        text = broadcast_dm_text(guild, draft["title"], draft["body"])
+        sent, failed = 0, []
+        for member in targets:
+            try:
+                await member.send(text)
+                sent += 1
+            except discord.HTTPException:
+                failed.append(member)
+            await asyncio.sleep(1)
+        logger.info("bsre購入者にお知らせを送りました: %s人（送れなかった %s人）", sent, len(failed))
+        result = f"📨 お知らせを送りました：**{sent}人**"
+        if failed:
+            result += f"\n-# DM を閉じていて送れなかった人（{len(failed)}人）：" + " ".join(m.mention for m in failed[:40])
+        await interaction.edit_original_response(content=result[:2000])
+    except discord.HTTPException as error:
+        log_http_error("bsre購入者へのお知らせ", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+
+
+@bot.tree.command(name="メンバー", description="招待・クーポン・認証・bsre購入者へのお知らせ（オーナー用）")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
 @app_commands.rename(todo="やること", member="人", inviter="招待した人", percent="割引", coupon_id="クーポン")
@@ -8874,7 +9527,8 @@ async def link_block_command(interaction: discord.Interaction, todo: app_command
     percent="クーポンを渡すとき：何%引きか（1〜100）",
     coupon_id="クーポンを消すとき：消すクーポン（人を選ぶと候補が出ます）",
 )
-@app_commands.choices(todo=_todo_choices(["招待を見る", "招待を付ける", "クーポンを渡す", "クーポンを消す", "認証の状況", "未認証を外す"]))
+@app_commands.choices(todo=_todo_choices(["招待を見る", "招待を付ける", "クーポンを渡す", "クーポンを消す", "認証の状況", "未認証を外す",
+                                          "購入者にお知らせ"]))
 @app_commands.autocomplete(coupon_id=_coupon_id_autocomplete)
 async def member_command(interaction: discord.Interaction, todo: app_commands.Choice[str],
                          member: discord.Member = None, inviter: discord.Member = None,
@@ -8902,6 +9556,8 @@ async def member_command(interaction: discord.Interaction, todo: app_commands.Ch
             await coupon_remove_command.callback(interaction, member, coupon_id)
     elif t == "認証の状況":
         await verify_status_command.callback(interaction)
+    elif t == "購入者にお知らせ":
+        await open_modal(interaction, build_broadcast_modal())
     else:
         await verify_purge_command.callback(interaction)
 
