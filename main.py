@@ -27,6 +27,7 @@ import data_backup
 import invite_campaign
 import alt_guard
 import verify_web
+import regear_api
 
 
 # ==========================================
@@ -2913,7 +2914,9 @@ async def handle_udid_action(interaction, state, submitted):
 # 本体代は PayPay。リンクは専用フォームで受け付けて、りなのDMにだけ送る（チケットには出さない）。
 # りなのDMのボタンは bb:<操作>:<注文ID>（ok＝受け取りました・hold＝保留・send＝本体のリンクを送る・act＝使えるようにした）。
 # 本体代は meta.body に残す（注文の金額・週のまとめの2割には入れない。/売上 全部 には別に出す）。
-# ※ 今は REGeared の API を使っていないので、本体を買う・使えるようにするのは、りながパネル（Telegram）で手でする
+# REGeared のキー（REGEAR_API_KEY）があれば、りなが仕入れ用のスターを入れて **スターを入れた・買う**（bb:buy）を押すと、
+# Botがお客様のアカウント（Discord のユーザーIDが目印）を作って、スターを入れて、bsre を買い、リンクを届ける（_regear_buy）。
+# お客様がコードを送ったら、その端末で使えるようにする（_regear_activate）。キーがない・失敗したときは、りなが手でする
 BODY_PREFIX = "bb:"
 BODY_HANDLER_IDS = {PAYPAY_CHEAT_USER_ID, COMMAND_OWNER_ID}   # りなのDMのボタンを押せる人
 BSRE_BUYER_ROLE_NAME = "bsre購入者"   # 本体代を払った人に付ける（お知らせ・配布の相手）。なければBotが作る
@@ -3058,14 +3061,20 @@ def build_body_pay_modal():
 
 
 def _body_owner_view(order_id, body):
-    """りなのDMのボタン（本体代を受け取ったか・本体のリンクを送る）。"""
+    """りなのDMのボタン（本体代を受け取ったか・REGeared で買う・本体のリンクを送る）。"""
     if body.get("status") == "paid":
-        return _view([
-            _button("受け取り済み", f"{BODY_PREFIX}done:{order_id}", style=discord.ButtonStyle.success,
-                    emoji="✅", row=0, disabled=True),
-            _button("本体のリンクを送り直す" if body.get("url") else "本体のリンクを送る",
-                    f"{BODY_PREFIX}send:{order_id}", style=discord.ButtonStyle.primary, emoji="📦", row=0),
-        ])
+        buttons = [_button("受け取り済み", f"{BODY_PREFIX}done:{order_id}", style=discord.ButtonStyle.success,
+                           emoji="✅", row=0, disabled=True)]
+        bought = bool((body.get("auto") or {}).get("product_id"))
+        if regear_api.enabled() or bought:
+            buttons.append(_button("REGeared で購入済み" if bought else "スターを入れた・買う",
+                                   f"{BODY_PREFIX}buy:{order_id}", style=discord.ButtonStyle.primary,
+                                   emoji="⭐", row=0, disabled=bought))
+        buttons.append(_button("本体のリンクを送り直す" if body.get("url") else "本体のリンクを手で送る",
+                               f"{BODY_PREFIX}send:{order_id}",
+                               style=discord.ButtonStyle.secondary if regear_api.enabled() else discord.ButtonStyle.primary,
+                               emoji="📦", row=1))
+        return _view(buttons)
     return _view([
         _button("受け取りました", f"{BODY_PREFIX}ok:{order_id}", style=discord.ButtonStyle.success, emoji="✅", row=0),
         _button("保留を通知済み" if body.get("held") else "保留", f"{BODY_PREFIX}hold:{order_id}",
@@ -3177,6 +3186,8 @@ async def handle_activate_action(interaction, state, submitted):
         )
     channel = interaction.channel
     body = _body(state)
+    if regear_api.enabled() and (body.get("auto") or {}).get("product_id"):
+        return await _regear_activate(interaction, state, code)
     body.update({"code": code, "code_at": time.time()})
     update_order(state)
     info = (
@@ -3262,6 +3273,277 @@ def build_body_url_modal(order_id):
     return modal
 
 
+async def _deliver_body(state, channel, url, *, resend=False):
+    """本体のダウンロードのリンクを注文に残して、チケットに届ける（手で送ったときも、REGeared で買ったときも）。"""
+    body = _body(state)
+    body.update({"url": url, "delivered_at": time.time()})
+    update_order(state)
+    logger.info("本体のリンクを届けた: #%s（%s）", state["order_id"], "送り直し" if resend else "はじめて")
+    guide = state.get("meta", {}).get("guide") or {}
+    steps = order_guide_steps(state)
+    at_body = bool(steps) and steps[min(guide.get("step", 0), len(steps) - 1)].get("body_wait")
+    where = ("下の案内の **bsre 本体をダウンロード** から受け取ってください。" if at_body else
+             "証明書が届いて案内が進むと、案内の中で受け取れます。")
+    await _ticket_send(
+        channel,
+        f"📦 <@{state['owner_id']}> さん、**bsre 本体{'のリンクを新しくしました' if resend else 'ができました'}！** {where}\n"
+        "-# ⚠️ このリンクは、ほかの人に教えないでください",
+        allowed_mentions=PANEL_MENTIONS,
+    )
+    await _refresh_guide_if_at(channel, state, "body_wait")
+
+
+async def _finish_bsre(state, channel):
+    """bsre を使えるようにしたあと：案内を終えて、チケットで知らせる。"""
+    guide = state.setdefault("meta", {}).get("guide")
+    _body(state)["activated_at"] = time.time()
+    if guide:
+        guide["finished"] = True
+    update_order(state)
+    logger.info("bsre を使えるようにした: #%s", state["order_id"])
+    if channel is not None:
+        await post_guide(channel, state)
+    await _ticket_send(
+        channel,
+        f"🎉 <@{state['owner_id']}> さん、**bsre が使えるようになりました！**\n"
+        "bsre のアプリを開いて、使えるか確かめてください。\n\n"
+        "**これで導入は全部おわりです。お疲れさまでした！**\n"
+        "-# うまく使えないときは、このチケットにそのまま書き込んでください。スタッフがお答えします\n"
+        "-# 新しいバージョンや BAN の注意などのお知らせは、これから DM（お客様だけに届くメッセージ）で届きます",
+        allowed_mentions=PANEL_MENTIONS,
+    )
+
+
+REGEAR_ERROR_TEXT = {
+    "network": "REGeared につながりませんでした",
+    "invalid_api_key": "REGeared のキーが使えません（消した・間違えているかも）",
+    "insufficient_scope": "キーの権限が足りません",
+    "not_a_reseller": "リセラーになっていません",
+    "banned": "REGeared のアカウントが止められています",
+    "testing_mode": "REGeared がテスト中で使えません",
+    "insufficient_stars": "スターが足りません",
+    "payment_failed": "REGeared の支払いが失敗しました",
+    "customer_banned": "このお客様の REGeared のアカウントが止められています",
+    "item_missing": "bsre が売られていません",
+    "cycle_missing": "bsre の1ヶ月が売られていません",
+    "rate_limited": "REGeared に続けて頼みすぎました（少し待ってください）",
+}
+
+
+def _regear_error_text(error):
+    return f"{REGEAR_ERROR_TEXT.get(error.code, 'REGeared に断られました')}（{error.code}）"
+
+
+async def _after_body_paid_text():
+    """りなが「受け取りました」を押したあとの案内（REGeared のキーがあれば、入れるスターの数も）。"""
+    head = "✅ 入金を確認しました。お客様のチケットに「本体を用意しています」と出しました。\n"
+    if not regear_api.enabled():
+        return head + "bsre 本体（1ヶ月）を用意して、ダウンロードのリンクを **本体のリンクを手で送る** から送ってください。"
+    try:
+        plan = await regear_api.bsre_plan()
+        balance = await regear_api.star_balance()
+    except regear_api.RegearError as error:
+        return (head + f"⚠️ REGeared の残高を見られませんでした：{_regear_error_text(error)}\n"
+                "bsre 1ヶ月分のスターを入れてから **スターを入れた・買う** を押してください。")
+    need = max(0, plan["stars"] - balance)
+    now = f"今の仕入れ用のスター：**{balance:,}**（bsre 1ヶ月＝**{plan['stars']:,}スター**）\n"
+    if need:
+        return (head + now + f"REGeared の Mini App で、あと **{need:,}スター** 以上チャージしてから、"
+                "**スターを入れた・買う** を押してください。あとは Bot が買って、お客様に届けます。")
+    return head + now + "もう足りています。**スターを入れた・買う** を押すと、Bot が買ってお客様に届けます。"
+
+
+async def _owner_name(user_id, channel):
+    member = channel.guild.get_member(user_id) if channel is not None and channel.guild else None
+    user = member or bot.get_user(user_id)
+    if user is None:
+        try:
+            user = await bot.fetch_user(user_id)
+        except discord.HTTPException:
+            return str(user_id)
+    return f"{getattr(user, 'display_name', '') or user.name}（@{user.name}）"[:64]
+
+
+async def _regear_buy(interaction, state, channel):
+    """りなが「スターを入れた・買う」を押した：REGeared で、そのお客様の bsre 1ヶ月を買って、リンクを届ける。
+    （_handle_body_staff の中、その注文のロックを持った状態で呼ぶ）"""
+    order_id = state["order_id"]
+    body = _body(state)
+    auto = body.setdefault("auto", {})
+    if auto.get("product_id"):
+        return await _ephemeral(interaction, "この注文の bsre は、もう REGeared で買ってあります。")
+    if not regear_api.enabled():
+        return await _ephemeral(interaction, "REGeared のキー（REGEAR_API_KEY）が入っていません。本体のリンクを手で送ってください。")
+    try:
+        plan = await regear_api.bsre_plan()
+        customer = await regear_api.ensure_customer(state["owner_id"], await _owner_name(state["owner_id"], channel))
+        auto["customer_id"] = customer["id"]
+        need = plan["stars"] - regear_api.spendable(customer)
+        if need > 0:
+            balance = await regear_api.star_balance()
+            if balance < need:
+                update_order(state)
+                return await _ephemeral(
+                    interaction,
+                    f"⭐ スターが足りません。今の仕入れ用のスターは **{balance:,}** で、あと **{need - balance:,}スター** 要ります。\n"
+                    "REGeared の Mini App でチャージしてから、もう一度 **スターを入れた・買う** を押してください。",
+                )
+            await regear_api.topup(customer["id"], need, f"Discord #{order_id}", f"rsgy-{order_id}-topup-{need}")
+            auto["topup"] = auto.get("topup", 0) + need
+        result = await regear_api.purchase(customer["id"], plan["item_id"], plan["cycle"], f"rsgy-{order_id}-buy")
+    except regear_api.RegearError as error:
+        auto["error"] = error.code
+        update_order(state)
+        logger.warning("REGeared で bsre を買えませんでした: #%s %s", order_id, error)
+        return await _ephemeral(
+            interaction,
+            f"⚠️ REGeared で買えませんでした：{_regear_error_text(error)}\n"
+            "直してから、もう一度 **スターを入れた・買う** を押してください"
+            "（2回買われることはありません）。だめなら、手で買って **本体のリンクを手で送る** から送ってください。",
+        )
+    auto.update({"product_id": result.get("product_id"), "stars": result.get("charged_stars"),
+                 "extended": bool(result.get("extended")), "until": result.get("next_payment_at"),
+                 "bought_at": time.time()})
+    auto.pop("error", None)
+    update_order(state)
+    logger.info("REGeared で bsre を買いました: #%s product=%s", order_id, auto["product_id"])
+    try:
+        await interaction.message.edit(view=_body_owner_view(order_id, body))
+    except (discord.HTTPException, AttributeError) as error:
+        logger.info("本体のDMのボタンを更新できませんでした: %s", error)
+    links = await _regear_links(auto)
+    head = (f"⭐ REGeared で bsre 1ヶ月を買いました（{auto.get('stars') or plan['stars']:,}スター"
+            f"{'・前からのものを延長' if auto['extended'] else ''}）。\n")
+    if links:
+        await _deliver_body(state, channel, links[0][1])
+        return await _ephemeral(interaction, head + "📦 ダウンロードのリンクを、お客様のチケットに届けました。\n" + _links_text(links))
+    auto["waiting_build"] = True
+    update_order(state)
+    _start_build_watch(order_id)
+    await _ephemeral(interaction, head + "⏳ 本体のファイルを REGeared が作っています。できたら自動でお客様に届けて、ここ（DM）でも知らせます。")
+
+
+def _links_text(links):
+    return "\n".join(f"-# {name}：<{url}>" for name, url in links)
+
+
+async def _regear_links(auto):
+    """買った bsre のダウンロードのリンク（まだなら []）。"""
+    try:
+        links = regear_api.ios_downloads(await regear_api.product(auto["customer_id"], auto["product_id"]))
+        return links or await regear_api.ready_builds(auto["customer_id"])
+    except regear_api.RegearError as error:
+        logger.warning("REGeared のファイルを見られませんでした: %s", error)
+        return []
+
+
+_build_watch_tasks = {}
+
+
+def _start_build_watch(order_id):
+    task = _build_watch_tasks.get(order_id)
+    if task is None or task.done():
+        _build_watch_tasks[order_id] = asyncio.create_task(_watch_build(order_id))
+
+
+async def _watch_build(order_id, *, limit=45 * 60):
+    """REGeared が本体のファイルを作り終えたら、お客様に届ける（20秒ごとに見る。45分たってもできなければ、りなに知らせる）。"""
+    started = time.time()
+    while time.time() - started < limit:
+        await asyncio.sleep(20)
+        entry = load_order(order_id)
+        auto = ((entry or {}).get("state", {}).get("meta", {}).get("body") or {}).get("auto") or {}
+        if not entry or not auto.get("waiting_build"):
+            return
+        links = await _regear_links(auto)
+        if not links:
+            continue
+        async with order_locks[f"body:{order_id}"]:
+            entry = load_order(order_id)
+            if entry is None:
+                return
+            state = copy.deepcopy(entry["state"])
+            body = _body(state)
+            body.setdefault("auto", {}).pop("waiting_build", None)
+            channel = await _body_order_channel(entry)
+            if body.get("url"):
+                update_order(state)
+                return
+            await _deliver_body(state, channel, links[0][1])
+        await _dm_body_staff(f"📦 **bsre 本体ができたので、お客様に届けました**（注文ID：#{order_id}）\n" + _links_text(links))
+        return
+    await _dm_body_staff(
+        f"⚠️ **REGeared の bsre 本体のファイルが、45分たってもできません**（注文ID：#{order_id}）\n"
+        "REGeared の Mini App で確かめて、できていれば **本体のリンクを手で送る** から送ってください。"
+    )
+
+
+@bot.listen("on_ready")
+async def resume_build_watch():
+    """再起動したとき、ファイルができるのを待っていた注文の続きを見る。"""
+    for order_id, entry in list(_load_order_store().items()):
+        auto = ((entry.get("state") or {}).get("meta", {}).get("body") or {}).get("auto") or {}
+        if auto.get("waiting_build"):
+            _start_build_watch(order_id)
+
+
+async def _regear_activate(interaction, state, code):
+    """お客様がコードを送った：REGeared で、その端末の bsre を使えるようにする。うまくいかなければ、りなが手でする。"""
+    channel = interaction.channel
+    order_id = state["order_id"]
+    await _ack(interaction)
+    async with order_locks[f"body:{order_id}"]:
+        entry = load_order(order_id)
+        if entry:
+            state = copy.deepcopy(entry["state"])
+        body = _body(state)
+        auto = body.get("auto") or {}
+        if body.get("activated_at"):
+            return await _ephemeral(interaction, "bsre は、もう使えるようになっています。")
+        error = result = None
+        for attempt in range(2):
+            try:
+                result = await regear_api.activate(auto["customer_id"], code, auto["product_id"], 0)
+                break
+            except regear_api.RegearError as err:
+                error = err
+                if err.code != "slot_busy" or attempt:
+                    break
+                await asyncio.sleep(2)
+        if result is not None:
+            device = ((result or {}).get("device") or {}).get("name") or "?"
+            body.update({"code": code, "code_at": time.time()})
+            auto["device"] = device
+            await _finish_bsre(state, channel)
+            await _dm_body_staff(f"🔑 **bsre を自動で使えるようにしました**（注文ID：#{order_id}・端末：{device}）")
+            return await _ephemeral(interaction, "🎉 使えるようにしました！")
+        if error.code in ("device_not_found", "invalid_code", "invalid_request"):
+            return await _ephemeral(
+                interaction,
+                "そのコードが見つかりませんでした。bsre のアプリの画面に出ているコードを、もう一度よく見て入れ直してください。\n"
+                "-# 英語の O（オー）と数字の 0（ゼロ）、I（アイ）と 1（いち）を間違えやすいです。"
+                "もう一度 **コードを送る** を押すと、入れ直せます",
+            )
+        logger.warning("REGeared で使えるようにできませんでした: #%s %s", order_id, error)
+        body.update({"code": code, "code_at": time.time()})
+        update_order(state)
+    try:
+        await _edit_panel(interaction, render_guide(state))
+    except discord.HTTPException as err:
+        log_http_error("コード送信後の案内の更新", err)
+    await _ephemeral(interaction, "🔑 コードを受け付けました。今、お客様のiPhoneで使えるようにしています。少しお待ちください。")
+    view = _view([_button("使えるようにした", f"{BODY_PREFIX}act:{order_id}", style=discord.ButtonStyle.success,
+                          emoji="✅", row=0)])
+    sent = await _dm_body_staff(
+        f"<@{PAYPAY_CHEAT_USER_ID}>\n⚠️ **bsre を自動で使えるようにできませんでした**：{_regear_error_text(error)}\n"
+        f"注文ID：#{order_id}\nチケット：{channel.mention}\nお客様：<@{state['owner_id']}>\n"
+        "-# 次のメッセージがコードです。REGeared の Mini App で使えるようにしたら、その下の **使えるようにした** を押してください"
+    ) and await _dm_body_staff(code, view)
+    if not sent:
+        await safe_send(channel, f"🔑 コード：`{code}`　<@{PAYPAY_CHEAT_USER_ID}> 使えるようにしてください。",
+                        allowed_mentions=STAFF_NOTIFY_MENTIONS)
+
+
 @bot.listen("on_interaction")
 async def on_body_staff_interaction(interaction):
     """りなのDMのボタン：本体代を受け取りました・保留・本体のリンクを送る・使えるようにした。"""
@@ -3321,11 +3603,7 @@ async def _handle_body_staff(interaction, parts):
             update_order(state)
             logger.info("本体代の入金を確認: #%s", order_id)
             await _edit_panel(interaction, _body_owner_view(order_id, body))
-            await _ephemeral(
-                interaction,
-                "✅ 入金を確認しました。お客様のチケットに「本体を用意しています」と出しました。\n"
-                "bsre 本体（1ヶ月）を用意して、ダウンロードのリンクを **本体のリンクを送る** から送ってください。",
-            )
+            await _ephemeral(interaction, await _after_body_paid_text())
             await give_bsre_buyer_role(channel.guild if channel else None, state["owner_id"])
             await _refresh_body_pay_panel(channel, state)
             await _ticket_send(
@@ -3339,6 +3617,10 @@ async def _handle_body_staff(interaction, parts):
             )
             await _refresh_guide_if_at(channel, state, "body_wait")
             return
+        if action == "buy":
+            if body.get("status") != "paid":
+                return await _ephemeral(interaction, "先に本体代の **受け取りました** を押してください。")
+            return await _regear_buy(interaction, state, channel)
         if action == "sendm":
             if body.get("status") != "paid":
                 return await _ephemeral(interaction, "先に本体代の **受け取りました** を押してください。")
@@ -3346,51 +3628,23 @@ async def _handle_body_staff(interaction, parts):
             if not re.match(r"^https://\S+$", url):
                 return await _ephemeral(interaction, "リンクは `https://` から始まる形で入れてください。")
             resend = bool(body.get("url"))
-            body.update({"url": url, "delivered_at": time.time()})
-            update_order(state)
-            logger.info("本体のリンクを受付: #%s（%s）", order_id, "送り直し" if resend else "はじめて")
+            await _deliver_body(state, channel, url, resend=resend)
             try:
                 await interaction.message.edit(view=_body_owner_view(order_id, body))
             except (discord.HTTPException, AttributeError) as error:
                 logger.info("本体のDMのボタンを更新できませんでした: %s", error)
-            guide = state.get("meta", {}).get("guide") or {}
-            steps = order_guide_steps(state)
-            at_body = bool(steps) and steps[min(guide.get("step", 0), len(steps) - 1)].get("body_wait")
-            where = ("下の案内の **bsre 本体をダウンロード** から受け取ってください。" if at_body else
-                     "証明書が届いて案内が進むと、案内の中で受け取れます。")
-            await _ticket_send(
-                channel,
-                f"📦 {owner} さん、**bsre 本体{'のリンクを新しくしました' if resend else 'ができました'}！** {where}\n"
-                "-# ⚠️ このリンクは、ほかの人に教えないでください",
-                allowed_mentions=PANEL_MENTIONS,
-            )
-            await _refresh_guide_if_at(channel, state, "body_wait")
             return await _ephemeral(interaction, "📦 本体のリンクをチケットに届けました。")
         if action == "act":
             guide = state.get("meta", {}).get("guide")
             if not guide or guide.get("finished"):
                 return await _ephemeral(interaction, "この注文の案内は、もう終わっています。")
-            body["activated_at"] = time.time()
-            guide["finished"] = True
-            update_order(state)
-            logger.info("bsre を使えるようにした: #%s", order_id)
+            await _finish_bsre(state, channel)
             try:
                 await interaction.message.edit(view=_view([_button(
                     "使えるようにしました", f"{BODY_PREFIX}done:{order_id}", style=discord.ButtonStyle.success,
                     emoji="✅", row=0, disabled=True)]))
             except (discord.HTTPException, AttributeError) as error:
                 logger.info("コードのDMのボタンを更新できませんでした: %s", error)
-            if channel is not None:
-                await post_guide(channel, state)
-            await _ticket_send(
-                channel,
-                f"🎉 {owner} さん、**bsre が使えるようになりました！**\n"
-                "bsre のアプリを開いて、使えるか確かめてください。\n\n"
-                "**これで導入は全部おわりです。お疲れさまでした！**\n"
-                "-# うまく使えないときは、このチケットにそのまま書き込んでください。スタッフがお答えします\n"
-                "-# 新しいバージョンや BAN の注意などのお知らせは、これから DM（お客様だけに届くメッセージ）で届きます",
-                allowed_mentions=PANEL_MENTIONS,
-            )
             return await _ephemeral(interaction, "✅ お客様に知らせました。チケットの注文を「完了」にしてください。")
         await _ephemeral(interaction, "不明な操作です。")
 

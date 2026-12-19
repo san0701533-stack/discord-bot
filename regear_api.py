@@ -1,0 +1,148 @@
+"""REGeared のリセラー API（bsre 本体を、お客様の代わりに買って届ける）。
+
+キーは環境変数 REGEAR_API_KEY（REGeared の Mini App → Reseller → API access で作ったもの）。
+権限：顧客・バウチャーとチャージ・購入と更新・端末の有効化は「書き込み」、プロダクト・ビルドとダウンロードは「読み取り」。
+
+流れ（main.py の _regear_buy・_regear_activate）：
+  お客様のアカウント（Discord のユーザーIDを目印にする。名前を変えても同じ人）→ りなのスターからお客様に入れる
+  → bsre を買う → ダウンロードのリンク → お客様がアプリのコードを送る → その端末で使えるようにする
+スターを買う（りなの仕入れ用のスターを増やす）ことは API ではできない。りなが Mini App でチャージする。
+"""
+import os
+
+import aiohttp
+
+BASE_URL = "https://api.regear.cc/api/reseller/v1"
+BSRE_NAME = "BSRE"
+
+
+class RegearError(Exception):
+    """REGeared が断った・つながらなかった。code は REGeared のエラーの名前（つながらないときは "network"）。"""
+
+    def __init__(self, code, message="", status=0, details=None):
+        super().__init__(f"{code}（{status}）{message}")
+        self.code = code
+        self.status = status
+        self.details = details or {}
+
+
+def api_key():
+    return (os.getenv("REGEAR_API_KEY") or "").strip()
+
+
+def enabled():
+    return bool(api_key())
+
+
+def external_id(user_id):
+    """お客様の目印。Discord のユーザーIDは名前を変えても変わらない。"""
+    return f"discord-{int(user_id)}"
+
+
+async def _call(method, path, *, json=None, idem=None, params=None):
+    headers = {"Authorization": f"Bearer {api_key()}"}
+    if idem:
+        headers["Idempotency-Key"] = idem
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+            async with session.request(method, BASE_URL + path, json=json, params=params, headers=headers) as resp:
+                try:
+                    body = await resp.json(content_type=None)
+                except ValueError:
+                    body = None
+                status = resp.status
+    except (aiohttp.ClientError, TimeoutError) as error:
+        raise RegearError("network", repr(error)) from error
+    if not isinstance(body, dict):
+        raise RegearError("bad_response", "", status)
+    if not body.get("ok"):
+        details = {k: v for k, v in body.items() if k not in ("ok", "error", "message")}
+        raise RegearError(str(body.get("error") or "error"), str(body.get("message") or ""), status, details)
+    return body.get("data") or {}
+
+
+async def me():
+    return await _call("GET", "/me")
+
+
+async def star_balance():
+    return int(((await me()).get("balances") or {}).get("star_balance") or 0)
+
+
+async def bsre_plan(cycle_name="monthly"):
+    """bsre の商品のIDと、その期間の番号・スターの数。"""
+    items = (await _call("GET", "/catalog/items")).get("items") or []
+    for item in items:
+        if str(item.get("name", "")).upper() == BSRE_NAME:
+            cycles = item.get("billing_cycle") or []
+            if cycle_name not in cycles:
+                raise RegearError("cycle_missing", f"bsre に {cycle_name} がありません")
+            index = cycles.index(cycle_name)
+            return {"item_id": item["id"], "cycle": index, "stars": int(item["price"][index])}
+    raise RegearError("item_missing", "bsre が売られていません")
+
+
+async def ensure_customer(user_id, display_name):
+    """そのお客様のアカウント（なければ作る）。"""
+    ext = external_id(user_id)
+    try:
+        return (await _call("GET", f"/customers/by-external-id/{ext}"))["customer"]
+    except RegearError as error:
+        if error.code != "customer_not_found":
+            raise
+    name = (display_name or "").strip()[:64] or ext
+    try:
+        return (await _call("POST", "/customers", json={"display_name": name, "external_id": ext,
+                                                         "note": "Discord のチケットから"},
+                            idem=f"rsgy-cust-{ext}"))["customer"]
+    except RegearError as error:
+        if error.code == "external_id_taken":      # 同時に作られていた
+            return (await _call("GET", f"/customers/by-external-id/{ext}"))["customer"]
+        raise
+
+
+def spendable(customer):
+    return int((((customer.get("account") or {}).get("balances") or {}).get("spendable")) or 0)
+
+
+async def topup(customer_id, stars, note, idem):
+    return await _call("POST", f"/customers/{customer_id}/topup", json={"stars": int(stars), "note": note[:64]}, idem=idem)
+
+
+async def purchase(customer_id, item_id, cycle, idem):
+    return await _call("POST", f"/customers/{customer_id}/purchases",
+                       json={"item_id": item_id, "cycle": int(cycle)}, idem=idem)
+
+
+async def product(customer_id, product_id):
+    return await _call("GET", f"/customers/{customer_id}/products/{product_id}")
+
+
+def ios_downloads(product_data):
+    """そのプロダクトの iPhone 用のファイル（署名なしを先に）。[(名前, リンク), ...]"""
+    files = [f for f in (product_data.get("files") or [])
+             if f.get("platform") == "ios" and f.get("download_url")]
+    files.sort(key=lambda f: 0 if f.get("variant") == "unsigned" else 1)
+    return [(f.get("file_name") or f.get("variant") or "ipa", f["download_url"]) for f in files]
+
+
+async def ready_builds(customer_id):
+    """作られたファイル（お客様ごとに作る商品のとき）。できているもののリンク。"""
+    builds = (await _call("GET", f"/customers/{customer_id}/files", params={"all": "true"})).get("builds") or []
+    found = []
+    for build in builds:
+        if str(build.get("item_name", "")).upper() != BSRE_NAME:
+            continue
+        for f in build.get("files") or []:
+            if f.get("platform") == "ios" and f.get("status") == "ready" and f.get("download_url"):
+                found.append((f.get("file_name") or "ipa", f["download_url"]))
+    return found
+
+
+async def lookup_code(customer_id, code):
+    return await _call("GET", f"/customers/{customer_id}/activation/{code}")
+
+
+async def activate(customer_id, code, product_id, slot=0):
+    return await _call("POST", f"/customers/{customer_id}/activation/{code}/activate",
+                       json={"product_id": product_id, "slot": int(slot)})
