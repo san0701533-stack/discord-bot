@@ -2533,14 +2533,14 @@ def render_guide(state, *, mention=False):
         items.append(_text(f"-# ✅ 送ったUDID：`{udid}`"))
     items.append(_sep())
     if guide.get("finished"):
-        items.append(_text("### 🎉 導入お疲れさまでした！\nスタッフが確認して、注文を完了にします。"))
+        items.append(_text("### 🎉 導入お疲れさまでした！\n案内はここまでです。あとはスタッフが確認して、注文を完了にします。\nアプリが開けない・うまく動かないときは、このチケットにそのまま書き込んでください。"))
     elif waiting:
         if udid:
             items.append(_text(
                 "### ⏳ 証明書を作っています\n"
                 "UDIDを受け取りました。今、スタッフがお客様専用の証明書を作っています。\n"
                 "**お客様がすることはありません。** このチケットに証明書が届いたら、自動で次の案内に進みます"
-                "（このチャンネルで通知します）。"
+                "（そのとき、このチケットでお知らせします）。"
             ))
         else:
             items.append(_text("-# 👆 まずは上の手順でUDIDを調べて、**UDIDを送る** から送ってください"))
@@ -2548,16 +2548,16 @@ def render_guide(state, *, mention=False):
             _btn("うまくいかない", "ord:guide:help", emoji="🆘"),
             _btn("証明書を送った（スタッフ用）", "ord:guide:cert", emoji="🔑"),
         ))
-        items.append(_text("-# 分からないことは、このチャンネルにそのまま書き込んでください。スタッフがお答えします"))
+        items.append(_text("-# 分からないことは、このチケットにそのまま書き込んでください。スタッフがお答えします"))
     elif step.get("handoff"):
-        items.append(_text("-# 👤 スタッフがこのチャンネルでご案内します。分からないことは、そのまま書き込んでください"))
+        items.append(_text("-# 👤 スタッフがこのチケットでご案内します。分からないことは、そのまま書き込んでください"))
     else:
         items.append(_row(
             _btn("戻る", "ord:guide:back", emoji="◀️", disabled=idx == 0),
             _btn("できた", "ord:guide:next", style=discord.ButtonStyle.success, emoji="✅"),
             _btn("うまくいかない", "ord:guide:help", emoji="🆘"),
         ))
-        items.append(_text("-# 分からないことは、このチャンネルにそのまま書き込んでください。AIかスタッフがお答えします"))
+        items.append(_text("-# 分からないことは、このチケットにそのまま書き込んでください。AIかスタッフがお答えします"))
     items.append(_footer(state))
     return _layout(*items, outside=f"<@{state['owner_id']}>" if mention else None)
 
@@ -2616,7 +2616,8 @@ async def mark_cert_received(channel, state):
     await safe_send(
         channel,
         f"🔑 <@{state['owner_id']}> さん、証明書が届きました！ 下の案内に進んでください。\n"
-        f"-# 🔐 証明書のパスワードは「{cheat_guide.CERT_PASSWORD}」です",
+        f"-# 🔐 証明書のパスワードは「{cheat_guide.CERT_PASSWORD}」です\n"
+        "-# 📎 証明書のファイルとパスワードは、あとの案内で使います。ファイルは、まだ開かなくて大丈夫です",
         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
     )
     await post_guide(channel, state)
@@ -2779,7 +2780,7 @@ async def on_udid_lookup_message(message):
 def build_udid_modal(custom_id="ord:udidm"):
     modal = discord.ui.Modal(title="UDIDを送る", custom_id=custom_id, timeout=600)
     modal.add_item(discord.ui.TextInput(
-        label="UDID（サイトでコピーした英数字）", custom_id="udid",
+        label="UDID（サイトでコピーしたものを貼り付けます）", custom_id="udid",
         placeholder="例：00000000-0000000000000000",
         required=True, max_length=60,
     ))
@@ -2799,8 +2800,8 @@ async def handle_udid_action(interaction, state, submitted):
     if udid is None:
         return await _ephemeral(
             interaction,
-            "UDIDの形が違うようです。サイトに出ている `00000000-0000000000000000` のような英数字を、"
-            "そのままコピーして貼り付けてください。",
+            "UDIDの形が違うようです。サイトに出ている `00000000-0000000000000000` のような文字を、"
+            "はじめから終わりまで全部コピーして、もう一度、同じボタンから送ってください。",
         )
     channel = interaction.channel
     state.setdefault("meta", {})["udid"] = udid
@@ -2904,8 +2905,8 @@ async def handle_command_guide_udid(interaction, guide_key, device, idx, target_
     if udid is None:
         return await _ephemeral(
             interaction,
-            "UDIDの形が違うようです。サイトに出ている `00000000-0000000000000000` のような英数字を、"
-            "そのままコピーして貼り付けてください。",
+            "UDIDの形が違うようです。サイトに出ている `00000000-0000000000000000` のような文字を、"
+            "はじめから終わりまで全部コピーして、もう一度、同じボタンから送ってください。",
         )
     channel = interaction.channel
     customer_id = target_id or interaction.user.id
@@ -3020,8 +3021,7 @@ async def on_cheat_guide_interaction(interaction):
         # 画面を出せなかったときも、りなは必ず呼ぶ
         await safe_send(
             channel,
-            f"{'🛒' if guide_key == 'bsre' else '✅'} {user.mention} さんが {label}を最後まで終えました"
-            f"{'（購入まで終わりました）。この先をご案内してください' if guide_key == 'bsre' else '。確認をお願いします'}。"
+            f"✅ {user.mention} さんが {label}を最後まで終えました。確認をお願いします。"
             f"　<@{CHEAT_STAFF_USER_ID}>",
             allowed_mentions=STAFF_NOTIFY_MENTIONS,
         )
