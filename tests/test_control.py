@@ -1,0 +1,192 @@
+"""Run with 'python -m unittest discover -s tests -v' from the repository root. No network calls."""
+import os
+import time
+import unittest
+from dataclasses import replace
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+from discord.ext import commands
+
+import rsgy_control as rc
+
+
+GUILD = 100000000000000001
+USER = 100000000000000002
+CHANNEL = 100000000000000003
+CONFIG = rc.Settings("https://community.example", "x" * 32, GUILD, CHANNEL, False)
+
+
+class ControlTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.guild = NS(id=GUILD, text_channels=[], me=object(), default_role=object())
+        self.guard = NS(snapshots={GUILD: {"saved_at": "2026-01-01T12:00:00+00:00"}},
+                        is_enabled=lambda _: True)
+        self.bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+        self.v = rc.Control(self.bot, CONFIG, self.guard, lambda c: c.other,
+                            lambda c: c.owner, lambda channel, uid: channel.open)
+
+    async def asyncTearDown(self):
+        self.v.poll.cancel()
+        await self.bot.close()
+
+    def test_configuration(self):
+        cfg = dict(ORIGIN=CONFIG.origin, BRIDGE_KEY=CONFIG.key, GUILD_ID=str(GUILD))
+        with patch.dict(os.environ, cfg, clear=True):
+            self.assertFalse(rc.Settings.load().allow_moderation)
+            for origin in ["http://test.example", "https://test.example/path", "https://user@test.example",
+                           "https://example.org:wrong"]:
+                os.environ["ORIGIN"] = origin
+                with self.assertRaises(ValueError):
+                    rc.Settings.load()
+
+    async def test_optional_install_preserves_guard(self):
+        from anti_nuke import setup_anti_nuke
+        guard = setup_anti_nuke(self.bot, backup_user_id=USER)
+        args = (self.bot, guard, lambda _: False, lambda _: USER, lambda *_: True)
+        with patch.dict(os.environ, {}, clear=True):
+            rc.install(*args)
+            self.assertIsNone(self.bot.tree.get_command("rsgy"))
+        with patch.dict(os.environ, {"BRIDGE_KEY": CONFIG.key}, clear=True):
+            with self.assertLogs("RSGY.Control", "ERROR") as logs:
+                rc.install(*args)
+            self.assertNotIn(CONFIG.key, str(logs.output))
+            self.assertIsNone(self.bot.tree.get_command("rsgy"))
+        cfg = dict(ORIGIN=CONFIG.origin, GUILD_ID=str(GUILD), BRIDGE_KEY=CONFIG.key)
+        with patch.dict(os.environ, cfg, clear=True), patch.object(rc.tasks.Loop, "start"):
+            rc.install(*args)
+        self.assertIsNotNone(self.bot.tree.get_command("nuke対策"))
+        self.assertIsNotNone(self.bot.tree.get_command("rsgy"))
+        self.assertEqual(len(self.bot.extra_events["on_member_update"]), 2)
+
+    async def test_no_redirect_and_guild_scope(self):
+        with patch.object(rc.aiohttp, "ClientSession") as session:
+            post = session.return_value.__aenter__.return_value.post = MagicMock()
+            post.return_value.__aenter__.return_value.status = 302
+            with self.assertRaises(rc.BridgeError):
+                await self.v.call("pulse")
+            self.assertEqual(post.call_args.args[0], CONFIG.origin + "/bridge")
+            self.assertFalse(post.call_args.kwargs["allow_redirects"])
+            self.assertEqual(post.call_args.kwargs["json"], dict(action="pulse", guild=str(GUILD)))
+
+    async def test_commands_and_actor_identity(self):
+        self.v.register()
+        group = self.bot.tree.get_command("rsgy")
+        self.assertEqual({c.name for c in group.commands},
+                         {"open", "mine", "reply", "read", "staff_list", "staff_reply"})
+        self.assertIn(self.v.on_message, self.bot.extra_events["on_message"])
+        self.assertIn(self.v.on_rsgy_guard, self.bot.extra_events["on_rsgy_guard"])
+        self.v.call = AsyncMock(return_value={"ref": 123})
+        i = NS(guild_id=GUILD, response=AsyncMock(), user=NS(id=USER),
+               edit_original_response=AsyncMock())
+        await group.get_command("staff_reply").callback(i, id=123, body="test")
+        self.v.call.assert_awaited_once_with("staff_reply", user=str(USER), id=123, body="test")
+        i.response.defer.assert_awaited_once_with(ephemeral=True)
+        self.assertIn(CONFIG.origin + "/platform/#Control", i.edit_original_response.await_args.kwargs["content"])
+        i.guild_id = GUILD + 1
+        await group.get_command("mine").callback(i)
+        self.assertEqual(self.v.call.await_count, 1)
+        i.response.send_message.assert_awaited_once()
+
+    async def test_private_replies_and_no_link_leak_on_denial(self):
+        i = NS(guild_id=GUILD, response=AsyncMock(), user=NS(id=USER),
+               edit_original_response=AsyncMock())
+        self.v.call = AsyncMock(side_effect=rc.BridgeError(403))
+        await self.v.support(i, "staff_list")
+        self.assertNotIn(CONFIG.origin, i.edit_original_response.await_args.kwargs["content"])
+        self.v.call = AsyncMock(return_value={"replies": [
+            {"body": "earlier"}, {"body": "latest " + CONFIG.origin + "/platform/#Control"}]})
+        await self.v.support(i, "read", id=123)
+        self.v.call.assert_awaited_once_with("read", user=str(USER), id=123)
+        answer = i.edit_original_response.await_args.kwargs["content"]
+        self.assertIn("latest", answer)
+        self.assertNotIn(CONFIG.origin, answer)
+        await self.v.support(i, "read", id=123, number=1)
+        self.assertIn("earlier", i.edit_original_response.await_args.kwargs["content"])
+        self.assertTrue(all(c.kwargs["ephemeral"] for c in i.response.defer.await_args_list))
+
+    async def test_sync_metadata_and_shield(self):
+        self.guild.text_channels = [
+            NS(id=CHANNEL + 1, owner=USER, other=False, open=True),
+            NS(id=CHANNEL, owner=USER, other=True, open=False, topic="private")]
+        self.v.call = AsyncMock(return_value={"cfg": {"spam": 7}, "queue": []})
+        await self.v.on_rsgy_guard(GUILD, USER, 6)
+        await self.v.on_rsgy_guard(GUILD + 1, USER, 6)
+        await self.v.pulse(self.guild)
+        pulse, alert = self.v.call.await_args_list
+        self.assertEqual(pulse.kwargs["tickets"], [dict(id=str(CHANNEL), owner=str(USER), open=False)])
+        self.assertTrue(pulse.kwargs["guard"])
+        self.assertEqual(alert.args[0], "alert")
+        self.assertIn("AntiNuke", alert.kwargs["body"])
+        self.assertEqual(self.v.cfg, {"spam": 7})
+        await self.v.pulse(self.guild)
+        self.assertNotIn("tickets", self.v.call.await_args.kwargs)
+        self.guild.text_channels = [NS(id=CHANNEL + x, owner=USER, other=True, open=True)
+                                    for x in range(501)]
+        meta = self.v.snapshot(self.guild)
+        self.assertEqual(len(meta["tickets"]), 500)
+        self.assertTrue(meta["truncated"])
+
+    async def test_delivery_privacy_and_dedup(self):
+        channel = MagicMock(spec=discord.TextChannel)
+        self.guild.get_channel = lambda _: channel
+        notice = {"id": 123, "owner": "staff", "body": "new ticket #4 private " + CONFIG.origin}
+        channel.permissions_for.return_value.view_channel = True
+        with self.assertRaises(ValueError):
+            await self.v.deliver(self.guild, notice)
+        channel.send.assert_not_called()
+        channel.permissions_for.return_value.view_channel = False
+        await self.v.deliver(self.guild, notice)
+        await self.v.deliver(self.guild, notice)
+        channel.send.assert_awaited_once()
+        self.assertEqual(channel.send.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})
+        self.assertIn("#4", channel.send.await_args.args[0])
+        self.assertNotIn(CONFIG.origin, channel.send.await_args.args[0])
+        self.assertNotIn("private", channel.send.await_args.args[0])
+        member = NS(bot=False, send=AsyncMock())
+        self.guild.get_member = lambda _: member
+        for dest in ("public", "", "other", None):
+            with self.assertRaises(ValueError):
+                await self.v.deliver(self.guild, {"id": 125, "owner": dest, "body": "announcement"})
+        channel.send.assert_awaited_once()
+        member.send.assert_not_called()
+        await self.v.deliver(self.guild, {"id": 124, "owner": str(USER), "body": "not included"})
+        self.assertNotIn("not included", member.send.await_args.args[0])
+        self.assertNotIn(CONFIG.origin, member.send.await_args.args[0])
+        self.assertIn("/rsgy read", member.send.await_args.args[0])
+
+    async def test_nack_and_continue(self):
+        self.v.call = AsyncMock(return_value={"cfg": {}, "queue": [{"id": 4}, {"id": 5}]})
+        self.v.deliver = AsyncMock(side_effect=[ValueError("unconfigured"), None])
+        with self.assertLogs("RSGY.Control", level="WARNING"):
+            await self.v.pulse(self.guild)
+        _, failure, success = self.v.call.await_args_list
+        self.assertEqual((failure.args[0], failure.kwargs["id"]), ("nack", 4))
+        self.assertEqual((success.args[0], success.kwargs["id"]), ("ack", 5))
+
+    async def test_double_opt_in_moderation(self):
+        member = MagicMock(spec=discord.Member, id=USER, bot=False)
+        member.guild_permissions.manage_messages = False
+        msg = NS(guild=self.guild, author=member, webhook_id=None, channel=MagicMock(), delete=AsyncMock())
+        msg.channel.permissions_for.return_value.manage_messages = True
+        self.v.cfg = {"spam": 3, "moderate": True}
+        self.v.last_pulse = time.monotonic()
+        for _ in range(4):
+            await self.v.on_message(msg)
+        self.assertEqual(len(self.v.alerts), 1)
+        msg.delete.assert_not_called()
+        self.v.config = replace(CONFIG, allow_moderation=True)
+        self.v.cfg["moderate"] = False
+        await self.v.on_message(msg)
+        msg.delete.assert_not_called()
+        self.v.cfg["moderate"] = True
+        await self.v.on_message(msg)
+        msg.delete.assert_awaited_once()
+        self.v.last_pulse -= 61
+        await self.v.on_message(msg)
+        msg.delete.assert_awaited_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

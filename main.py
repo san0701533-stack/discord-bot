@@ -300,13 +300,19 @@ class SupportBot(commands.Bot):
 
         # Nuke対策（/nuke対策）。バックアップと通知は NUKE_BACKUP_USER_ID のDMに送る。
         # チケットは開閉で頻繁に増減するため、保存・復元の対象から外す。
-        setup_anti_nuke(
+        rsgy_guard = setup_anti_nuke(
             self,
             backup_user_id=NUKE_BACKUP_USER_ID,
             exclude_channel=is_ticket,
             whitelist_bot_ids=NUKE_WHITELIST_BOT_IDS,
             command_user_ids={COMMAND_OWNER_ID},
         )
+        if os.environ.get("BRIDGE_KEY"):
+            try:
+                import rsgy_control
+                rsgy_control.install(self, rsgy_guard, is_other_ticket, get_ticket_owner, ticket_is_open)
+            except Exception as exc:
+                logger.error("RSGY Control disabled (%s)", type(exc).__name__)
         try:
             synced = await self.tree.sync()
             logger.info("スラッシュコマンドを同期しました: %s件", len(synced))
