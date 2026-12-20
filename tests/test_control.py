@@ -15,7 +15,7 @@ import rsgy_control as rc
 GUILD = 100000000000000001
 USER = 100000000000000002
 CHANNEL = 100000000000000003
-CONFIG = rc.Settings("https://community.example", "x" * 32, GUILD, CHANNEL, False)
+CONFIG = rc.Settings("https://community.example", "x" * 32, GUILD, False)
 
 
 class ControlTests(unittest.IsolatedAsyncioTestCase):
@@ -129,32 +129,33 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(meta["truncated"])
 
     async def test_delivery_privacy_and_dedup(self):
-        channel = MagicMock(spec=discord.TextChannel)
-        self.guild.get_channel = lambda _: channel
-        notice = {"id": 123, "owner": "staff", "body": "new ticket #4 private " + CONFIG.origin}
-        channel.permissions_for.return_value.view_channel = True
-        with self.assertRaises(ValueError):
-            await self.v.deliver(self.guild, notice)
-        channel.send.assert_not_called()
-        channel.permissions_for.return_value.view_channel = False
-        await self.v.deliver(self.guild, notice)
-        await self.v.deliver(self.guild, notice)
-        channel.send.assert_awaited_once()
-        self.assertEqual(channel.send.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})
-        self.assertIn("#4", channel.send.await_args.args[0])
-        self.assertNotIn(CONFIG.origin, channel.send.await_args.args[0])
-        self.assertNotIn("private", channel.send.await_args.args[0])
+        self.guild.get_channel = MagicMock()
         member = NS(bot=False, send=AsyncMock())
         self.guild.get_member = lambda _: member
-        for dest in ("public", "", "other", None):
+        for dest in ("staff", "public", "", "other", None):
             with self.assertRaises(ValueError):
                 await self.v.deliver(self.guild, {"id": 125, "owner": dest, "body": "announcement"})
-        channel.send.assert_awaited_once()
+        self.guild.get_channel.assert_not_called()
         member.send.assert_not_called()
-        await self.v.deliver(self.guild, {"id": 124, "owner": str(USER), "body": "not included"})
+        notice = {"id": 124, "owner": str(USER), "body": "not included"}
+        await self.v.deliver(self.guild, notice)
+        await self.v.deliver(self.guild, notice)
+        member.send.assert_awaited_once()
+        self.assertEqual(member.send.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})
         self.assertNotIn("not included", member.send.await_args.args[0])
         self.assertNotIn(CONFIG.origin, member.send.await_args.args[0])
         self.assertIn("/rsgy read", member.send.await_args.args[0])
+
+    async def test_legacy_queue_skips_channel_and_delivers_dm(self):
+        old = {"id": 4, "owner": "staff"}
+        dm = {"id": 5, "owner": str(USER)}
+        self.v.call = AsyncMock(return_value={"cfg": {}, "queue": [old, dm]})
+        self.v.deliver = AsyncMock()
+        await self.v.pulse(self.guild)
+        self.v.deliver.assert_awaited_once_with(self.guild, dm)
+        _, retired, sent = self.v.call.await_args_list
+        self.assertEqual((retired.args[0], retired.kwargs["id"]), ("ack", 4))
+        self.assertEqual((sent.args[0], sent.kwargs["id"]), ("ack", 5))
 
     async def test_nack_and_continue(self):
         self.v.call = AsyncMock(return_value={"cfg": {}, "queue": [{"id": 4}, {"id": 5}]})

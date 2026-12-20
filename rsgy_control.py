@@ -27,7 +27,6 @@ class Settings:
     origin: str
     key: str
     guild: int
-    staff_channel: int
     allow_moderation: bool
 
     @classmethod
@@ -42,16 +41,10 @@ class Settings:
         if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
             raise ValueError("Invalid BRIDGE_KEY")
 
-        def snowflake(name, required=False):
-            value = os.getenv(name, "")
-            if not value and not required:
-                return 0
-            if not SNOWFLAKE.fullmatch(value):
-                raise ValueError("Invalid " + name)
-            return int(value)
-
-        staff = snowflake("RSGY_STAFF_CHANNEL_ID")
-        return cls(origin, key, snowflake("GUILD_ID", True), staff,
+        guild = os.environ["GUILD_ID"]
+        if not SNOWFLAKE.fullmatch(guild):
+            raise ValueError("Invalid GUILD_ID")
+        return cls(origin, key, int(guild),
                    os.getenv("RSGY_ALLOW_MODERATION") == "1")
 
 
@@ -112,23 +105,12 @@ class Control:
         if key in self.delivered:
             return
         dest = item.get("owner")
-        if dest == "staff":
-            target = guild.get_channel(self.config.staff_channel)
-            if not self.config.staff_channel or not isinstance(target, discord.TextChannel):
-                raise ValueError("Set a text channel in the configured guild")
-            if target.permissions_for(guild.default_role).view_channel:
-                raise ValueError("Staff channel must be private")
-            # Never forward arbitrary queued text or management links into channels.
-            match = re.search(r"#([1-9][0-9]{0,15})\b", str(item.get("body", "")))
-            ref = f" #{match[1]}" if match else ""
-            text = f"チケット{ref} に更新があります。`/rsgy staff_list` で確認できます。"
-        elif isinstance(dest, str) and SNOWFLAKE.fullmatch(dest):
-            target = guild.get_member(int(dest))
-            if not target or target.bot:
-                raise ValueError("Current guild member required")
-            text = "お問い合わせに更新があります。サーバー内で `/rsgy mine` で番号を確認し、`/rsgy read` で返信をご覧ください。"
-        else:
-            raise ValueError("Unexpected destination")
+        if not isinstance(dest, str) or not SNOWFLAKE.fullmatch(dest):
+            raise ValueError("Unexpected DM recipient")
+        target = guild.get_member(int(dest))
+        if not target or target.bot:
+            raise ValueError("Current guild member required")
+        text = "お問い合わせに更新があります。サーバー内で `/rsgy mine` で番号を確認し、`/rsgy read` で返信をご覧ください。"
         await target.send(text, allowed_mentions=NO_MENTIONS)
         self.delivered.append(key)
 
@@ -155,6 +137,10 @@ class Control:
                 self.alerts.appendleft(body)
                 raise
         for item in result["queue"][:10]:
+            # Drain retired jobs from older Web deployments without sending anything.
+            if item.get("owner") == "staff":
+                await self.call("ack", id=item["id"])
+                continue
             try:
                 await self.deliver(guild, item)
             except (ValueError, discord.DiscordException, aiohttp.ClientError, asyncio.TimeoutError) as exc:
