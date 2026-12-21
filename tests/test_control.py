@@ -10,6 +10,7 @@ import discord
 from discord.ext import commands
 
 import rsgy_control as rc
+import sales_filter
 
 
 GUILD = 100000000000000001
@@ -212,6 +213,32 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReportTests(unittest.IsolatedAsyncioTestCase):
+    def test_role_markers_survive_removal_archive_and_panel_rebuild(self):
+        for rid in [1569062644919566336, 1571087140886937672]:
+            user = NS(id=USER, roles=[NS(id=rid)])
+            other = NS(id=CHANNEL, roles=[NS(id=1234)])
+            guild = NS(members=[user, other], get_member=lambda uid:user if uid==USER else other)
+            ids = sales_filter.test_buyers([guild])
+            self.assertEqual(ids,{USER})
+            order = dict(owner_id=USER, status="paid", answers={"category":"boost"})
+            orders = {"new":{"state":order}, "draft":{"state":dict(order,status="draft")},
+                      "real":{"state":dict(order,owner_id=CHANNEL)}}
+            ledger = {"old":dict(owner_id=str(USER), category="cheat", amount=700)}
+            self.assertEqual(sales_filter.flag_existing(orders,ledger,ids),(True,True))
+            self.assertEqual(sales_filter.flag_existing(orders,ledger,ids),(False,False))
+            self.assertNotIn("test_order",orders["draft"]["state"])
+            self.assertNotIn("test_order",orders["real"]["state"])
+            incoming = dict(status="submitted",owner_id=USER)
+            sales_filter.keep_marker(incoming, {}, [guild])
+            self.assertTrue(incoming["test_order"])
+            user.roles = []
+            rebuilt = dict(status="done",owner_id=USER)
+            sales_filter.keep_marker(rebuilt,incoming,[guild])
+            self.assertTrue(rebuilt["test_order"])
+            report = rc.order_report(orders,ledger,lambda s:dict(amount=200),lambda uid:False)
+            self.assertEqual(report["boost"]["total"],dict(requests=1,paid=1,yen=200,unknown=0))
+            self.assertEqual(report["cheat"]["total"],dict(requests=0,paid=0,yen=0,unknown=0))
+
     def test_split_dates_archive_and_exclusions(self):
         from datetime import datetime
         now = datetime.fromisoformat("2026-05-01T00:01:00+09:00")

@@ -112,12 +112,12 @@ def order_report(orders, archive, sale_record, is_staff, now=None):
 
     # A live record supersedes its archive entry even after cancellation.
     for order_id, record in archive.items():
-        if order_id not in orders:
+        if order_id not in orders and not record.get("test_order"):
             count(record.get("category"), record.get("owner_id"), record.get("submitted_at"), record)
     for entry in orders.values():
         state = entry.get("state") or {}
         category = (state.get("answers") or {}).get("category")
-        if category in groups and state.get("status") in statuses:
+        if not state.get("test_order") and category in groups and state.get("status") in statuses:
             count(category, state.get("owner_id"), (state.get("meta") or {}).get("submitted_at"),
                   sale_record(state))
     return {"date": today.isoformat(), **groups}

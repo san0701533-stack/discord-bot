@@ -24,6 +24,7 @@ from anti_nuke import setup_anti_nuke
 import cheat_guide
 import ai_support
 import data_backup
+import sales_filter
 import invite_campaign
 import alt_guard
 import verify_web
@@ -451,11 +452,16 @@ def is_staff(member):
 
 def is_staff_user_id(user_id):
     """そのIDの人が運営（オーナー・スタッフ）か。売上から、運営が自分で入れた注文を外すのに使う。"""
-    if not user_id:
+    if not user_id or not str(user_id).isdigit():
         return False
+    user_id = int(user_id)
     if user_id in (COMMAND_OWNER_ID, CHEAT_STAFF_USER_ID) or user_id in TICKET_EXTRA_ACCESS_IDS:
         return True
-    return any(is_staff(guild.get_member(user_id)) for guild in bot.guilds)
+    for guild in bot.guilds:
+        member = guild.get_member(user_id)
+        if sales_filter.has_test_role(member) or is_staff(member):
+            return True
+    return False
 
 
 def is_command_owner(user):
@@ -1267,6 +1273,7 @@ def sale_record(state):
         "owner_id": state.get("owner_id"), "category": category, "label": label,
         "amount": order_amount(state), "base": order_base_amount(state), "paid_at": _paid_at(state),
         "submitted_at": (state.get("meta") or {}).get("submitted_at"),
+        "test_order": bool(state.get("test_order")),
         # bsre 本体代（導入代とは別。注文の金額・2割には入れない）
         "body": (body.get("amount") or 0) if body.get("status") == "paid" else 0,
     }
@@ -1288,6 +1295,10 @@ def _write_order_store():
             archived = True
     if archived:
         _write_sales_ledger()
+    _persist_orders(store)
+
+
+def _persist_orders(store):
     try:
         os.makedirs(os.path.dirname(ORDER_STORE_PATH), exist_ok=True)
         tmp = ORDER_STORE_PATH + ".tmp"
@@ -1300,6 +1311,36 @@ def _write_order_store():
     data_store.schedule()
 
 
+def remember_test_orders(ids):
+    if not ids:
+        return
+    orders = _load_order_store()
+    changed, archived = sales_filter.flag_existing(orders, _load_sales_ledger(), ids)
+    if archived:
+        _write_sales_ledger()
+    if changed:
+        _persist_orders(orders)
+    elif archived:
+        data_store.schedule()
+
+
+@bot.listen("on_ready")
+async def identify_test_orders():
+    target = os.getenv("GUILD_ID", "")
+    guild = bot.get_guild(int(target)) if target.isdigit() else None
+    if guild:
+        for role_id in sorted(sales_filter.TEST_ROLE_IDS):
+            if guild.get_role(role_id) is None:
+                logger.warning("集計除外用のロールが見つかりません。ロールIDを確認してください (%s)", role_id)
+    remember_test_orders(sales_filter.test_buyers(bot.guilds))
+
+
+@bot.listen("on_member_update")
+async def remember_buyer_roles(before, after):
+    if sales_filter.has_test_role(before) != sales_filter.has_test_role(after):
+        remember_test_orders({after.id})
+
+
 def save_order(state, channel_id, message_id):
     """注文の状態と、それを表示している画面（メッセージ）を記録する。"""
     store = _load_order_store()
@@ -1309,6 +1350,7 @@ def save_order(state, channel_id, message_id):
     if old and old != message_id and old not in aliases:
         aliases.append(old)
     saved = copy.deepcopy(state)
+    sales_filter.keep_marker(saved, entry.get("state") or {}, bot.guilds)
     saved.setdefault("meta", {})["rank_v"] = RANK_VERSION   # 保存するのは新しい番号の注文だけ
     entry.update({
         "state": saved,
@@ -6894,7 +6936,8 @@ def sale_records():
             records[order_id] = record
         else:
             records.pop(order_id, None)
-    return [record for record in records.values() if not is_staff_user_id(record.get("owner_id"))]
+    return [record for record in records.values()
+            if not record.get("test_order") and not is_staff_user_id(record.get("owner_id"))]
 
 
 def weekly_sales(start, end):
