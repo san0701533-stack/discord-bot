@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import asyncio
+import base64
 import copy
 import hashlib
 import json
@@ -2748,7 +2749,7 @@ async def handle_guide_action(interaction, state, action):
                 "（このチケットでもお知らせします）。",
             )
         if steps[idx].get("activate"):
-            return await _ephemeral(interaction, "下の **コードを送る** から、アプリに出たコードを送ってください。")
+            return await _ephemeral(interaction, "アプリの **コピー** を押してから、下の **コードを送る** に貼り付けて送ってください。")
         if idx >= len(steps) - 1:
             guide["finished"] = True
         else:
@@ -2921,6 +2922,26 @@ BODY_PREFIX = "bb:"
 BODY_HANDLER_IDS = {PAYPAY_CHEAT_USER_ID, COMMAND_OWNER_ID}   # りなのDMのボタンを押せる人
 BSRE_BUYER_ROLE_NAME = "bsre購入者"   # 本体代を払った人に付ける（お知らせ・配布の相手）。なければBotが作る
 ACTIVATION_CODE_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
+
+
+def parse_activation_code(raw):
+    """お客様が送ったものから、アクティベーションコードを取り出す。
+
+    bsre のアプリの「コピー」で写せるのは、コードそのものではなく、
+    「https://t.me/…?start=YWN0Om…」というリンク（start= の後ろが「act:コード」を Base64 にしたもの）。
+    リンクのまま・start= の後ろだけ・コードだけ、のどれで送られても同じコードにする。
+    """
+    text = re.sub(r"\s+", "", raw or "")
+    match = re.search(r"start=([A-Za-z0-9_\-=]+)", text)
+    if match:
+        text = match.group(1)
+    try:
+        decoded = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        decoded = ""
+    if decoded.startswith("act:"):
+        return decoded[4:]
+    return text
 # Bot が bsre 1ヶ月に使ってよいスターの上限（今は2000。REGeared が値上げしたら、気づかずに高く買わないように止める）
 BODY_MAX_STARS = _parse_int_env("REGEAR_MAX_STARS") or 3000
 
@@ -3162,8 +3183,8 @@ async def handle_body_pay_action(interaction, state, what, submitted):
 def build_activation_modal():
     modal = discord.ui.Modal(title="アクティベーションコードを送る", custom_id="ord:actm", timeout=600)
     modal.add_item(discord.ui.TextInput(
-        label="アクティベーションコード（アプリに出た英語と数字）", custom_id="code",
-        placeholder="例：A1B2C3D4", required=True, max_length=40,
+        label="アプリの「コピー」で写したもの（そのまま貼り付け）", custom_id="code",
+        placeholder="ここを長押しして「ペースト」を押します", required=True, max_length=300,
     ))
     return modal
 
@@ -3179,12 +3200,13 @@ async def handle_activate_action(interaction, state, submitted):
     if not submitted:
         await open_modal(interaction, build_activation_modal())
         return
-    code = re.sub(r"\s+", "", modal_values(interaction.data).get("code") or "")
+    code = parse_activation_code(modal_values(interaction.data).get("code"))
     if not ACTIVATION_CODE_RE.match(code):
         return await _ephemeral(
             interaction,
-            "コードの形が違うようです。アプリの画面に出ている英語と数字だけを、そのまま入れてください。\n"
-            "-# スペース（空白）や記号は入れません。もう一度 **コードを送る** を押すと、入れ直せます",
+            "うまく読み取れませんでした。bsre のアプリの「**ログイン失敗**」の画面で **コピー** を押してから、"
+            "もう一度 **コードを送る** を押して、そのまま貼り付けてください。\n"
+            "-# それでもだめなときは、「ログイン失敗」の画面のスクリーンショットを、このチケットに送ってください",
         )
     channel = interaction.channel
     body = _body(state)
@@ -3614,9 +3636,9 @@ async def _regear_activate(interaction, state, code):
         if error.code in ("device_not_found", "invalid_code", "invalid_request"):
             return await _ephemeral(
                 interaction,
-                "そのコードが見つかりませんでした。bsre のアプリの画面に出ているコードを、もう一度よく見て入れ直してください。\n"
-                "-# 英語の O（オー）と数字の 0（ゼロ）、I（アイ）と 1（いち）を間違えやすいです。"
-                "もう一度 **コードを送る** を押すと、入れ直せます",
+                "そのコードが見つかりませんでした。bsre のアプリを開き直して、「**ログイン失敗**」の画面で **コピー** を押してから、"
+                "もう一度 **コードを送る** を押して、そのまま貼り付けてください。\n"
+                "-# それでもだめなときは、「ログイン失敗」の画面のスクリーンショットを、このチケットに送ってください",
             )
         logger.warning("REGeared で使えるようにできませんでした: #%s %s", order_id, error)
         body.update({"code": code, "code_at": time.time()})
