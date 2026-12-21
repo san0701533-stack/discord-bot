@@ -340,6 +340,7 @@ class AntiNuke:
         if recent >= DETECT_THRESHOLD:
             self.handled[guild.id].add(actor_id)
             asyncio.create_task(self.handle_attack(guild, actor, recent))
+            self.bot.dispatch("rsgy_guard", guild.id, actor_id, recent)
 
     # ------------------------------------------
     # 対処
