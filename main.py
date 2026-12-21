@@ -3366,7 +3366,8 @@ async def _after_body_paid_text():
                 "Bot では買えないので、手で買って **本体のリンクを手で送る** から送ってください。")
     if need:
         return (head + now + f"REGeared の Mini App で、あと **{need:,}スター** 以上チャージしてから、"
-                "**スターを入れた・買う** を押してください。あとは Bot が買って、お客様に届けます。")
+                "**スターを入れた・買う** を押してください。あとは Bot が買って、お客様に届けます。\n"
+                "-# チャージするだけで大丈夫です。**バウチャーは作らないでください**（作るとスターがバウチャーに移って、Bot が使えなくなります）。")
     return head + now + "もう足りています。**スターを入れた・買う** を押すと、Bot が買ってお客様に届けます。"
 
 
@@ -3435,7 +3436,9 @@ async def _regear_buy(interaction, state, channel):
                     return await _ephemeral(
                         interaction,
                         f"⭐ スターが足りません。今の仕入れ用のスターは **{balance:,}** で、あと **{need - balance:,}スター** 要ります。\n"
-                        "REGeared の Mini App でチャージしてから、もう一度 **スターを入れた・買う** を押してください。",
+                        "REGeared の Mini App でチャージしてから、もう一度 **スターを入れた・買う** を押してください。\n"
+                        "-# チャージしたのに足りないと出るときは、スターを **バウチャー** にしていないか見てください"
+                        "（バウチャーにすると、仕入れ用のスターから引かれます。バウチャーは作らなくて大丈夫です）。",
                     )
                 stage = "スターを入れる"
                 await regear_api.topup(customer["id"], need, f"Discord #{order_id}",
