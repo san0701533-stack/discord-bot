@@ -22,6 +22,10 @@ TicketNumber = app_commands.Range[int, 1, 9007199254740991]
 Body = app_commands.Range[str, 1, 1000]
 
 
+class SettingsError(ValueError):
+    """Contains only fixed diagnostics, never environment values."""
+
+
 @dataclass(frozen=True)
 class Settings:
     origin: str
@@ -31,19 +35,32 @@ class Settings:
 
     @classmethod
     def load(cls):
-        origin = os.environ["ORIGIN"].strip().rstrip("/")
-        url = urlsplit(origin)
-        if (url.port == 0 or url.scheme != "https" or not url.hostname or url.username is not None
-                or url.path or url.query or url.fragment or "\\" in origin
-                or re.search(r"\s", origin)):
-            raise ValueError("ORIGIN must be an HTTPS origin")
-        key = os.environ["BRIDGE_KEY"]
-        if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
-            raise ValueError("Invalid BRIDGE_KEY")
-
-        guild = os.environ["GUILD_ID"]
-        if not SNOWFLAKE.fullmatch(guild):
-            raise ValueError("Invalid GUILD_ID")
+        errors = []
+        origin = os.getenv("ORIGIN", "").strip().rstrip("/")
+        try:
+            url = urlsplit(origin)
+            valid_origin = (url.port != 0 and url.scheme == "https" and url.hostname
+                            and url.username is None and not url.path and not url.query
+                            and not url.fragment and "\\" not in origin and not re.search(r"\s", origin))
+        except ValueError:
+            # URL parser errors can contain the original input.
+            valid_origin = False
+        if not origin:
+            errors.append("ORIGIN が未設定")
+        elif not valid_origin:
+            errors.append("ORIGIN は運営Webの HTTPS URL のみ（パスなし）")
+        key = os.getenv("BRIDGE_KEY", "")
+        if not key:
+            errors.append("BRIDGE_KEY が未設定")
+        elif len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
+            errors.append("BRIDGE_KEY は空白なしの半角英数字・記号で32文字以上")
+        guild = os.getenv("GUILD_ID", "")
+        if not guild:
+            errors.append("GUILD_ID が未設定")
+        elif not SNOWFLAKE.fullmatch(guild):
+            errors.append("GUILD_ID は Discord サーバーIDの半角数字のみ")
+        if errors:
+            raise SettingsError(" / ".join(errors))
         return cls(origin, key, int(guild),
                    os.getenv("RSGY_ALLOW_MODERATION") == "1")
 
@@ -281,7 +298,7 @@ def install(bot, guard, is_other_ticket, get_ticket_owner, ticket_is_open):
         return
     try:
         config = Settings.load()
-    except (KeyError, ValueError):
-        log.error("RSGY Control disabled. Check deployment settings.")
+    except SettingsError as exc:
+        log.error("RSGY Control disabled. Bot側の設定を確認してください。%s", exc)
         return
     Control(bot, config, guard, is_other_ticket, get_ticket_owner, ticket_is_open).register()

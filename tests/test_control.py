@@ -41,6 +41,26 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     rc.Settings.load()
 
+    def test_config_logs_identify_only_invalid_fields_without_values(self):
+        cfg = dict(ORIGIN=CONFIG.origin, BRIDGE_KEY=CONFIG.key, GUILD_ID=str(GUILD))
+        for invalid in [
+            {"ORIGIN": "https://example.org:private-port"},
+            {"ORIGIN": "https://[private-host"},
+            {"GUILD_ID": "invalid-server"},
+            {"BRIDGE_KEY": "private-key"},
+            {"BRIDGE_KEY": "x" * 40 + " ", "GUILD_ID": "private-id", "ORIGIN": "bad-url"},
+        ]:
+            values = {**cfg, **invalid}
+            with self.subTest(fields=list(invalid)), patch.dict(os.environ, values, clear=True):
+                with self.assertLogs("RSGY.Control", "ERROR") as logs:
+                    rc.install(self.bot, self.guard, None, None, None)
+                line = logs.output[0]
+                for field, value in values.items():
+                    self.assertEqual(field in line, field in invalid)
+                    self.assertNotIn(value, line)
+                self.assertNotIn("private", line)
+                self.assertIsNone(self.bot.tree.get_command("rsgy"))
+
     async def test_optional_install_preserves_guard(self):
         from anti_nuke import setup_anti_nuke
         guard = setup_anti_nuke(self.bot, backup_user_id=USER)
@@ -52,6 +72,8 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("RSGY.Control", "ERROR") as logs:
                 rc.install(*args)
             self.assertNotIn(CONFIG.key, str(logs.output))
+            self.assertIn("ORIGIN が未設定", logs.output[0])
+            self.assertIn("GUILD_ID が未設定", logs.output[0])
             self.assertIsNone(self.bot.tree.get_command("rsgy"))
         cfg = dict(ORIGIN=CONFIG.origin, GUILD_ID=str(GUILD), BRIDGE_KEY=CONFIG.key)
         with patch.dict(os.environ, cfg, clear=True), patch.object(rc.tasks.Loop, "start"):
