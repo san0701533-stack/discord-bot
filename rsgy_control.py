@@ -74,7 +74,6 @@ def order_report(orders, archive, sale_record, is_staff, now=None):
     """Bot-wide accounting, like /売上. Only the counters leave the bot."""
     jst = timezone(timedelta(hours=9))
     today = (now or datetime.now(jst)).astimezone(jst).date()
-    statuses = {"payment_select", "submitted", "reported", "link_sent", "received", "paid", "done"}
 
     def bucket():
         return dict(requests=0, paid=0, yen=0, unknown=0)
@@ -95,31 +94,28 @@ def order_report(orders, archive, sale_record, is_staff, now=None):
         if (today - day).days < 62:
             yield group.setdefault(day.isoformat(), bucket())
 
-    def count(category, owner, submitted, sale):
-        if category not in groups or is_staff(owner):
+    def count(category, owner, sale):
+        if not sale or category not in groups or is_staff(owner):
             return
-        group = groups[category]
-        for row in targets(group, submitted):
+        amount = sale.get("amount")
+        for row in targets(groups[category], sale.get("paid_at")):
+            # Both wire keys describe the same paid order, including its JST period.
             row["requests"] += 1
-        if sale:
-            amount = sale.get("amount")
-            for row in targets(group, sale.get("paid_at")):
-                row["paid"] += 1
-                if type(amount) is int and amount >= 0:
-                    row["yen"] += amount
-                else:
-                    row["unknown"] += 1
+            row["paid"] += 1
+            if type(amount) is int and amount >= 0:
+                row["yen"] += amount
+            else:
+                row["unknown"] += 1
 
     # A live record supersedes its archive entry even after cancellation.
     for order_id, record in archive.items():
         if order_id not in orders and not record.get("test_order"):
-            count(record.get("category"), record.get("owner_id"), record.get("submitted_at"), record)
+            count(record.get("category"), record.get("owner_id"), record)
     for entry in orders.values():
         state = entry.get("state") or {}
         category = (state.get("answers") or {}).get("category")
-        if not state.get("test_order") and category in groups and state.get("status") in statuses:
-            count(category, state.get("owner_id"), (state.get("meta") or {}).get("submitted_at"),
-                  sale_record(state))
+        if not state.get("test_order") and category in groups and state.get("status") in ("paid", "done"):
+            count(category, state.get("owner_id"), sale_record(state))
     return {"date": today.isoformat(), **groups}
 
 

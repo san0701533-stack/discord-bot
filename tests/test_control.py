@@ -239,7 +239,7 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report["boost"]["total"],dict(requests=1,paid=1,yen=200,unknown=0))
             self.assertEqual(report["cheat"]["total"],dict(requests=0,paid=0,yen=0,unknown=0))
 
-    def test_split_dates_archive_and_exclusions(self):
+    def test_paid_date_archive_and_exclusions(self):
         from datetime import datetime
         now = datetime.fromisoformat("2026-05-01T00:01:00+09:00")
         stamp = now.timestamp()
@@ -257,12 +257,28 @@ class ReportTests(unittest.IsolatedAsyncioTestCase):
                 return {"amount": 880 if state["status"] == "done" else None, "paid_at": stamp}
         report = rc.order_report(orders, archive, sale, lambda x: x==CHANNEL, now)
         self.assertEqual(report["date"], "2026-05-01")
-        self.assertEqual(report["boost"]["total"], dict(requests=3, paid=2, yen=1280, unknown=0))
-        self.assertEqual(report["boost"]["undated"]["requests"], 1)
-        self.assertEqual(report["boost"]["2026-04-30"]["requests"], 2)
-        self.assertEqual(report["boost"]["2026-05"]["yen"], 1280)
+        for period in ("total", "2026-05", "2026-05-01"):
+            self.assertEqual(report["boost"][period], dict(requests=2, paid=2, yen=1280, unknown=0))
+        self.assertEqual(report["boost"]["undated"]["requests"], 0)
+        self.assertNotIn("2026-04-30", report["boost"])
+        self.assertNotIn("2026-04", report["boost"])
         self.assertEqual(report["cheat"]["total"], dict(requests=1, paid=1, yen=0, unknown=1))
         self.assertNotIn(str(USER), str(report))
+
+    def test_one_request_only_after_confirmation(self):
+        state = {"owner_id": USER, "answers": {"category": "boost"}}
+        orders = {"one": {"state": state}}
+        sale = MagicMock(return_value={"amount": 900})
+        for status in ("draft", "payment_select", "submitted", "reported", "link_sent", "received",
+                       "paid", "done", "cancelled"):
+            with self.subTest(status=status):
+                state["status"] = status
+                sale.reset_mock()
+                report = rc.order_report(orders, {}, sale, lambda _: False)
+                n = int(status in ("paid", "done"))
+                self.assertEqual(sale.call_count, n)
+                for period in ("total", "undated"):
+                    self.assertEqual(report["boost"][period], dict(requests=n, paid=n, yen=900*n, unknown=0))
 
     async def test_report_requires_same_owner_and_is_throttled(self):
         guild = NS(id=GUILD, text_channels=[])
