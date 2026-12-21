@@ -211,5 +211,47 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         msg.delete.assert_awaited_once()
 
 
+class ReportTests(unittest.IsolatedAsyncioTestCase):
+    def test_split_dates_archive_and_exclusions(self):
+        from datetime import datetime
+        now = datetime.fromisoformat("2026-05-01T00:01:00+09:00")
+        stamp = now.timestamp()
+        def entry(status, category="boost", owner=USER):
+            return {"state": {"owner_id": owner, "status": status, "answers": {"category": category},
+                              "meta": {"submitted_at": stamp-120}}}
+
+        archive = {key: {"category": "boost", "amount": 400, "paid_at": stamp, "owner_id": USER}
+                   for key in ("cancel", "live", "archived")}
+        orders = {"live":entry("done"), "waiting":entry("payment_select"), "cancel":entry("cancelled"),
+                  "draft":entry("draft"), "staff":entry("paid", owner=CHANNEL), "unknown":entry("paid", "cheat"),
+                  "ignored":entry("paid", "middle")}
+        def sale(state):
+            if state["status"] in ("paid", "done"):
+                return {"amount": 880 if state["status"] == "done" else None, "paid_at": stamp}
+        report = rc.order_report(orders, archive, sale, lambda x: x==CHANNEL, now)
+        self.assertEqual(report["date"], "2026-05-01")
+        self.assertEqual(report["boost"]["total"], dict(requests=3, paid=2, yen=1280, unknown=0))
+        self.assertEqual(report["boost"]["undated"]["requests"], 1)
+        self.assertEqual(report["boost"]["2026-04-30"]["requests"], 2)
+        self.assertEqual(report["boost"]["2026-05"]["yen"], 1280)
+        self.assertEqual(report["cheat"]["total"], dict(requests=1, paid=1, yen=0, unknown=1))
+        self.assertNotIn(str(USER), str(report))
+
+    async def test_report_requires_same_owner_and_is_throttled(self):
+        guild = NS(id=GUILD, text_channels=[])
+        guard = NS(snapshots={}, is_enabled=lambda _: False)
+        report = MagicMock(return_value={"date":"2026-05-01"})
+        control = rc.Control(None, CONFIG, guard, None, None, None, report_owner=USER, report=report)
+        response = {"cfg": {}, "queue": [], "reportOwner": str(CHANNEL)}
+        control.call = AsyncMock(return_value=response)
+        await control.pulse(guild)
+        report.assert_not_called()
+        response["reportOwner"] = str(USER)
+        await control.pulse(guild)
+        await control.pulse(guild)
+        report.assert_called_once()
+        control.call.assert_any_await("order_report", owner=str(USER), report=report.return_value)
+
+
 if __name__ == "__main__":
     unittest.main()

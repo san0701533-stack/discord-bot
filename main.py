@@ -310,7 +310,12 @@ class SupportBot(commands.Bot):
         if os.environ.get("BRIDGE_KEY"):
             try:
                 import rsgy_control
-                rsgy_control.install(self, rsgy_guard, is_other_ticket, get_ticket_owner, ticket_is_open)
+                rsgy_control.install(
+                    self, rsgy_guard, is_other_ticket, get_ticket_owner, ticket_is_open,
+                    report_owner=COMMAND_OWNER_ID,
+                    report=lambda: rsgy_control.order_report(
+                        _load_order_store(), _load_sales_ledger(), sale_record, is_staff_user_id),
+                )
             except Exception as exc:
                 logger.error("RSGY Control disabled (%s)", type(exc).__name__)
         try:
@@ -1261,6 +1266,7 @@ def sale_record(state):
     return {
         "owner_id": state.get("owner_id"), "category": category, "label": label,
         "amount": order_amount(state), "base": order_base_amount(state), "paid_at": _paid_at(state),
+        "submitted_at": (state.get("meta") or {}).get("submitted_at"),
         # bsre 本体代（導入代とは別。注文の金額・2割には入れない）
         "body": (body.get("amount") or 0) if body.get("status") == "paid" else 0,
     }

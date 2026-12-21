@@ -6,6 +6,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -69,8 +70,62 @@ class BridgeError(Exception):
     pass
 
 
+def order_report(orders, archive, sale_record, is_staff, now=None):
+    """Bot-wide accounting, like /売上. Only the counters leave the bot."""
+    jst = timezone(timedelta(hours=9))
+    today = (now or datetime.now(jst)).astimezone(jst).date()
+    statuses = {"payment_select", "submitted", "reported", "link_sent", "received", "paid", "done"}
+
+    def bucket():
+        return dict(requests=0, paid=0, yen=0, unknown=0)
+
+    groups = {key: {"total": bucket(), "undated": bucket()} for key in ("boost", "cheat")}
+
+    def targets(group, stamp):
+        yield group["total"]
+        try:
+            day = datetime.fromtimestamp(stamp, jst).date() if stamp else None
+        except (OSError, OverflowError, TypeError, ValueError):
+            day = None
+        if not day or day > today:
+            yield group["undated"]
+            return
+        if (today.year - day.year) * 12 + today.month - day.month < 12:
+            yield group.setdefault(day.isoformat()[:7], bucket())
+        if (today - day).days < 62:
+            yield group.setdefault(day.isoformat(), bucket())
+
+    def count(category, owner, submitted, sale):
+        if category not in groups or is_staff(owner):
+            return
+        group = groups[category]
+        for row in targets(group, submitted):
+            row["requests"] += 1
+        if sale:
+            amount = sale.get("amount")
+            for row in targets(group, sale.get("paid_at")):
+                row["paid"] += 1
+                if type(amount) is int and amount >= 0:
+                    row["yen"] += amount
+                else:
+                    row["unknown"] += 1
+
+    # A live record supersedes its archive entry even after cancellation.
+    for order_id, record in archive.items():
+        if order_id not in orders:
+            count(record.get("category"), record.get("owner_id"), record.get("submitted_at"), record)
+    for entry in orders.values():
+        state = entry.get("state") or {}
+        category = (state.get("answers") or {}).get("category")
+        if category in groups and state.get("status") in statuses:
+            count(category, state.get("owner_id"), (state.get("meta") or {}).get("submitted_at"),
+                  sale_record(state))
+    return {"date": today.isoformat(), **groups}
+
+
 class Control:
-    def __init__(self, bot, config, guard, is_other_ticket, get_ticket_owner, ticket_is_open):
+    def __init__(self, bot, config, guard, is_other_ticket, get_ticket_owner, ticket_is_open,
+                 *, report_owner=None, report=None):
         self.bot = bot
         self.config = config
         self.guard = guard
@@ -78,6 +133,9 @@ class Control:
         self.get_ticket_owner = get_ticket_owner
         self.ticket_is_open = ticket_is_open
         self.snapshot_due = 0
+        self.report_owner = str(report_owner) if report_owner else None
+        self.report = report
+        self.report_due = 0
         self.cfg = {}
         self.last_pulse = None
         self.alerts = deque(maxlen=200)
@@ -165,6 +223,12 @@ class Control:
                 await self.call("nack", id=item["id"])
             else:
                 await self.call("ack", id=item["id"])
+        if self.report and self.report_owner and now >= self.report_due and result.get("reportOwner") == self.report_owner:
+            self.report_due = now + 60
+            try:
+                await self.call("order_report", owner=self.report_owner, report=self.report())
+            except Exception as exc:
+                log.warning("RSGY 集計の同期に失敗しました (%s)", type(exc).__name__)
 
     @tasks.loop(seconds=POLL_SECONDS)
     async def poll(self):
@@ -293,7 +357,7 @@ class Control:
         self.poll.start()
 
 
-def install(bot, guard, is_other_ticket, get_ticket_owner, ticket_is_open):
+def install(bot, guard, is_other_ticket, get_ticket_owner, ticket_is_open, *, report_owner=None, report=None):
     if not os.getenv("BRIDGE_KEY"):
         return
     try:
@@ -301,4 +365,5 @@ def install(bot, guard, is_other_ticket, get_ticket_owner, ticket_is_open):
     except SettingsError as exc:
         log.error("RSGY Control disabled. Bot側の設定を確認してください。%s", exc)
         return
-    Control(bot, config, guard, is_other_ticket, get_ticket_owner, ticket_is_open).register()
+    Control(bot, config, guard, is_other_ticket, get_ticket_owner, ticket_is_open,
+            report_owner=report_owner, report=report).register()
