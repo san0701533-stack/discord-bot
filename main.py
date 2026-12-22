@@ -4020,6 +4020,13 @@ async def bsre_forum():
             return forum
         channel = await private_channel(BSRE_DEVICE_CHANNEL_ID)
         if channel is None:
+            if not _bsre_forum_failed:
+                _bsre_forum_failed = True       # 知らせるのは、起動してから1回だけ
+                await _dm_body_staff(
+                    "⚠️ **bsre のお客様の名簿のフォーラムを作れませんでした**\n"
+                    f"チャンネル（`{BSRE_DEVICE_CHANNEL_ID}`）が見つかりません。Bot がそのサーバーに入っていて、"
+                    "そのチャンネルを見られるか確かめてから、Bot を再起動してください。"
+                )
             return None
         if isinstance(channel, discord.ForumChannel):
             forum = channel
