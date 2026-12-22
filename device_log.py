@@ -50,6 +50,29 @@ class DeviceLog:
         if self.on_save:
             self.on_save()
 
+    def user_ids(self):
+        """記録がある人・フォーラムに投稿がある人。"""
+        return {int(uid) for uid in (*self._users(), *self._data.get("posts", {})) if str(uid).isdigit()}
+
+    def post(self, user_id):
+        """フォーラムの、このお客様の投稿（{"thread": ID, "text": 今の概要, …}）。まだなら {}。"""
+        self._users()
+        return dict(self._data.get("posts", {}).get(str(user_id), {}))
+
+    def set_post(self, user_id, post):
+        self._users()
+        self._data.setdefault("posts", {})[str(user_id)] = post
+        self._save()
+
+    def forum_id(self):
+        self._users()
+        return self._data.get("forum")
+
+    def set_forum_id(self, forum_id):
+        self._users()
+        self._data["forum"] = forum_id
+        self._save()
+
     def history(self, user_id):
         """古い順。[{"at": 時刻, "device": 機種, "id": 端末の番号}, ...]"""
         return self._users().get(str(user_id), [])

@@ -174,6 +174,15 @@ async def owned_bsre(customer_id):
     return best, bool(mine)
 
 
+async def newest_bsre(customer_id):
+    """そのお客様の bsre のうち、今使えるもの（なければ、いちばん新しい期限切れのもの）。買ったことがなければ None。"""
+    products = (await _call("GET", f"/customers/{customer_id}/products")).get("products") or []
+    mine = [p for p in products
+            if str(((p.get("item") or {}).get("name")) or "").upper() == BSRE_NAME and p.get("id")]
+    return max(mine, key=lambda p: (bool(p.get("is_active")), bool(p.get("is_active")) and not p.get("next_payment_at"),
+                                    str(p.get("next_payment_at") or p.get("last_paid_at") or "")), default=None)
+
+
 def activated_device(product_data):
     """そのプロダクトを今使えるようにしてある端末（{"name": "iPhone 15", "device_id": …}）。まだなら {}。"""
     for device in product_data.get("devices") or []:

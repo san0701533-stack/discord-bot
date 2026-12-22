@@ -47,6 +47,14 @@ class DeviceLogTests(unittest.TestCase):
         self.assertEqual(self.saved, 1)
         self.assertEqual(DeviceLog(self.path).models(1), ["iPhone 17"])
 
+    def test_posts_and_forum_are_kept(self):
+        self.assertEqual(self.log.post(1), {})
+        self.log.set_post(1, {"thread": 10})
+        self.log.set_forum_id(99)
+        self.log.record(2, "iPhone 17", "a", now=NOW)
+        again = DeviceLog(self.path)
+        self.assertEqual((again.post(1), again.forum_id(), again.user_ids()), ({"thread": 10}, 99, {1, 2}))
+
 
 if __name__ == "__main__":
     unittest.main()

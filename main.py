@@ -3560,6 +3560,7 @@ async def _regear_buy(interaction, state, channel):
     auto.pop("before", None)
     update_order(state)
     logger.info("REGeared で bsre を買いました: #%s product=%s", order_id, auto["product_id"])
+    asyncio.create_task(_update_bsre_post_quietly(state["owner_id"]))     # 名簿に出す（延長なら期限を直す）
     try:
         await interaction.message.edit(view=_body_owner_view(order_id, body))
     except (discord.HTTPException, AttributeError) as error:
@@ -3900,42 +3901,250 @@ async def handle_recode(interaction):
     await _recode_finish_orders(user.id, product["id"], code, device)
 
 
-# ---- bsre を使えるようにした端末のお知らせ（貸し借り・転売に気づくため。別サーバーのチャンネル）----
+# ---- bsre のお客様の名簿（別サーバーのフォーラム。貸し借り・転売に気づくためと、期限を見るため）----
+# お客様ごとに投稿が1つ。題名＝名前、はじめのメッセージ（概要）＝期限・端末・注文など（Bot が書き換え続ける）、
+# その下＝コードを送るたびのお知らせ。タグで、使えます／もうすぐ期限／期限切れ などを絞り込める。
 BSRE_DEVICE_CHANNEL_ID = _parse_int_env("BSRE_DEVICE_CHANNEL_ID") or 1584889382001975406
+BSRE_FORUM_NAME = "bsre-お客様"
+BSRE_FORUM_TOPIC = "bsre 本体を買ったお客様の一覧です。Bot が自動で書き換えます"     # Bot がこのフォーラムを見分ける印でもある
+BSRE_SOON_DAYS = 3                      # 期限まで、この日数を切ったら「もうすぐ期限」
+BSRE_POST_INTERVAL = 6 * 60 * 60        # 名簿を見直す間隔（期限切れ・更新・名前の変更）
+BSRE_POST_STATUS = {                    # 状態: (タグの名前, 絵文字, 概要の見出し)
+    "ok": ("使えます", "🟢", "使えます"),
+    "soon": ("もうすぐ期限", "🟡", "もうすぐ期限です"),
+    "end": ("期限切れ", "🔴", "期限が切れています"),
+    "setup": ("導入中", "🔵", "導入中（まだコードが届いていません）"),
+}
+BSRE_WARN_TAG = ("転売かも", "⚠️")
 
 
-def bsre_device_report(user_id, name, device, device_id, before, until, now=None):
-    """(本文, あやしいか)。記録（device_log）に残したあとで呼ぶ。IPは入れない（送るとき、情報用サーバーのときだけ足す）。"""
+def _bsre_tag_names():
+    return [(name, emoji) for name, emoji, _ in BSRE_POST_STATUS.values()] + [BSRE_WARN_TAG]
+
+
+def _bsre_counts_text(user_id, now=None):
+    day = device_log_module.DAY
+    return (f"**コードを送った回数**：7日で {device_log.codes_since(user_id, 7 * day, now)}回"
+            f"・30日で {device_log.codes_since(user_id, 30 * day, now)}回\n"
+            f"**機種が変わった回数**：30日で {device_log.model_changes_since(user_id, 30 * day, now)}回")
+
+
+def bsre_status(user_id, product, now=None):
+    """名簿の状態（BSRE_POST_STATUS のキー）。"""
+    until = _iso_to_ts(product.get("next_payment_at"))
+    now = now or time.time()
+    if not product.get("is_active") or (until and until <= now):
+        return "end"
+    if not device_log.history(user_id) and not regear_api.activated_device(product):
+        return "setup"
+    return "soon" if until and until - now < BSRE_SOON_DAYS * device_log_module.DAY else "ok"
+
+
+def bsre_overview(user_id, product, status, *, private=False, now=None):
+    """投稿のはじめに出す「概要」。IP・認証の記録は、りなだけの情報用サーバーのとき（private）だけ入れる。"""
+    _, emoji, title = BSRE_POST_STATUS[status]
+    until = _iso_to_ts(product.get("next_payment_at"))
+    paid = _iso_to_ts(product.get("last_paid_at"))
+    first = _iso_to_ts(product.get("first_purchased_at"))
     history = device_log.history(user_id)
-    if not before:
-        head = f"## 🆕 はじめての端末：{device}"
-    elif before != device:
-        head = f"## 📱 機種が変わりました\n# {before} → {device}"
-    else:
-        head = f"## 🔁 コードの送り直し（同じ機種）：{device}"
-    warnings = device_log.warnings(user_id, device_id, now)
-    lines = [head, f"**お客様**：<@{user_id}>　{name}（ID: `{user_id}`）"]
+    current = history[-1] if history else None
+    lines = [f"## {emoji} {title}",
+             f"# ⏳ 期限：<t:{until}:D>（<t:{until}:R>）" if until else "# ⏳ 期限：なし（ずっと使えます）" if status != "end" else "# ⏳ 期限：切れています",
+             f"**お客様**：<@{user_id}>（ID: `{user_id}`）"]
+    if first:
+        lines.append(f"**はじめて買った日**：<t:{first}:D>" + (f"　**最後に払った日**：<t:{paid}:D>" if paid and paid - first > 3600 else ""))
+    warnings = device_log.warnings(user_id, (current or {}).get("id"), now)
     if warnings:
         lines += ["### ⚠️ 貸し借り・転売かもしれません"] + [f"・{w}" for w in warnings]
-    lines.append(f"**使った機種（全部）**：{'、'.join(device_log.models(user_id))}")
-    lines.append(f"**コードを送った回数**：7日で {device_log.codes_since(user_id, 7 * device_log_module.DAY, now)}回"
-                 f"・30日で {device_log.codes_since(user_id, 30 * device_log_module.DAY, now)}回"
-                 f"　**機種が変わった回数**：30日で {device_log.model_changes_since(user_id, 30 * device_log_module.DAY, now)}回")
+    lines.append("### 📱 端末")
+    if current:
+        lines += [f"**今の端末**：{current['device']}（<t:{int(current['at'])}:D> から）",
+                  f"**使った機種（全部）**：{'、'.join(device_log.models(user_id))}", _bsre_counts_text(user_id, now)]
+    else:
+        name = regear_api.activated_device(product).get("name")
+        since = _iso_to_ts(product.get("last_activated_at"))
+        lines.append(f"**今の端末**：{name}" + (f"（<t:{since}:D> から）" if since else "") if name else "まだ使えるようにしていません")
+    orders = sorted((e for e in _load_order_store().values()
+                     if (e.get("state") or {}).get("owner_id") == user_id
+                     and (((e["state"].get("meta") or {}).get("body") or {}).get("auto") or {}).get("product_id")),
+                    key=lambda e: e.get("updated", 0), reverse=True)
+    if orders:
+        lines.append("### 🧾 注文")
+        for entry in orders[:3]:
+            ticket = bot.get_channel(entry.get("channel_id") or 0)
+            where = (f"https://discord.com/channels/{ticket.guild.id}/{ticket.id}" if ticket is not None
+                     else "チケットはもう消されています")
+            lines.append(f"・#{entry['state']['order_id']}　{where}")
+        udids = list(dict.fromkeys(e["state"]["meta"].get("udid") for e in orders if e["state"]["meta"].get("udid")))
+        if udids:
+            lines.append("**UDID**：" + "、".join(f"`{u}`" for u in udids[:3]))
+    if private:
+        lines += ["### 🌐 サーバーの認証をしたとき", member_info_text(user_id)]
+    return "\n".join(lines)[:2000]
+
+
+def bsre_device_event(user_id, device, device_id, before, *, full_name=None, now=None):
+    """コードを送って使えるようになったときのお知らせ。(本文, あやしいか)。記録（device_log）に残したあとで呼ぶ。
+    full_name は、投稿の中ではないところ（ふつうのチャンネル・DM）に出すときのお客様の名前。"""
+    if not before:
+        lines = [f"## 🆕 はじめての端末：{device}"]
+    elif before != device:
+        lines = ["## 📱 機種が変わりました", f"# {before} → {device}"]
+    else:
+        lines = [f"## 🔁 コードの送り直し（同じ機種）：{device}"]
+    if full_name:
+        lines.append(f"**お客様**：<@{user_id}>　{full_name}（ID: `{user_id}`）")
+    warnings = device_log.warnings(user_id, device_id, now)
+    if warnings:
+        lines += ["### ⚠️ 貸し借り・転売かもしれません"] + [f"・{w}" for w in warnings]
+    history = device_log.history(user_id)
     if len(history) >= 2:
         lines.append(f"**前の端末**：{history[-2]['device']}（<t:{int(history[-2]['at'])}:f>）")
-    if until:
-        lines.append(f"**bsre の期限**：<t:{until}:D>")
-    udids = list(dict.fromkeys(
-        (e["state"].get("meta") or {}).get("udid") for e in _load_order_store().values()
-        if (e.get("state") or {}).get("owner_id") == user_id and (e["state"].get("meta") or {}).get("udid")))
-    if udids:
-        lines.append("**注文のときのUDID**：" + "、".join(f"`{u}`" for u in udids[:3]))
-    lines.append(f"-# 端末の番号：`{device_id or '不明'}`（同じiPhoneでも、アプリを入れ直すと変わることがあります）")
+    lines += [_bsre_counts_text(user_id, now),
+              f"-# 端末の番号：`{device_id or '不明'}`（同じiPhoneでも、アプリを入れ直すと変わることがあります）"]
     return "\n".join(lines), bool(warnings)
 
 
+_bsre_forum_failed = False       # フォーラムを作れなかったら、再起動するまで作り直そうとしない
+_bsre_forum_lock = asyncio.Lock()
+
+
+async def bsre_forum():
+    """名簿のフォーラム。BSRE_DEVICE_CHANNEL_ID がフォーラムならそれ、ふつうのチャンネルなら同じ場所に Bot が作る
+    （Discord では、ふつうのチャンネルをフォーラムに変えられないため）。使えなければ None。"""
+    global _bsre_forum_failed
+    async with _bsre_forum_lock:
+        saved = device_log.forum_id()
+        forum = bot.get_channel(saved) if saved else None
+        if isinstance(forum, discord.ForumChannel):
+            return forum
+        channel = await private_channel(BSRE_DEVICE_CHANNEL_ID)
+        if channel is None:
+            return None
+        if isinstance(channel, discord.ForumChannel):
+            forum = channel
+        else:
+            forum = next((f for f in channel.guild.forums if (f.topic or "").startswith(BSRE_FORUM_TOPIC)), None)
+        tags = [discord.ForumTag(name=name, emoji=emoji) for name, emoji in _bsre_tag_names()]
+        try:
+            if forum is None:
+                if _bsre_forum_failed:
+                    return None
+                # 見える人は、今のチャンネルと同じにする
+                forum = await channel.guild.create_forum(
+                    BSRE_FORUM_NAME, topic=BSRE_FORUM_TOPIC, category=channel.category, overwrites=channel.overwrites,
+                    available_tags=tags, reason="bsre のお客様の名簿",
+                )
+                await _dm_body_staff(f"📋 bsre のお客様の名簿のフォーラムを作りました：{forum.mention}\n"
+                                     f"-# 前の <#{channel.id}> は、もう使わないので消しても大丈夫です")
+            else:
+                have = {t.name for t in forum.available_tags}
+                missing = [t for t in tags if t.name not in have]
+                if missing and len(have) + len(missing) <= 20:
+                    forum = await forum.edit(available_tags=[*forum.available_tags, *missing]) or forum
+        except discord.HTTPException as error:
+            log_http_error("bsre の名簿のフォーラムの用意", error)
+            if forum is None:
+                _bsre_forum_failed = True
+                await _dm_body_staff(
+                    "⚠️ **bsre のお客様の名簿のフォーラムを作れませんでした**\n"
+                    "そのサーバーで、Bot に「チャンネルの管理」の権限があるか、サーバーの設定で「コミュニティ」がオンか見てください。\n"
+                    f"直したら Bot を再起動してください。それまでは、今までどおり <#{channel.id}> に出します"
+                )
+                return None
+        device_log.set_forum_id(forum.id)
+        return forum
+
+
+async def update_bsre_post(user_id):
+    """このお客様の投稿を、今の期限・端末に合わせる（なければ作る）。投稿（スレッド）を返す。"""
+    if not regear_api.enabled():
+        return None
+    forum = await bsre_forum()
+    if forum is None:
+        return None
+    async with order_locks[f"bsrepost:{user_id}"]:
+        customer = await regear_api.find_customer(user_id)
+        found = await regear_api.newest_bsre(customer["id"]) if customer else None
+        if found is None:
+            return None
+        product = {**found, **await regear_api.product(customer["id"], found["id"])} if found.get("is_active") else found
+        status = bsre_status(user_id, product)
+        text = bsre_overview(user_id, product, status, private=is_private_guild(forum.guild))
+        names = [BSRE_POST_STATUS[status][0]] + ([BSRE_WARN_TAG[0]] if "### ⚠️" in text else [])
+        tags = [t for t in forum.available_tags if t.name in names]
+        post = device_log.post(user_id)
+        thread = None
+        if post.get("thread"):
+            thread = forum.guild.get_thread(post["thread"])
+            if thread is None:
+                try:
+                    thread = await bot.fetch_channel(post["thread"])
+                except discord.NotFound:
+                    thread = None           # 消されていた：作り直す
+        name = await _owner_name(user_id, None)
+        if name == str(user_id) and post.get("name"):
+            name = post["name"]             # 名前を取れなかっただけなら、前の名前のまま
+        if thread is None:
+            made = await forum.create_thread(name=name[:100], content=text, applied_tags=tags,
+                                             allowed_mentions=discord.AllowedMentions.none())
+            device_log.set_post(user_id, {"thread": made.thread.id, "text": text, "name": name, "tags": names})
+            return made.thread
+        renamed = post.get("name") != name or post.get("tags") != names
+        if renamed or post.get("text") != text:
+            if thread.archived or renamed:  # しばらく動きがなくて閉じた投稿は、開かないと書き換えられない
+                await thread.edit(archived=False, name=name[:100], applied_tags=tags)
+            if post.get("text") != text:
+                await thread.get_partial_message(thread.id).edit(
+                    content=text, allowed_mentions=discord.AllowedMentions.none())
+            device_log.set_post(user_id, {"thread": thread.id, "text": text, "name": name, "tags": names})
+        return thread
+
+
+async def _update_bsre_post_quietly(user_id):
+    """update_bsre_post の、失敗してもログだけにするもの（買うとき・使えるようにするときの流れを止めない）。"""
+    try:
+        return await update_bsre_post(user_id)
+    except regear_api.RegearError as error:
+        logger.warning("bsre の名簿: REGeared を見られませんでした %s %s", user_id, error)
+    except discord.HTTPException as error:
+        log_http_error("bsre の名簿の更新", error)
+    except Exception as error:
+        log_unexpected_error("bsre の名簿の更新", error)
+    return None
+
+
+def bsre_customer_ids():
+    """名簿に出す人（Bot が REGeared で bsre を買った注文がある人と、前に名簿に出した人）。"""
+    ids = device_log.user_ids()
+    for entry in _load_order_store().values():
+        state = entry.get("state") or {}
+        if (((state.get("meta") or {}).get("body") or {}).get("auto") or {}).get("product_id"):
+            ids.add(state.get("owner_id"))
+    return sorted(i for i in ids if i)
+
+
+_bsre_posts_task = None
+
+
+@bot.listen("on_ready")
+async def start_bsre_posts():
+    global _bsre_posts_task
+    if regear_api.enabled() and (_bsre_posts_task is None or _bsre_posts_task.done()):
+        _bsre_posts_task = asyncio.create_task(_bsre_posts_loop())
+
+
+async def _bsre_posts_loop():
+    """起動したときと6時間ごとに、名簿を全員分見直す（期限切れ・延長・名前の変更に合わせる）。"""
+    while not bot.is_closed():
+        for user_id in bsre_customer_ids():
+            await _update_bsre_post_quietly(user_id)
+            await asyncio.sleep(2)
+        await asyncio.sleep(BSRE_POST_INTERVAL)
+
+
 async def _report_bsre_device(user_id, result, current):
-    """使えるようにした端末を記録して、専用のチャンネルに知らせる。失敗しても、お客様のほうには影響させない。"""
+    """使えるようにした端末を記録して、名簿に知らせる。失敗しても、お客様のほうには影響させない。"""
     try:
         new = result.get("device") or {}
         device, device_id = new.get("name") or "?", new.get("id")
@@ -3944,19 +4153,22 @@ async def _report_bsre_device(user_id, result, current):
         before = old.get("name") or (history[-1]["device"] if history else None)
         device_log.record(user_id, device, device_id, before=old.get("name"), before_id=old.get("device_id"),
                           before_at=_iso_to_ts((current or {}).get("last_activated_at")))
-        text, warned = bsre_device_report(user_id, await _owner_name(user_id, None), device, device_id, before,
-                                          _iso_to_ts((current or {}).get("next_payment_at")))
-        channel = await private_channel(BSRE_DEVICE_CHANNEL_ID)
-        if channel is not None:
-            extra = "\n**認証したときの記録**\n" + member_info_text(user_id) if is_private_guild(channel.guild) else ""
-            view = _layout(_text((text + extra)[:3900]), accent=0xC0392B if warned else COLOR_CHAMPAGNE)
+        place = await _update_bsre_post_quietly(user_id)
+        name = None
+        if place is None:                               # 名簿が使えないときは、ふつうのチャンネルに出す
+            name = await _owner_name(user_id, None)
+            place = await private_channel(BSRE_DEVICE_CHANNEL_ID)
+        text, warned = bsre_device_event(user_id, device, device_id, before, full_name=name)
+        if place is not None and hasattr(place, "send"):
             try:
-                await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
+                await place.send(view=_layout(_text(text[:3900]), accent=0xC0392B if warned else COLOR_CHAMPAGNE),
+                                 allowed_mentions=discord.AllowedMentions.none())
                 return
             except discord.HTTPException as error:
                 log_http_error("bsre の端末のお知らせ", error)
-        if warned or (before and before != device):     # チャンネルに出せないときは、大事なものだけDMで知らせる
-            await _dm_body_staff(text[:1800] + f"\n-# <#{BSRE_DEVICE_CHANNEL_ID}> に出せなかったので、ここに送りました")
+        if warned or (before and before != device):     # どこにも出せないときは、大事なものだけDMで知らせる
+            text, _ = bsre_device_event(user_id, device, device_id, before, full_name=name or str(user_id))
+            await _dm_body_staff(text[:1800] + "\n-# 名簿に出せなかったので、ここに送りました")
     except Exception as error:
         log_unexpected_error("bsre の端末のお知らせ", error)
 
