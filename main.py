@@ -3383,7 +3383,7 @@ async def _finish_bsre(state, channel):
     update_order(state)
     logger.info("bsre を使えるようにした: #%s", state["order_id"])
     recode = recode_channel(getattr(channel, "guild", None))
-    again = f"-# アプリを入れ直して、また「ログイン失敗」と出たときは、{recode.mention} からコードを送ってください\n" if recode else ""
+    again = f"-# 何かしらの問題で、また「ログイン失敗」と出たときは、{recode.mention} からコードを送ってください\n" if recode else ""
     if channel is not None:
         await post_guide(channel, state)
     await _ticket_send(
