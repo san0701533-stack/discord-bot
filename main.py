@@ -3234,8 +3234,8 @@ async def handle_body_pay_action(interaction, state, what, submitted):
         )
 
 
-def build_activation_modal():
-    modal = discord.ui.Modal(title="アクティベーションコードを送る", custom_id="ord:actm", timeout=600)
+def build_activation_modal(custom_id="ord:actm"):
+    modal = discord.ui.Modal(title="アクティベーションコードを送る", custom_id=custom_id, timeout=600)
     modal.add_item(discord.ui.TextInput(
         label="アプリの「コピー」で写したもの（そのまま貼り付け）", custom_id="code",
         placeholder="ここを長押しして「ペースト」を押します", required=True, max_length=300,
@@ -3382,6 +3382,8 @@ async def _finish_bsre(state, channel):
         guide["finished"] = True
     update_order(state)
     logger.info("bsre を使えるようにした: #%s", state["order_id"])
+    recode = recode_channel(getattr(channel, "guild", None))
+    again = f"-# アプリを入れ直して、また「ログイン失敗」と出たときは、{recode.mention} からコードを送ってください\n" if recode else ""
     if channel is not None:
         await post_guide(channel, state)
     await _ticket_send(
@@ -3389,6 +3391,7 @@ async def _finish_bsre(state, channel):
         f"🎉 <@{state['owner_id']}> さん、**bsre が使えるようになりました！**\n"
         "bsre のアプリを開いて、使えるか確かめてください。\n\n"
         "**これで導入は全部おわりです。お疲れさまでした！**\n"
+        f"{again}"
         "-# うまく使えないときは、このチケットにそのまま書き込んでください。スタッフがお答えします\n"
         "-# 新しいバージョンや BAN の注意などのお知らせは、これから DM（お客様だけに届くメッセージ）で届きます",
         allowed_mentions=PANEL_MENTIONS,
@@ -3711,6 +3714,232 @@ async def _regear_activate(interaction, state, code):
     if not sent:
         await safe_send(channel, f"🔑 コード：`{code}`　<@{PAYPAY_CHEAT_USER_ID}> 使えるようにしてください。",
                         allowed_mentions=STAFF_NOTIFY_MENTIONS)
+
+
+# ---- bsre のコードを送る専用チャンネル（/貼る bsreコード）----
+# bsre を入れ直すと、またコードが必要になる。お客様が「コードを送る」にアプリの「コピー」で写したものを貼り付けると、
+# Bot がその人の bsre（こちらで買ったもの・期限内）を REGeared で確かめて、その場で使えるようにする（スタッフは何もしない）。
+RECODE_PREFIX = "rcode:"
+RECODE_CHANNEL_NAME = "【🔑】bsreコード"
+RECODE_TOPIC = "bsre を入れ直して「ログイン失敗」と出たときに、コードを送るチャンネルです"   # Bot がこのチャンネルを見分ける印でもある
+RECODE_IMAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "bsre_guide", "17.jpg")
+RECODE_IMAGE_NAME = "bsre_code.jpg"
+
+
+def recode_channel(guild):
+    """コードを送る専用チャンネル（まだ作っていなければ None）。名前や場所を変えても、トピックで見つける。"""
+    return next((c for c in getattr(guild, "text_channels", []) if (c.topic or "").startswith(RECODE_TOPIC)), None)
+
+
+def recode_files():
+    return [discord.File(RECODE_IMAGE_PATH, filename=RECODE_IMAGE_NAME)] if os.path.exists(RECODE_IMAGE_PATH) else []
+
+
+def render_recode_panel():
+    image = None
+    if os.path.exists(RECODE_IMAGE_PATH):
+        image = discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{RECODE_IMAGE_NAME}"))
+    return _layout(
+        _head(
+            "-# R S G Y　　/　　B S R E",
+            "# 🔑 bsre のコードを送る",
+            "bsre を入れ直すと、「**ログイン失敗**」と出て、もう一度コードが必要になります。\n"
+            "ここから送ると、**すぐに自動で**使えるようになります。",
+        ),
+        _sep(),
+        _text(
+            "① bsre のアプリを開きます\n"
+            "② 「**ログイン失敗**」と出たら、右の **コピー** を押します（写真で赤く光っているところ）\n"
+            "③ この下の **コードを送る** を押します\n"
+            "④ 出てきた、文字を入れるところを長押しして **ペースト** を押し、送ります\n"
+            "「使えるようになりました」と出たら、bsre を一度閉じて、開き直してください。"
+        ),
+        image,
+        _row(_btn("コードを送る", f"{RECODE_PREFIX}open", style=discord.ButtonStyle.primary, emoji="🔑")),
+        _sep(),
+        _text(
+            "-# 使えるのは、RSGY で bsre 本体を買った方の、期限が切れていない bsre だけです\n"
+            "-# 使えるiPhoneは1台です。別のiPhoneのコードを送ると、前のiPhoneでは使えなくなります\n"
+            "-# コードはアプリを開き直すと変わることがあります。コピーしたら、すぐに送ってください\n"
+            "-# 返事はあなたにしか見えません"
+        ),
+    )
+
+
+async def _create_recode_channel(guild, category):
+    """「bsre購入者」のロールの人とスタッフだけに見えて、お客様は書き込めないチャンネルを作る。
+    （書き込めると、コードのリンク（t.me）を貼った人が禁止リンクでタイムアウトになってしまう）"""
+    role = await ensure_bsre_buyer_role(guild)
+    if role is None:
+        return None
+    staff_perms = dict(view_channel=True, send_messages=True, read_message_history=True)
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False, send_messages=False),
+        role: discord.PermissionOverwrite(
+            view_channel=True, read_message_history=True, send_messages=False, add_reactions=False,
+            create_public_threads=False, create_private_threads=False, send_messages_in_threads=False,
+        ),
+        guild.me: discord.PermissionOverwrite(**staff_perms, manage_channels=True),
+    }
+    for role_id in STAFF_ROLES:
+        staff_role = guild.get_role(role_id)
+        if staff_role:
+            overwrites[staff_role] = discord.PermissionOverwrite(**staff_perms)
+    for target in await ticket_extra_access_targets(guild):
+        overwrites.setdefault(target, discord.PermissionOverwrite(**staff_perms))
+    return await guild.create_text_channel(
+        name=RECODE_CHANNEL_NAME, category=category, overwrites=overwrites, topic=RECODE_TOPIC,
+        reason="bsre のコードを送る専用チャンネル（/貼る bsreコード）",
+    )
+
+
+async def recode_command(interaction: discord.Interaction):
+    """/貼る bsreコード：コードを送る専用チャンネルに案内を出す（チャンネルがなければ作る。前の案内は消す）。"""
+    guild = interaction.guild
+    if is_private_guild(guild):
+        return "本サーバーで打ってください。"
+    channel = recode_channel(guild)
+    created = channel is None
+    if created:
+        channel = await _create_recode_channel(guild, getattr(interaction.channel, "category", None))
+        if channel is None:
+            return f"「{BSRE_BUYER_ROLE_NAME}」のロールを用意できなかったので、チャンネルを作れませんでした。Bot に「ロールの管理」の権限があるか見てください。"
+    old = [] if created else [
+        m async for m in channel.history(limit=50)
+        if m.author.id == bot.user.id and any(
+            getattr(c, "custom_id", None) == f"{RECODE_PREFIX}open"
+            for c in _walk_components(getattr(m, "components", None))
+        )
+    ]
+    await channel.send(view=render_recode_panel(), files=recode_files())
+    for m in old:
+        try:
+            await m.delete()
+        except discord.HTTPException as error:
+            log_http_error("前の bsreコード の案内の削除", error)
+    note = "" if regear_api.enabled() else "\n⚠️ REGeared のキー（`REGEAR_API_KEY`）が入っていないので、まだ動きません。"
+    if created:
+        return (f"{channel.mention} を作って、案内を出しました。見えるのは「{BSRE_BUYER_ROLE_NAME}」のロールの人とスタッフだけです。\n"
+                f"-# 名前と場所は変えても大丈夫です（トピックの文は消さないでください。Bot がそれで見分けています）{note}")
+    return f"{channel.mention} の案内を出し直しました。{note}"
+
+
+@bot.listen("on_interaction")
+async def on_recode_interaction(interaction):
+    if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
+        return
+    custom_id = (interaction.data or {}).get("custom_id", "")
+    if not custom_id.startswith(RECODE_PREFIX):
+        return
+    try:
+        if custom_id == f"{RECODE_PREFIX}open":
+            await open_modal(interaction, build_activation_modal(f"{RECODE_PREFIX}m"))
+        elif custom_id == f"{RECODE_PREFIX}m":
+            await handle_recode(interaction)
+    except discord.HTTPException as error:
+        log_http_error("bsreコード", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("bsreコード", error)
+        await _ephemeral(interaction, "エラーが発生しました。もう一度お試しください。")
+
+
+async def handle_recode(interaction):
+    """専用チャンネルで送られたコード：買った人か確かめて、その端末で使えるようにする。返事は本人にだけ見える。"""
+    user = interaction.user
+    code = parse_activation_code(modal_values(interaction.data).get("code"))
+    if not ACTIVATION_CODE_RE.match(code):
+        return await _ephemeral(
+            interaction,
+            "うまく読み取れませんでした。bsre のアプリの「**ログイン失敗**」の画面で **コピー** を押してから、"
+            "もう一度 **コードを送る** を押して、そのまま貼り付けてください。",
+        )
+    await _ack(interaction, ephemeral=True, thinking=True)
+    async with order_locks[f"recode:{user.id}"]:
+        # 買った人かは、押した人の Discord のユーザーIDで REGeared に聞く（ほかの人の bsre は使えない）
+        try:
+            customer = await regear_api.find_customer(user.id)
+            product, bought = await regear_api.owned_bsre(customer["id"]) if customer else (None, False)
+        except regear_api.RegearError as error:
+            return await _recode_failed(interaction, error)
+        if product is None:
+            logger.info("bsreコード: 使える bsre がない人 %s（買ったことが%s）", user.id, "ある" if bought else "ない")
+            return await _ephemeral(
+                interaction,
+                "bsre の期限が切れています。続けて使いたいときは、チケットを開いてお知らせください。" if bought else
+                "RSGY で bsre 本体を買った記録が見つかりませんでした。\n"
+                "-# 買ったはずのときや、別の Discord のアカウントで買ったときは、チケットを開いてお知らせください",
+            )
+        try:
+            before = regear_api.activated_device(await regear_api.product(customer["id"], product["id"]))
+        except regear_api.RegearError:
+            before = None       # 前の端末の名前は、りなに知らせるためだけに見る
+        result, error = await _regear_try_activate({"customer_id": customer["id"], "product_id": product["id"]}, code)
+        if result is None:
+            if error.code in ("device_not_found", "invalid_code", "invalid_request"):
+                return await _ephemeral(
+                    interaction,
+                    "そのコードが見つかりませんでした。コードが新しくなっているかもしれません。\n"
+                    "bsre のアプリを開き直して、「**ログイン失敗**」の画面で **コピー** を押してから、もう一度 **コードを送る** に貼り付けてください。",
+                )
+            return await _recode_failed(interaction, error)
+        device = (result.get("device") or {}).get("name") or "?"
+        logger.info("bsreコード: 使えるようにしました %s（%s）", user.id, device)
+        until = _iso_to_ts(product.get("next_payment_at"))
+        await _ephemeral(
+            interaction,
+            f"🎉 **bsre が使えるようになりました！**（{device}）\n"
+            "bsre のアプリを一度閉じて、開き直してください。"
+            + (f"\n-# 使えるのは <t:{until}:D> までです" if until else ""),
+        )
+    if before and before != device:     # 貸し借りに気づけるように、機種が変わったときだけ知らせる
+        await _dm_body_staff(
+            f"📱 **bsre の端末が、別の機種に変わりました**：{before} → {device}\n"
+            f"お客様：<@{user.id}>（ID: {user.id}）\n-# 前の端末では使えなくなっています。機種変更なら、何もしなくて大丈夫です"
+        )
+    await _recode_finish_orders(user.id, product["id"], code, device)
+
+
+async def _recode_failed(interaction, error):
+    logger.warning("bsreコード: REGeared で使えるようにできませんでした %s %s", interaction.user.id, error)
+    await _ephemeral(
+        interaction,
+        "今、うまく使えるようにできませんでした。少し待ってから、もう一度 **コードを送る** を押してください。\n"
+        "-# 何回やってもだめなときは、チケットを開いてお知らせください",
+    )
+    await _dm_body_staff(
+        f"⚠️ **bsreコードのチャンネルで、使えるようにできませんでした**：{_regear_error_text(error)}\n"
+        f"お客様：<@{interaction.user.id}>（ID: {interaction.user.id}）\n-# お客様には「少し待ってもう一度」と出しました"
+    )
+
+
+async def _recode_finish_orders(user_id, product_id, code, device):
+    """専用チャンネルで使えるようになったら、注文の記録にも残す。導入の案内がコード待ちのままなら、終わりにする。"""
+    for order_id, entry in list(_load_order_store().items()):
+        state = entry.get("state") or {}
+        auto = ((state.get("meta") or {}).get("body") or {}).get("auto") or {}
+        if state.get("owner_id") != user_id or auto.get("product_id") != product_id:
+            continue
+        async with order_locks[f"body:{order_id}"]:
+            entry = load_order(order_id)
+            if entry is None:
+                continue
+            state = copy.deepcopy(entry["state"])
+            body = _body(state)
+            body.update({"code": code, "code_at": time.time()})
+            body.setdefault("auto", {})["device"] = device
+            if body.get("activated_at") or state.get("status") != "paid":
+                update_order(state)
+                continue
+            await _finish_bsre(state, await _body_order_channel(entry))
+
+
+def _iso_to_ts(value):
+    """REGeared の時刻（2027-01-20T08:35:16.180Z）を、Discord の時刻表示用の数字にする。読めなければ None。"""
+    try:
+        return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return None
 
 
 @bot.listen("on_interaction")
@@ -6711,7 +6940,7 @@ def build_ai_system_prompt(state, question=""):
 - 料金は「導入のお手伝い＋証明書」の料金。bsre の本体（アプリそのもの）は、お支払いのあと、こちらで買ってチケットに届ける（本体代は、証明書を待っている間にチケットの画面で案内する。AIからは本体の金額を言わない。聞かれたら「お支払いのあとにチケットでご案内します」）。bsクラックの本体はお客様が自分で購入する（どこで買うかは、購入後の導入の案内で伝える）。
 - 証明書とは：iPhoneにチートのアプリを入れるために必要な、そのiPhone専用の「許可証」のようなファイル。こちらで作って渡す（料金に込み）。お客様が自分で用意・購入するものではない。証明書が分からないお客様には、この言い方でかみくだいて説明する。
 - tale（iPhone）：お支払いのあと、チケットの案内でUDID（iPhone1台ごとに違う番号）を調べて「UDIDを送る」から送ってもらう。それを使って担当が証明書を作り、チケットに送る。届くまでお客様がすることはなく、待ってもらうだけ（届くと案内が自動で次に進む）。届く前に先の手順を案内しない。届いたあと、チケットの案内で入れ方（MEGAのアプリ・ipaのダウンロード → 証明書の保存 → GBox というアプリでアプリにする）に進む。
-- bsre（iPhone）：tale と同じく、お支払いのあと、まずUDIDを送ってもらい、担当が証明書を作ってチケットに送る（届くまで待ってもらうだけ。届く前に先の手順を案内しない）。UDIDを送ったあと、証明書を待っている間に、チケットに「bsre 本体代のお支払い」の画面が出る（PayPay で払うだけ。ほかのアプリを入れたり、ほかのお金を買ったりする必要はない）。お支払いを確認したら、こちらで本体を買ってチケットに届ける。証明書と本体が届いたら、本体と証明書を「ファイル」に保存 → GBox というアプリでアプリにする → アプリに出るアクティベーションコードを「コードを送る」から送る、を1ステップずつ案内する（担当が使えるようにしたら終わり）。本体を買った方には、アップデート・BAN が増えたときのお知らせが DM で届き、買った方だけの配布にも参加できる。
+- bsre（iPhone）：tale と同じく、お支払いのあと、まずUDIDを送ってもらい、担当が証明書を作ってチケットに送る（届くまで待ってもらうだけ。届く前に先の手順を案内しない）。UDIDを送ったあと、証明書を待っている間に、チケットに「bsre 本体代のお支払い」の画面が出る（PayPay で払うだけ。ほかのアプリを入れたり、ほかのお金を買ったりする必要はない）。お支払いを確認したら、こちらで本体を買ってチケットに届ける。証明書と本体が届いたら、本体と証明書を「ファイル」に保存 → GBox というアプリでアプリにする → アプリに出るアクティベーションコードを「コードを送る」から送る、を1ステップずつ案内する（担当が使えるようにしたら終わり）。本体を買った方には、アップデート・BAN が増えたときのお知らせが DM で届き、買った方だけの配布にも参加できる。アプリを入れ直して、また「ログイン失敗」と出たときは、「bsreコード」のチャンネル（bsre 本体を買った方にだけ見える）の「コードを送る」から送れば、自動で使えるようになる。
 - bsre（Android）・bsクラック：お支払いのあとの導入は、すべてスタッフがチケットで案内する。AIからは手順を何も教えず、スタッフを待ってもらう。
 - MEGAのアプリ・ipaのダウンロードはtaleだけの手順なので、bsre・bsクラックのお客様には絶対に言わない（GBox は tale・bsre の両方で使う）。
 - Android：証明書はいらない。お支払いのあと、入れ方はスタッフがチケットで案内する。
@@ -9795,6 +10024,7 @@ async def order_panel(interaction: discord.Interaction):
 POST_ACTIONS = {
     "チケットパネル": setup_ticket,       # このチャンネルにチケット作成のパネル
     "注文パネル": order_panel,            # このチケットに注文の受付パネルを出し直す
+    "bsreコード": recode_command,         # bsre のコードを送る専用チャンネル（なければ作る）に案内を出す
     "ルール": rules_command,              # このチャンネルにルール・利用規約（前のものは消す）
     "チュートリアル": tutorial_command,   # チケット操作方法の動画を、決まったチャンネルに出し直す
     "常連": loyalty_command,              # このチャンネルに常連・VIPの割引の案内（ロールがなければ作る）
@@ -9805,7 +10035,7 @@ POST_ACTIONS = {
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
 @app_commands.rename(name="案内")
-@app_commands.describe(name="貼るもの（チュートリアルは決まったチャンネル、ほかはこのチャンネル）")
+@app_commands.describe(name="貼るもの（チュートリアル・bsreコードは決まったチャンネル、ほかはこのチャンネル）")
 @app_commands.choices(name=[app_commands.Choice(name=key, value=key) for key in [*POST_ACTIONS, *POST_BOARDS]])
 async def post_board(interaction: discord.Interaction, name: app_commands.Choice[str]):
     if not await _owner_only(interaction):

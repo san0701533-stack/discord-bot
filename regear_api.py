@@ -93,14 +93,22 @@ async def bsre_plan(cycle_name="monthly"):
     raise RegearError("item_missing", "bsre が売られていません")
 
 
-async def ensure_customer(user_id, display_name):
-    """そのお客様のアカウント（なければ作る）。"""
-    ext = external_id(user_id)
+async def find_customer(user_id):
+    """そのお客様のアカウント（こちらで買ったことがなければ None。作らない）。"""
     try:
-        return _customer(await _call("GET", f"/customers/by-external-id/{ext}"))
+        return _customer(await _call("GET", f"/customers/by-external-id/{external_id(user_id)}"))
     except RegearError as error:
         if error.code != "customer_not_found":
             raise
+        return None
+
+
+async def ensure_customer(user_id, display_name):
+    """そのお客様のアカウント（なければ作る）。"""
+    ext = external_id(user_id)
+    found = await find_customer(user_id)
+    if found:
+        return found
     # 同じ目印（external_id）では2つ作れないので、二重に作られることはない
     for name in ((display_name or "").strip()[:64] or ext, ext):
         try:
@@ -153,6 +161,25 @@ async def bsre_marks(customer_id):
         if name == BSRE_NAME and item.get("id") and item.get("is_active"):
             marks[item["id"]] = f"{item.get('last_paid_at')}|{item.get('next_payment_at')}"
     return marks
+
+
+async def owned_bsre(customer_id):
+    """そのお客様の bsre。(今使えるもの, 買ったことがあるか) を返す。
+    使えるものが2つ以上あれば、期限がいちばん先のもの（ずっと使えるものがあればそれ）。なければ None。"""
+    products = (await _call("GET", f"/customers/{customer_id}/products")).get("products") or []
+    mine = [p for p in products
+            if str(((p.get("item") or {}).get("name")) or "").upper() == BSRE_NAME and p.get("id")]
+    active = [p for p in mine if p.get("is_active")]
+    best = max(active, key=lambda p: (not p.get("next_payment_at"), str(p.get("next_payment_at") or "")), default=None)
+    return best, bool(mine)
+
+
+def activated_device(product_data):
+    """そのプロダクトを今使えるようにしてある端末の名前（iPhone 15 など）。まだなら None。"""
+    for device in product_data.get("devices") or []:
+        if device.get("activated"):
+            return device.get("name")
+    return None
 
 
 def bought_since(before, after):
