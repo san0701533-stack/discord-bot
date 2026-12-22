@@ -115,7 +115,7 @@ class DeviceLog:
             found.append(f"30日で機種が {changes}回 変わっています")
         codes = self.codes_since(user_id, 7 * DAY, now)
         if codes >= CODES_7D:
-            found.append(f"7日でコードを {codes}回 送っています")
+            found.append(f"7日でコードを {codes}回 有効化しています")
         others = self.shared_with(user_id, device_id)
         if others:
             found.append("同じ端末を、ほかのお客様も使っています：" + "、".join(f"<@{u}>（ID: {u}）" for u in others[:5]))
