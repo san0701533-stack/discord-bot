@@ -175,11 +175,11 @@ async def owned_bsre(customer_id):
 
 
 def activated_device(product_data):
-    """そのプロダクトを今使えるようにしてある端末の名前（iPhone 15 など）。まだなら None。"""
+    """そのプロダクトを今使えるようにしてある端末（{"name": "iPhone 15", "device_id": …}）。まだなら {}。"""
     for device in product_data.get("devices") or []:
         if device.get("activated"):
-            return device.get("name")
-    return None
+            return device
+    return {}
 
 
 def bought_since(before, after):

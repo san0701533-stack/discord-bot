@@ -1,0 +1,52 @@
+import os
+import tempfile
+import unittest
+
+from device_log import DAY, DeviceLog
+
+NOW = 1_800_000_000
+
+
+class DeviceLogTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "data", "devices.json")
+        self.saved = 0
+        self.log = DeviceLog(self.path, on_save=self._saved)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def _saved(self):
+        self.saved += 1
+
+    def test_one_model_change_is_normal(self):
+        self.log.record(1, "iPhone 18", "b", before="iPhone 17", before_id="a", before_at=NOW - DAY, now=NOW)
+        self.assertEqual(self.log.models(1), ["iPhone 17", "iPhone 18"])
+        self.assertEqual(self.log.codes_since(1, 7 * DAY, NOW), 1)      # REGeared から写した1件は数えない
+        self.assertEqual(self.log.model_changes_since(1, 30 * DAY, NOW), 1)
+        self.assertEqual(self.log.warnings(1, "b", NOW), [])
+
+    def test_going_back_and_forth_is_warned(self):
+        for i, device in enumerate(("iPhone 17", "iPhone 18", "iPhone 17")):
+            self.log.record(1, device, str(i), now=NOW + i)
+        self.assertEqual(len(self.log.warnings(1, "2", NOW + 3)), 1)
+        self.assertEqual(self.log.warnings(1, "2", NOW + 31 * DAY), [])  # 古いものは数えない
+
+    def test_many_codes_and_shared_device(self):
+        for i in range(5):
+            self.log.record(1, "iPhone 17", f"d{i}", now=NOW + i)
+        self.assertIn("5回", self.log.warnings(1, "d4", NOW + 5)[0])
+        self.log.record(2, "iPhone 17", "d4", now=NOW + 6)
+        self.assertEqual(self.log.shared_with(2, "d4"), ["1"])
+        self.assertIn("<@1>", self.log.warnings(2, "d4", NOW + 6)[0])
+        self.assertEqual(self.log.shared_with(3, None), [])
+
+    def test_saved_and_reloaded(self):
+        self.log.record(1, "iPhone 17", "a", now=NOW)
+        self.assertEqual(self.saved, 1)
+        self.assertEqual(DeviceLog(self.path).models(1), ["iPhone 17"])
+
+
+if __name__ == "__main__":
+    unittest.main()

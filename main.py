@@ -25,6 +25,7 @@ from anti_nuke import setup_anti_nuke
 import cheat_guide
 import ai_support
 import data_backup
+import device_log as device_log_module
 import sales_filter
 import invite_campaign
 import alt_guard
@@ -280,6 +281,7 @@ class SupportBot(commands.Bot):
         _sales_ledger = None
         invite_store.reset()
         alt_store.reset()
+        device_log.reset()
         _jisseki_count["pending"] = None   # 戻したファイルから読み直す
         _jisseki_count["counted"] = None
         try:
@@ -1184,6 +1186,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ORDER_STORE_PATH = os.path.join(BASE_DIR, "data", "orders.json")
 INVITE_STORE_PATH = os.path.join(BASE_DIR, "data", "invites.json")   # 招待キャンペーン：誰の招待リンクか
 VERIFY_STORE_PATH = os.path.join(BASE_DIR, "data", "verify.json")   # 認証したときのIP・端末の形（サブ垢さがし）
+DEVICE_LOG_PATH = os.path.join(BASE_DIR, "data", "bsre_devices.json")   # bsre を使えるようにした端末（貸し借り・転売さがし）
 JISSEKI_COUNT_PATH = os.path.join(BASE_DIR, "data", "jisseki_count.json")  # 実績チャンネルの名前にまだ足していない数
 ORDER_FOOTER_RE = re.compile(r"ORDER #([0-9A-F]{4,16})")
 # 画面右上のRSGYロゴ。環境変数で差し替えられる
@@ -3689,7 +3692,8 @@ async def _regear_activate(interaction, state, code):
                 f"チケット：{channel.mention}　お客様：<@{state['owner_id']}>\n"
                 "-# 導入は全部おわりました。チケットの注文を「完了」にしてください"
             )
-            return await _ephemeral(interaction, "🎉 使えるようにしました！")
+            await _ephemeral(interaction, "🎉 使えるようにしました！")
+            return await _report_bsre_device(state["owner_id"], result, {"next_payment_at": auto.get("until")})
         if error.code in ("device_not_found", "invalid_code", "invalid_request"):
             return await _ephemeral(
                 interaction,
@@ -3871,9 +3875,9 @@ async def handle_recode(interaction):
                 "-# 買ったはずのときや、別の Discord のアカウントで買ったときは、チケットを開いてお知らせください",
             )
         try:
-            before = regear_api.activated_device(await regear_api.product(customer["id"], product["id"]))
+            current = await regear_api.product(customer["id"], product["id"])
         except regear_api.RegearError:
-            before = None       # 前の端末の名前は、りなに知らせるためだけに見る
+            current = {}        # 前の端末は、りなに知らせるためだけに見る
         result, error = await _regear_try_activate({"customer_id": customer["id"], "product_id": product["id"]}, code)
         if result is None:
             if error.code in ("device_not_found", "invalid_code", "invalid_request"):
@@ -3892,12 +3896,69 @@ async def handle_recode(interaction):
             "bsre のアプリを一度閉じて、開き直してください。"
             + (f"\n-# 使えるのは <t:{until}:D> までです" if until else ""),
         )
-    if before and before != device:     # 貸し借りに気づけるように、機種が変わったときだけ知らせる
-        await _dm_body_staff(
-            f"📱 **bsre の端末が、別の機種に変わりました**：{before} → {device}\n"
-            f"お客様：<@{user.id}>（ID: {user.id}）\n-# 前の端末では使えなくなっています。機種変更なら、何もしなくて大丈夫です"
-        )
+    await _report_bsre_device(user.id, result, current)
     await _recode_finish_orders(user.id, product["id"], code, device)
+
+
+# ---- bsre を使えるようにした端末のお知らせ（貸し借り・転売に気づくため。別サーバーのチャンネル）----
+BSRE_DEVICE_CHANNEL_ID = _parse_int_env("BSRE_DEVICE_CHANNEL_ID") or 1584889382001975406
+
+
+def bsre_device_report(user_id, name, device, device_id, before, until, now=None):
+    """(本文, あやしいか)。記録（device_log）に残したあとで呼ぶ。IPは入れない（送るとき、情報用サーバーのときだけ足す）。"""
+    history = device_log.history(user_id)
+    if not before:
+        head = f"## 🆕 はじめての端末：{device}"
+    elif before != device:
+        head = f"## 📱 機種が変わりました\n# {before} → {device}"
+    else:
+        head = f"## 🔁 コードの送り直し（同じ機種）：{device}"
+    warnings = device_log.warnings(user_id, device_id, now)
+    lines = [head, f"**お客様**：<@{user_id}>　{name}（ID: `{user_id}`）"]
+    if warnings:
+        lines += ["### ⚠️ 貸し借り・転売かもしれません"] + [f"・{w}" for w in warnings]
+    lines.append(f"**使った機種（全部）**：{'、'.join(device_log.models(user_id))}")
+    lines.append(f"**コードを送った回数**：7日で {device_log.codes_since(user_id, 7 * device_log_module.DAY, now)}回"
+                 f"・30日で {device_log.codes_since(user_id, 30 * device_log_module.DAY, now)}回"
+                 f"　**機種が変わった回数**：30日で {device_log.model_changes_since(user_id, 30 * device_log_module.DAY, now)}回")
+    if len(history) >= 2:
+        lines.append(f"**前の端末**：{history[-2]['device']}（<t:{int(history[-2]['at'])}:f>）")
+    if until:
+        lines.append(f"**bsre の期限**：<t:{until}:D>")
+    udids = list(dict.fromkeys(
+        (e["state"].get("meta") or {}).get("udid") for e in _load_order_store().values()
+        if (e.get("state") or {}).get("owner_id") == user_id and (e["state"].get("meta") or {}).get("udid")))
+    if udids:
+        lines.append("**注文のときのUDID**：" + "、".join(f"`{u}`" for u in udids[:3]))
+    lines.append(f"-# 端末の番号：`{device_id or '不明'}`（同じiPhoneでも、アプリを入れ直すと変わることがあります）")
+    return "\n".join(lines), bool(warnings)
+
+
+async def _report_bsre_device(user_id, result, current):
+    """使えるようにした端末を記録して、専用のチャンネルに知らせる。失敗しても、お客様のほうには影響させない。"""
+    try:
+        new = result.get("device") or {}
+        device, device_id = new.get("name") or "?", new.get("id")
+        old = regear_api.activated_device(current or {})
+        history = device_log.history(user_id)
+        before = old.get("name") or (history[-1]["device"] if history else None)
+        device_log.record(user_id, device, device_id, before=old.get("name"), before_id=old.get("device_id"),
+                          before_at=_iso_to_ts((current or {}).get("last_activated_at")))
+        text, warned = bsre_device_report(user_id, await _owner_name(user_id, None), device, device_id, before,
+                                          _iso_to_ts((current or {}).get("next_payment_at")))
+        channel = await private_channel(BSRE_DEVICE_CHANNEL_ID)
+        if channel is not None:
+            extra = "\n**認証したときの記録**\n" + member_info_text(user_id) if is_private_guild(channel.guild) else ""
+            view = _layout(_text((text + extra)[:3900]), accent=0xC0392B if warned else COLOR_CHAMPAGNE)
+            try:
+                await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
+                return
+            except discord.HTTPException as error:
+                log_http_error("bsre の端末のお知らせ", error)
+        if warned or (before and before != device):     # チャンネルに出せないときは、大事なものだけDMで知らせる
+            await _dm_body_staff(text[:1800] + f"\n-# <#{BSRE_DEVICE_CHANNEL_ID}> に出せなかったので、ここに送りました")
+    except Exception as error:
+        log_unexpected_error("bsre の端末のお知らせ", error)
 
 
 async def _recode_failed(interaction, error):
@@ -4053,7 +4114,8 @@ async def _handle_body_staff(interaction, parts):
                     emoji="✅", row=0, disabled=True)]))
             except (discord.HTTPException, AttributeError) as error:
                 logger.info("コードのDMのボタンを更新できませんでした: %s", error)
-            return await _ephemeral(interaction, f"✅ 使えるようにしました（端末：{auto['device']}）。チケットの注文を「完了」にしてください。")
+            await _ephemeral(interaction, f"✅ 使えるようにしました（端末：{auto['device']}）。チケットの注文を「完了」にしてください。")
+            return await _report_bsre_device(state["owner_id"], result, {"next_payment_at": auto.get("until")})
         if action == "act":
             guide = state.get("meta", {}).get("guide")
             if not guide or guide.get("finished"):
@@ -6686,12 +6748,15 @@ data_store = data_backup.DataBackup(
     bot,
     NUKE_BACKUP_USER_ID,
     {"orders": ORDER_STORE_PATH, "ai_knowledge": AI_KNOWLEDGE_PATH, "invites": INVITE_STORE_PATH,
-     "jisseki": JISSEKI_COUNT_PATH, "verify": VERIFY_STORE_PATH, "sales": SALES_LEDGER_PATH},
+     "jisseki": JISSEKI_COUNT_PATH, "verify": VERIFY_STORE_PATH, "sales": SALES_LEDGER_PATH,
+     "bsre_devices": DEVICE_LOG_PATH},
 )
 # 招待キャンペーンの記録（誰の招待で入ったか・クーポン）。書き換えたらDMにもバックアップする
 invite_store = invite_campaign.InviteStore(INVITE_STORE_PATH, on_save=lambda: data_store.schedule())
 # 認証したときのIP・端末の形・目印と、BANした人（サブ垢さがし）
 alt_store = alt_guard.AltGuard(VERIFY_STORE_PATH, on_save=lambda: data_store.schedule())
+# bsre を使えるようにした端末の記録（貸し借り・転売さがし）
+device_log = device_log_module.DeviceLog(DEVICE_LOG_PATH, on_save=lambda: data_store.schedule())
 
 
 AI_MUTE_KEEP_DAYS = 60          # 止めたチケットの記録を残す日数（チケットはその前に消えている）
