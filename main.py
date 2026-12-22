@@ -6224,6 +6224,15 @@ async def punish_if_no_order(channel, owner_id, reason):
         log_unexpected_error("注文なしクローズの確認", error)
 
 
+# /警告 で止めたチケット。印（トピックの SILENT_TOPIC_FLAG）を付け終わる前から止まるように、ここにも覚えておく
+_warn_stopped = set()
+
+
+def warn_stopped(channel):
+    """このチケットの放置の警告が止めてあるか（スタッフが再開した・/警告 で止めた）。"""
+    return channel.id in _warn_stopped or (channel.topic or "").endswith(SILENT_TOPIC_FLAG)
+
+
 def ticket_is_open(channel, owner_id):
     """閉じたチケットは本人の送信権限が外されている。"""
     return channel.overwrites_for(discord.Object(id=owner_id)).send_messages is not False
@@ -6240,7 +6249,7 @@ async def count_silent_warnings(channel):
 
 async def warn_silent_ticket(channel, owner_id, age_seconds):
     """5時間ごとに放置の警告を出す（1回目は5時間、2回目は10時間…）。"""
-    if {owner_id, channel.id} & (WARN_EXEMPT_IDS | WARN_SILENCE_IDS):
+    if {owner_id, channel.id} & (WARN_EXEMPT_IDS | WARN_SILENCE_IDS) or warn_stopped(channel):
         return
     step = int(age_seconds // (SILENT_WARN_HOURS * 3600))
     if step < 1:
@@ -6264,8 +6273,7 @@ async def check_silent_tickets():
     now = datetime.now(timezone.utc)
     for guild in bot.guilds:
         for channel in list(guild.text_channels):
-            if (not is_ticket(channel) or channel.topic.endswith(SILENT_TOPIC_FLAG)
-                    or is_other_ticket(channel)):
+            if not is_ticket(channel) or warn_stopped(channel) or is_other_ticket(channel):
                 continue
             age = (now - channel.created_at).total_seconds()
             if age < SILENT_WARN_HOURS * 3600:
@@ -7318,18 +7326,35 @@ async def stop_warn_command(interaction: discord.Interaction, channel_id: str = 
     if not is_ticket(channel):
         await _reply(interaction, f"`{target_id}` はチケットのチャンネルではありません。")
         return
-    if channel.topic.endswith(SILENT_TOPIC_FLAG):
+    if warn_stopped(channel):
         await _reply(interaction, f"{channel.mention} の放置の警告は、もう止まっています。")
         return
     await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        await channel.edit(topic=f"{channel.topic}{SILENT_TOPIC_FLAG}", reason=f"/警告（{interaction.user}）")
-    except discord.HTTPException as error:
-        log_http_error("/警告 の印付け", error)
+    # 先に Bot が覚えて、すぐ止める。印を付けるのは Discord の制限（10分に2回まで）で待たされることがあるので、
+    # 5秒待って終わらなければ裏で続ける
+    _warn_stopped.add(channel.id)
+    task = asyncio.create_task(_mark_warn_stopped(channel, f"/警告（{interaction.user}）"))
+    done, _ = await asyncio.wait({task}, timeout=5)
+    if done and not task.result():
+        _warn_stopped.discard(channel.id)
         await _reply(interaction, "止められませんでした。少し待ってからもう一度お試しください。")
         return
     logger.info("放置の警告を止めました: #%s（%s）", channel.name, interaction.user)
-    await _reply(interaction, f"{channel.mention} の放置の警告を止めました。")
+    await _reply(
+        interaction,
+        f"{channel.mention} の放置の警告を止めました。"
+        + ("" if done else "\n-# Discord の制限で、チケットに印を付けるのに数分かかります。警告はもう止まっています。"),
+    )
+
+
+async def _mark_warn_stopped(channel, reason):
+    """チケットのトピックに「警告を止めた」印を付ける（再起動しても止まったままにするため）。付けられたら True。"""
+    try:
+        await channel.edit(topic=f"{channel.topic}{SILENT_TOPIC_FLAG}", reason=reason)
+    except discord.HTTPException as error:
+        log_http_error("/警告 の印付け", error)
+        return False
+    return True
 
 
 @bot.tree.command(name="導入", description="チートの買い方・入れ方を、1ステップずつボタンで進む案内で出す（スタッフ用）")

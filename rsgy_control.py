@@ -181,7 +181,8 @@ class Control:
         target = guild.get_member(int(dest))
         if not target or target.bot:
             raise ValueError("Current guild member required")
-        text = "お問い合わせに更新があります。サーバー内で `/rsgy mine` で番号を確認し、`/rsgy read` で返信をご覧ください。"
+        text = ("お問い合わせに更新があります。サーバー内で `/rsgy` を打ち、やること「自分の問い合わせを見る」で番号を確認して、"
+                "「返信を見る」で返信をご覧ください。")
         await target.send(text, allowed_mentions=NO_MENTIONS)
         self.delivered.append(key)
 
@@ -318,35 +319,46 @@ class Control:
                         exc.args[0], "処理結果を確認できません。時間をおいて再度ご確認ください。")
         await interaction.edit_original_response(content=text, allowed_mentions=NO_MENTIONS)
 
+    # コマンドは /rsgy の1つだけ。サブコマンドにすると一覧に6つ並ぶので、「やること」で選ぶ
+    ACTIONS = (("問い合わせる", "open"), ("自分の問い合わせを見る", "mine"), ("返信を見る", "read"),
+               ("返信する", "reply"), ("運営用：一覧を見る", "staff_list"), ("運営用：返信する", "staff_reply"))
+    NEEDS_ID = ("read", "reply", "staff_reply")
+    NEEDS_BODY = ("open", "reply", "staff_reply")
+
+    async def command(self, interaction, action, id=None, body=None, number=None):
+        missing = [label for label, value, needed in (("番号", id, action in self.NEEDS_ID),
+                                                      ("本文", body, action in self.NEEDS_BODY))
+                   if needed and value is None]
+        if missing:
+            name = dict((value, label) for label, value in self.ACTIONS)[action]
+            await interaction.response.send_message(
+                f"「{name}」には「{'」と「'.join(missing)}」も入れてください。", ephemeral=True)
+            return
+        args = {}
+        if action in self.NEEDS_ID:
+            args["id"] = id
+        if action in self.NEEDS_BODY:
+            args["body"] = body
+        if action == "read":
+            args["number"] = number
+        await self.support(interaction, action, **args)
+
     def register(self):
-        group = app_commands.Group(name="rsgy", description="RSGY サポート", guild_only=True)
+        @app_commands.command(name="rsgy", description="RSGY サポート（問い合わせる・状況を見る・返信を見る・返信する）")
+        @app_commands.guild_only()
+        @app_commands.rename(action="やること", id="番号", body="本文", number="返信番号")
+        @app_commands.describe(
+            action="何をするか",
+            id="返信を見る・返信するとき：チケット番号（「自分の問い合わせを見る」で出る # のあとの数字）",
+            body="問い合わせる・返信するとき：内容。パスワード・認証コードは入力しないでください",
+            number="返信を見るとき：前の返信を見たいときだけ。指定しない場合は最新の返信",
+        )
+        @app_commands.choices(action=[app_commands.Choice(name=label, value=value) for label, value in self.ACTIONS])
+        async def rsgy(interaction: discord.Interaction, action: app_commands.Choice[str],
+                       id: TicketNumber = None, body: Body = None, number: TicketNumber = None):
+            await self.command(interaction, action.value, id, body, number)
 
-        @group.command(name="open", description="新規の問い合わせ。パスワード・認証コードは入力しないでください")
-        async def open_ticket(interaction: discord.Interaction, body: Body):
-            await self.support(interaction, "open", body=body)
-
-        @group.command(name="mine", description="自分の問い合わせ状況を表示")
-        async def mine(interaction: discord.Interaction):
-            await self.support(interaction, "mine")
-
-        @group.command(name="read", description="自分のチケットに届いた運営の返信を表示")
-        @app_commands.describe(id="チケット番号", number="返信番号。指定しない場合は最新の返信")
-        async def read(interaction: discord.Interaction, id: TicketNumber, number: TicketNumber = None):
-            await self.support(interaction, "read", id=id, number=number)
-
-        @group.command(name="reply", description="自分のチケットに返信。パスワード・認証コードは入力しないでください")
-        async def reply(interaction: discord.Interaction, id: TicketNumber, body: Body):
-            await self.support(interaction, "reply", id=id, body=body)
-
-        @group.command(name="staff_list", description="運営用 ・ チケットの一覧を表示")
-        async def staff_list(interaction: discord.Interaction):
-            await self.support(interaction, "staff_list")
-
-        @group.command(name="staff_reply", description="運営用 ・ チケットに返信")
-        async def staff_reply(interaction: discord.Interaction, id: TicketNumber, body: Body):
-            await self.support(interaction, "staff_reply", id=id, body=body)
-
-        self.bot.tree.add_command(group)
+        self.bot.tree.add_command(rsgy)
         for handler in (self.on_rsgy_guard, self.on_guild_role_update,
                         self.on_member_update, self.on_message):
             self.bot.add_listener(handler)

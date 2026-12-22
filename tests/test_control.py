@@ -95,22 +95,43 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_commands_and_actor_identity(self):
         self.v.register()
-        group = self.bot.tree.get_command("rsgy")
-        self.assertEqual({c.name for c in group.commands},
+        command = self.bot.tree.get_command("rsgy")
+        # 1つのコマンドに「やること」の選択肢（サブコマンドにしない）
+        self.assertFalse(hasattr(command, "commands"))
+        todo = command.get_parameter("action")
+        self.assertEqual(todo.display_name, "やること")
+        self.assertEqual({c.value for c in todo.choices},
                          {"open", "mine", "reply", "read", "staff_list", "staff_reply"})
         self.assertIn(self.v.on_message, self.bot.extra_events["on_message"])
         self.assertIn(self.v.on_rsgy_guard, self.bot.extra_events["on_rsgy_guard"])
         self.v.call = AsyncMock(return_value={"ref": 123})
         i = NS(guild_id=GUILD, response=AsyncMock(), user=NS(id=USER),
                edit_original_response=AsyncMock())
-        await group.get_command("staff_reply").callback(i, id=123, body="test")
+        await command.callback(i, NS(value="staff_reply"), id=123, body="test")
         self.v.call.assert_awaited_once_with("staff_reply", user=str(USER), id=123, body="test")
         i.response.defer.assert_awaited_once_with(ephemeral=True)
         self.assertIn(CONFIG.origin + "/platform/#Control", i.edit_original_response.await_args.kwargs["content"])
         i.guild_id = GUILD + 1
-        await group.get_command("mine").callback(i)
+        await command.callback(i, NS(value="mine"))
         self.assertEqual(self.v.call.await_count, 1)
         i.response.send_message.assert_awaited_once()
+
+    async def test_command_asks_for_missing_fields(self):
+        self.v.call = AsyncMock(return_value={"ref": 1, "replies": [{"body": "a"}, {"body": "b"}]})
+        for action, kwargs, missing in (("open", {}, "本文"), ("read", {}, "番号"),
+                                        ("reply", {"id": 5}, "本文"), ("staff_reply", {"body": "x"}, "番号")):
+            i = NS(guild_id=GUILD, response=AsyncMock(), user=NS(id=USER), edit_original_response=AsyncMock())
+            await self.v.command(i, action, **kwargs)
+            self.assertIn(missing, i.response.send_message.await_args.args[0])
+            self.assertTrue(i.response.send_message.await_args.kwargs["ephemeral"])
+        self.v.call.assert_not_awaited()
+        i = NS(guild_id=GUILD, response=AsyncMock(), user=NS(id=USER), edit_original_response=AsyncMock())
+        await self.v.command(i, "open", body="hello", id=9)
+        self.v.call.assert_awaited_once_with("open", user=str(USER), body="hello")
+        self.v.call.reset_mock()
+        await self.v.command(i, "read", id=7, number=1)
+        self.v.call.assert_awaited_once_with("read", user=str(USER), id=7)
+        self.assertIn("返信 1/2", i.edit_original_response.await_args.kwargs["content"])
 
     async def test_private_replies_and_no_link_leak_on_denial(self):
         i = NS(guild_id=GUILD, response=AsyncMock(), user=NS(id=USER),
@@ -167,7 +188,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(member.send.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})
         self.assertNotIn("not included", member.send.await_args.args[0])
         self.assertNotIn(CONFIG.origin, member.send.await_args.args[0])
-        self.assertIn("/rsgy read", member.send.await_args.args[0])
+        self.assertIn("返信を見る", member.send.await_args.args[0])
 
     async def test_legacy_queue_skips_channel_and_delivers_dm(self):
         old = {"id": 4, "owner": "staff"}
