@@ -11071,6 +11071,242 @@ async def on_broadcast_interaction(interaction):
         await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
 
 
+# ---- bsre のアップデートのお知らせ（新しいファイルが出たら、りなのDMに下書きを送る）----
+# Bot が REGeared を10分ごとに見る → 新しいファイル（2回続けて同じ＝アップロードが落ち着いた）→ りなのDMに下書き
+# → 「アップデート内容を書く」（bup:w → フォーム bup:m）→ 見本 → 「◯人に送る」（bup:go）で「bsre購入者」全員に DM。
+# 何が変わったかは REGeared の API では分からないので、りなが書く。勝手にお客様へ送ることはしない。
+# 記録は device_log の update（送った人も残すので、途中で止まっても、もう一度押せば残りの人にだけ送る）。
+UPDATE_PREFIX = "bup:"
+UPDATE_CHECK_INTERVAL = 10 * 60
+UPDATE_NOTE_MAX = 800
+_update_lock = asyncio.Lock()
+_bsre_update_task = None
+
+
+def update_title(files):
+    versions = list(dict.fromkeys(f["version"] for f in files.values() if f["version"]))
+    return "bsre の最新版" + (f"（{'・'.join(versions)}）" if versions else "") + "が出ました"
+
+
+def update_body(files, note):
+    """お客様に送る本文。note はりなが書いたアップデート内容（1行に1つ）。"""
+    lines = [line.strip() for line in (note or "").splitlines() if line.strip()]
+    notes = "\n".join(line if line[0] in "・-•▸" else f"・{line}" for line in lines)
+    links, how = [], []
+    if "ios" in files:
+        links.append(f"📱 iPhone（{files['ios']['version']}）\n<{files['ios']['url']}>")
+        how.append("iPhone：ダウンロードした ipa を、はじめに入れたときと同じように GBox で署名して入れてください。"
+                   "証明書は、前にお渡ししたものを使います。")
+    if "android" in files:
+        links.append(f"🤖 Android（{files['android']['version']}）\n<{files['android']['url']}>")
+        how.append("Android：ダウンロードした apk を開いて入れてください。")
+    return (
+        "bsre の新しいファイルが出ました。下のリンクからダウンロードできます。\n\n"
+        f"**■ アップデート内容**\n{notes}\n\n"
+        "**■ ダウンロード**\n" + "\n".join(links) + "\n\n"
+        "**■ 入れ方**\n" + "\n".join(how) + "\n\n"
+        "**■「ログイン失敗」と出たとき**\n"
+        "画面の **コピー** を押して、サーバーの「bsreコード」チャンネルの **コードを送る** に貼り付けてください。"
+        "期限内なら、また使えるようになります。\n\n"
+        "※ bsre 本体の追加のお支払いはいりません。\n"
+        "※ リンクは、ほかの人に渡さないでください。"
+    )
+
+
+def _update_targets():
+    """「bsre購入者」のロールの人（本サーバーだけ。同じ人は1回）。"""
+    found = {}
+    for guild in bot.guilds:
+        if not is_private_guild(guild):
+            for member in _broadcast_targets(guild):
+                found.setdefault(member.id, member)
+    return list(found.values())
+
+
+def _update_draft_view(key):
+    return _view([
+        _button("アップデート内容を書く", f"{UPDATE_PREFIX}w:{key}", style=discord.ButtonStyle.primary, emoji="✏️", row=0),
+        _button("今回は送らない", f"{UPDATE_PREFIX}no:{key}", row=0),
+    ])
+
+
+def build_update_modal(key, note=""):
+    modal = discord.ui.Modal(title="bsre のアップデート内容", custom_id=f"{UPDATE_PREFIX}m:{key}", timeout=1800)
+    modal.add_item(discord.ui.TextInput(
+        label="アップデート内容（1行に1つ）", custom_id="note", style=discord.TextStyle.paragraph, required=True,
+        max_length=UPDATE_NOTE_MAX, default=note or None, placeholder="FPSの大幅改善\nツール検知の対策",
+    ))
+    return modal
+
+
+async def check_bsre_update():
+    """新しいファイルが出ていれば、りなのDMに下書きを送る。送ったら True。"""
+    files = await regear_api.current_release()
+    if not files:
+        return False
+    async with _update_lock:
+        state = device_log.update_state()
+        if regear_api.same_release(state.get("seen"), files):
+            if state.get("pending") or any(f["etag"] and not state["seen"][p].get("etag") for p, f in files.items()):
+                for platform, item in files.items():            # 前は分からなかった印を足す（分かっている印は消さない）
+                    item["etag"] = item["etag"] or state["seen"][platform].get("etag", "")
+                state.update({"seen": files, "pending": None})
+                device_log.save_update_state(state)
+            return False
+        if not regear_api.same_release(state.get("pending"), files):
+            state["pending"] = files                            # iPhone 用と Android 用は少しずれて出るので、次も同じか見る
+            device_log.save_update_state(state)
+            return False
+        key = str(int(time.time()))
+        links = "\n".join(f"{'📱 iPhone' if p == 'ios' else '🤖 Android'}（{f['version']}）\n<{f['url']}>" for p, f in files.items())
+        sent = await _dm_body_staff(
+            f"🆕 **{update_title(files)}**\n{links}\n\n"
+            "**アップデート内容を書く** を押して、変わったことを書くと、入れ方も入った見本が出ます。"
+            f"見本を見てから、「{BSRE_BUYER_ROLE_NAME}」の人全員に DM で送れます。\n"
+            "-# まだお客様には何も送っていません。もう知らせてある分なら「今回は送らない」を押してください",
+            view=_update_draft_view(key),
+        )
+        if not sent:
+            return False                                        # 次に見に行ったとき、もう一度送る
+        device_log.save_update_state({"seen": files, "pending": None, "draft": {
+            "key": key, "files": files, "note": "", "rev": 0, "status": "new", "done": [], "closed": []}})
+        logger.info("bsre の新しいファイルを見つけました: %s", update_title(files))
+        return True
+
+
+@bot.listen("on_ready")
+async def start_bsre_updates():
+    global _bsre_update_task
+    if regear_api.enabled() and (_bsre_update_task is None or _bsre_update_task.done()):
+        _bsre_update_task = asyncio.create_task(_bsre_update_loop())
+
+
+async def _bsre_update_loop():
+    await asyncio.sleep(90)             # 記録をDMのバックアップから戻し終わるのを待つ
+    while not bot.is_closed():
+        try:
+            await check_bsre_update()
+        except regear_api.RegearError as error:
+            logger.warning("bsre のアップデート: REGeared を見られませんでした %s", error)
+        except Exception as error:
+            log_unexpected_error("bsre のアップデートの確認", error)
+        await asyncio.sleep(UPDATE_CHECK_INTERVAL)
+
+
+async def _send_bsre_update(state):
+    """下書きを、まだ送っていない人全員に送る。(送れた人数, DMを閉じている人, 通信の失敗の人) を返す。"""
+    draft = state["draft"]
+    title, body = update_title(draft["files"]), update_body(draft["files"], draft["note"])
+    draft["status"] = "sending"
+    device_log.save_update_state(state)
+    sent, closed, failed = 0, [], []
+    for member in _update_targets():
+        if member.id in draft["done"]:
+            continue
+        try:
+            await member.send(broadcast_dm_text(member.guild, title, body))
+            sent += 1
+        except (discord.Forbidden, discord.NotFound):
+            closed.append(member)
+        except discord.HTTPException as error:
+            log_http_error("bsre のアップデートのお知らせ", error)
+            failed.append(member)
+            continue
+        draft["done"].append(member.id)
+        device_log.save_update_state(state)
+        await asyncio.sleep(1)
+    if not failed:
+        draft["status"] = "sent"
+        device_log.save_update_state(state)
+    return sent, closed, failed
+
+
+async def _handle_update_action(interaction, parts):
+    if not is_command_owner(interaction.user):
+        return await _ephemeral(interaction, "オーナーだけが使えます。")
+    action, key = parts[0], parts[1] if len(parts) > 1 else ""
+    if _update_lock.locked():
+        return await _ephemeral(interaction, "今、送っているところか、確認しているところです。少し待ってから、もう一度押してください。")
+    state = device_log.update_state()
+    draft = state.get("draft") or {}
+    if draft.get("key") != key:
+        return await _ephemeral(interaction, "この下書きは古くなりました。いちばん新しい下書きを使ってください。")
+    if draft["status"] == "sent":
+        return await _ephemeral(interaction, "このお知らせは、もう送りました。")
+    if draft["status"] == "sending" and action != "go":
+        return await _ephemeral(interaction, "もう送り始めているので、変えられません。**送る** を押すと、残りの人に送ります。")
+    if action == "w":
+        return await open_modal(interaction, build_update_modal(key, draft["note"]))
+    if action == "no":
+        draft["status"] = "skipped"
+        device_log.save_update_state(state)
+        return await _ephemeral(interaction, "今回は送りません。気が変わったら、**アップデート内容を書く** を押せば送れます。")
+    if action == "m":
+        note = (modal_values(interaction.data).get("note") or "").strip()
+        if not note:
+            return await _ephemeral(interaction, "アップデート内容を書いてください。")
+        targets = _update_targets()
+        guild = targets[0].guild if targets else next((g for g in bot.guilds if not is_private_guild(g)), None)
+        preview = broadcast_dm_text(guild, update_title(draft["files"]), update_body(draft["files"], note)) if guild else ""
+        if not guild or len(preview) > 2000:
+            return await _ephemeral(interaction, "文が長すぎて送れません。アップデート内容を短くしてください。" if guild
+                                    else "サーバーが見つかりませんでした。少し待ってから、もう一度押してください。")
+        draft.update({"note": note, "rev": draft["rev"] + 1, "status": "new"})
+        device_log.save_update_state(state)
+        await interaction.response.send_message(preview)
+        await interaction.followup.send(
+            f"☝️ これが見本です。「{BSRE_BUYER_ROLE_NAME}」の **{len(targets)}人** に送ります。よければ **送る** を押してください。",
+            view=_view([
+                _button(f"{len(targets)}人に送る", f"{UPDATE_PREFIX}go:{key}:{draft['rev']}",
+                        style=discord.ButtonStyle.primary, emoji="📨", row=0, disabled=not targets),
+                _button("書き直す", f"{UPDATE_PREFIX}w:{key}", emoji="✏️", row=0),
+            ]))
+        return
+    if action != "go":
+        return await _ephemeral(interaction, "不明な操作です。")
+    if len(parts) < 3 or parts[2] != str(draft["rev"]) or not draft["note"]:
+        return await _ephemeral(interaction, "この見本は、書き直す前のものです。いちばん新しい見本の **送る** を押してください。")
+    async with _update_lock:
+        await _ack(interaction)
+        try:
+            files = await regear_api.current_release()
+        except regear_api.RegearError as error:
+            logger.warning("bsre のアップデート: 送る前の確認に失敗 %s", error)
+            return await _ephemeral(interaction, "REGeared につながらず、リンクが今も正しいか確かめられませんでした。まだ送っていません。少し待ってから、もう一度押してください。")
+        if files and not regear_api.same_release(draft["files"], files):
+            return await _ephemeral(interaction, "そのあとに、もっと新しいファイルが出ています。送っていません。20分くらいで、新しい下書きが届きます。")
+        state = device_log.update_state()                       # 確認している間に変わっていないか、もう一度見る
+        draft = state.get("draft") or {}
+        if draft.get("key") != key or str(draft.get("rev")) != parts[2] or draft.get("status") == "sent":
+            return await _ephemeral(interaction, "この見本は古くなりました。いちばん新しいものを使ってください。")
+        await _ephemeral(interaction, "📨 送っています…（1人1秒くらい）。終わったら、ここにお知らせします。")
+        sent, closed, failed = await _send_bsre_update(state)
+    logger.info("bsre のアップデートのお知らせ: 送れた %s人・閉じている %s人・失敗 %s人", sent, len(closed), len(failed))
+    result = f"📨 bsre のアップデートのお知らせを送りました：**{sent}人**"
+    if closed:
+        result += f"\n-# DM を閉じていて送れなかった人（{len(closed)}人）：" + " ".join(m.mention for m in closed[:30])
+    if failed:
+        result += f"\n⚠️ 通信の失敗で送れなかった人が {len(failed)}人 います。もう一度 **送る** を押すと、その人にだけ送ります。"
+    await _dm_body_staff(result[:2000])
+
+
+@bot.listen("on_interaction")
+async def on_update_interaction(interaction):
+    if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
+        return
+    custom_id = (interaction.data or {}).get("custom_id", "")
+    if not custom_id.startswith(UPDATE_PREFIX):
+        return
+    try:
+        await _handle_update_action(interaction, custom_id[len(UPDATE_PREFIX):].split(":"))
+    except discord.HTTPException as error:
+        log_http_error("bsre のアップデートのお知らせ", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("bsre のアップデートのお知らせ", error)
+        await _ephemeral(interaction, "エラーが発生しました。もう一度お試しください。")
+
+
 @bot.tree.command(name="メンバー", description="招待・クーポン・認証・bsre購入者へのお知らせ（オーナー用）")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)

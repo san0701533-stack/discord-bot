@@ -128,6 +128,16 @@ class DeviceLog:
             renewals.pop(key, None)
         self._save()
 
+    # ---- bsre のアップデートのお知らせ（{"seen": 知らせたファイル, "pending": 見つけたばかりのファイル, "draft": 下書き}）----
+    def update_state(self):
+        self._users()
+        return json.loads(json.dumps(self._data.get("update", {})))      # 写しを返す
+
+    def save_update_state(self, state):
+        self._users()
+        self._data["update"] = state
+        self._save()
+
     def open_renewal(self, user_id, now=None):
         """このお客様の、まだ終わっていない延長の申し込み（(番号, 記録)。なければ (None, None)）。
         リンクを送ったまま RENEWAL_STALE をすぎたものは、もう数えない（もう一度申し込める）。"""
