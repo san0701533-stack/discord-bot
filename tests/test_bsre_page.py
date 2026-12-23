@@ -1,0 +1,354 @@
+"""bsre のマイページ：印（bsre_page.py）と、サイト（verify_site/server.js）を本当に動かしての確かめ。
+
+サイトの確かめは Node.js が入っているときだけ動く（手元のパソコンの中だけで動かす。外には出ない）。
+"""
+import base64
+import hashlib
+import http.client
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+import bsre_page
+import verify_web
+
+SECRET = b"test-secret-for-site"
+BOT_KEY = b"only-the-bot-knows-this"
+USER = 1462791798891090084
+NOW = 1_800_000_000
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class TokenTests(unittest.TestCase):
+    def test_job_from_the_link_owner_is_accepted(self):
+        expires = NOW + bsre_page.SESSION_TTL
+        job = {"user_id": str(USER), "exp": expires, "proof": bsre_page.proof(BOT_KEY, USER, expires)}
+        self.assertEqual(bsre_page.job_user(BOT_KEY, job, now=NOW), USER)
+
+    def test_job_for_another_user_is_refused(self):
+        expires = NOW + bsre_page.SESSION_TTL
+        proof = bsre_page.proof(BOT_KEY, USER, expires)
+        self.assertIsNone(bsre_page.job_user(BOT_KEY, {"user_id": str(USER + 1), "exp": expires, "proof": proof}, now=NOW))
+        # 期限だけ先にのばしても通らない
+        self.assertIsNone(bsre_page.job_user(BOT_KEY, {"user_id": str(USER), "exp": expires + 1, "proof": proof}, now=NOW))
+
+    def test_expired_or_broken_job_is_refused(self):
+        expires = NOW - 1
+        proof = bsre_page.proof(BOT_KEY, USER, expires)
+        self.assertIsNone(bsre_page.job_user(BOT_KEY, {"user_id": str(USER), "exp": expires, "proof": proof}, now=NOW))
+        for job in (None, [], {}, {"user_id": "x", "exp": NOW + 9, "proof": "a"}, {"user_id": USER, "exp": NOW + 9},
+                    {"user_id": USER, "exp": NOW + 9, "proof": "あ"}, {"user_id": -5, "exp": NOW + 9, "proof": ""}):
+            self.assertIsNone(bsre_page.job_user(BOT_KEY, job, now=NOW))
+
+    def test_site_key_alone_cannot_make_a_proof(self):
+        # サイトと同じ鍵（SECRET）を知っていても、Bot の鍵がなければ、問い合わせの印は作れない
+        expires = NOW + 100
+        forged = bsre_page.proof(SECRET, USER, expires)
+        self.assertIsNone(bsre_page.job_user(BOT_KEY, {"user_id": USER, "exp": expires, "proof": forged}, now=NOW))
+
+    def test_link_token_holds_who_and_when(self):
+        token = bsre_page.make_link_token(SECRET, BOT_KEY, USER, now=NOW)
+        body = token.split(".")[0]
+        user_id, link_expires, session_expires, proof = json.loads(verify_web._unb64(body))
+        self.assertEqual((user_id, link_expires, session_expires), (str(USER), NOW + 15 * 60, NOW + 24 * 60 * 60))
+        self.assertEqual(bsre_page.job_user(BOT_KEY, {"user_id": user_id, "exp": session_expires, "proof": proof}, now=NOW), USER)
+        self.assertLess(len(f"https://rsgy-cgv19.puratya.com/bsre?t={token}"), 512)      # Discord のリンクボタンに入る長さ
+
+    def test_link_token_is_not_a_verify_token(self):
+        # マイページのリンクでは認証できない
+        self.assertIsNone(verify_web.token_info(SECRET, bsre_page.make_link_token(SECRET, BOT_KEY, USER, now=NOW), now=NOW))
+
+
+class PayloadTests(unittest.TestCase):
+    def payload(self, period, until=NOW + 86400, activated=True, device="iPhone 17", **more):
+        return bsre_page.status_payload(period, until, activated, device, price=8000, guide_price=5000, term="1ヶ月", now=NOW, **more)
+
+    def test_active(self):
+        got = self.payload("ok", name="りな", renewal="link_sent")
+        self.assertEqual(got, {"status": "ok", "name": "りな", "period": "ok", "now": NOW, "until": NOW + 86400,
+                               "activated": True, "device": "iPhone 17", "renewal": "link_sent",
+                               "price": 8000, "guide_price": 5000, "term": "1ヶ月"})
+
+    def test_frozen_shows_no_date_and_asks_for_the_code(self):
+        got = self.payload("frozen")
+        self.assertIsNone(got["until"])
+        self.assertFalse(got["activated"])
+        self.assertIsNone(got["device"])
+
+    def test_forever_shows_no_date(self):
+        self.assertIsNone(self.payload("forever", until=None)["until"])
+
+    def test_expired_keeps_the_date(self):
+        self.assertEqual(self.payload("end", until=NOW - 5)["until"], NOW - 5)
+
+    def test_unknown_renewal_state_is_dropped(self):
+        self.assertIsNone(self.payload("ok", renewal="done")["renewal"])
+        self.assertEqual(self.payload("ok", renewal="paid")["renewal"], "paid")
+
+    def test_no_device_name_when_not_activated(self):
+        self.assertIsNone(self.payload("ok", activated=False, device="iPhone 17")["device"])
+
+
+class BuildTests(unittest.TestCase):
+    def test_live_page_is_built_from_the_sources(self):
+        # tools/bsre_site の元のファイルを直したら、build.py で verify_site/bsre.html を作り直す
+        spec = importlib.util.spec_from_file_location("bsre_site_build", os.path.join(ROOT, "tools", "bsre_site", "build.py"))
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        with open(os.path.join(ROOT, "verify_site", "bsre.html"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), build.build(True), "python3 tools/bsre_site/build.py で作り直してください")
+        sample = build.build(False)
+        self.assertIn("const LIVE = false", sample)
+        self.assertIn("見本用のメモ", sample)
+
+
+class Site:
+    """verify_site/server.js を、空いているポートで動かす（folder を渡すと、そのフォルダのコピーで動かす）。"""
+
+    def __init__(self, folder=None):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        env = {**os.environ, "PORT": str(self.port), "VERIFY_SECRET": SECRET.decode()}
+        self.process = subprocess.Popen(["node", os.path.join(folder or os.path.join(ROOT, "verify_site"), "server.js")], env=env,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                if self.call("GET", "/")[0] == 200:
+                    return
+            except OSError:
+                time.sleep(0.05)
+        self.stop()
+        raise RuntimeError("サイトが起動しませんでした")
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(timeout=5)
+
+    def call(self, method, path, body=None, headers=None, timeout=40):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            data = None if body is None else json.dumps(body).encode()
+            conn.request(method, path, body=data, headers={**({"Content-Type": "application/json"} if data else {}), **(headers or {})})
+            resp = conn.getresponse()
+            return resp.status, dict(resp.getheaders()), resp.read()
+        finally:
+            conn.close()
+
+    def login(self, user=USER, **kwargs):
+        """リンクを開いて、サイトがブラウザにおぼえさせる印（クッキー）をもらう。もらえなければ None。"""
+        status, headers, _ = self.call("GET", f"/bsre?t={bsre_page.make_link_token(SECRET, BOT_KEY, user, **kwargs)}")
+        assert (status, headers["Location"]) == (302, "/bsre"), (status, headers)
+        return headers.get("Set-Cookie")
+
+    def cookie(self, user=USER):
+        return {"Cookie": self.login(user).split(";")[0]}
+
+
+BOT = {"X-Verify-Key": SECRET.decode()}
+needs_node = unittest.skipUnless(shutil.which("node"), "Node.js がないので、サイトの確かめは飛ばします")
+
+
+@needs_node
+class SiteTests(unittest.TestCase):
+    """verify_site/server.js を本当に動かして、リンク → クッキー → Bot への問い合わせ、を通しで確かめる。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.site = Site()
+        cls.call, cls.login, cls.cookie = cls.site.call, cls.site.login, cls.site.cookie
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.site.stop()
+
+    def get(self, path, headers=None):
+        return self.call("GET", path, headers=headers)
+
+    def bot_answers(self, answer):
+        """にせの Bot：問い合わせを1件取りに行って、answer（問い合わせを受け取って答えを返す関数）で答える。受け取った問い合わせを返す。"""
+        seen = []
+
+        def run():
+            _, _, raw = self.call("GET", "/api/bsre/jobs", headers=BOT)
+            for job in json.loads(raw)["jobs"]:
+                seen.append(job)
+                self.call("POST", "/api/bsre/result", {"id": job["id"], "data": answer(job)}, BOT)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        time.sleep(0.2)         # Bot が待っている所に、ページからの問い合わせが来る
+        return seen, thread
+
+    def test_page_is_served_with_a_script_rule(self):
+        status, headers, raw = self.get("/bsre")
+        self.assertEqual(status, 200)
+        html = raw.decode()
+        script = re.search(r"<script>([\s\S]*?)</script>", html).group(1)
+        want = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+        self.assertIn(f"script-src 'sha256-{want}'", headers["Content-Security-Policy"])
+        self.assertIn("connect-src 'self'", headers["Content-Security-Policy"])
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(headers["X-Page-Version"], hashlib.sha256(raw).hexdigest()[:8])
+        self.assertIn("const LIVE = true", html)
+        self.assertNotIn("見本用のメモ", html)
+
+    def test_link_gives_a_cookie_and_hides_the_token(self):
+        cookie = self.login()
+        self.assertTrue(cookie.startswith("__Host-bsre_s="))     # ほかのサイトからは入れられない名前
+        for word in ("HttpOnly", "Secure", "SameSite=Lax", "Path=/;"):
+            self.assertIn(word, cookie)
+        self.assertNotIn("Domain", cookie)
+        age = int(re.search(r"Max-Age=(\d+)", cookie).group(1))
+        self.assertTrue(24 * 3600 - 60 < age <= 24 * 3600)
+
+    def test_bad_links_give_no_cookie(self):
+        self.assertIsNone(self.login(now=time.time() - 16 * 60))                       # 15分をすぎたリンク
+        good = bsre_page.make_link_token(SECRET, BOT_KEY, USER)
+        body, sig = good.split(".")
+        other = bsre_page.make_link_token(SECRET, BOT_KEY, USER + 1).split(".")[0]
+        wrong_key = bsre_page.make_link_token(b"someone-else", BOT_KEY, USER)
+        verify = verify_web.make_token(SECRET, USER, 1)                                 # 認証のリンクでは開けない
+        for token in (f"{other}.{sig}", body, f"{body}.", "x.y", wrong_key, verify, "a" * 700):
+            status, headers, _ = self.get(f"/bsre?t={token}")
+            self.assertEqual(status, 302)
+            self.assertNotIn("Set-Cookie", headers)
+
+    def test_api_needs_the_cookie(self):
+        self.assertEqual(self.get("/bsre/api/me")[0], 401)
+        token = bsre_page.make_link_token(SECRET, BOT_KEY, USER)
+        for value in (token, "x.y", ""):       # リンクの印そのものは、クッキーとしては使えない
+            status, _, raw = self.get("/bsre/api/me", {"Cookie": f"__Host-bsre_s={value}"})
+            self.assertEqual((status, json.loads(raw)), (401, {"status": "login"}))
+        status, _, _ = self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, {"X-Bsre": "1"})
+        self.assertEqual(status, 401)
+
+    def test_me_goes_to_the_bot_with_a_proof_only_the_bot_can_check(self):
+        cookie = self.cookie(USER + 7)
+        # ユーザーIDは、数字のままだと JavaScript で下の桁がずれるので、いつも文字で受け渡しする
+        seen, thread = self.bot_answers(lambda job: {"status": "ok", "name": "お客様", "who": str(bsre_page.job_user(BOT_KEY, job))})
+        status, _, raw = self.get("/bsre/api/me", {**cookie, "Sec-Fetch-Site": "same-origin"})
+        thread.join(5)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw), {"status": "ok", "name": "お客様", "who": str(USER + 7)})
+        self.assertEqual(seen[0]["kind"], "me")
+        self.assertEqual(seen[0]["user_id"], str(USER + 7))
+        # すぐあとにもう一度聞いても、Bot には聞き直さない（少しの間おぼえている）
+        status, _, raw = self.get("/bsre/api/me", cookie)
+        self.assertEqual((status, json.loads(raw)["who"]), (200, str(USER + 7)))
+
+    def test_only_our_page_may_call(self):
+        cookie = self.cookie(USER + 8)
+        self.assertEqual(self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, cookie)[0], 403)        # 目印のヘッダーなし
+        for site in ("cross-site", "same-site", "none"):       # ほかのサイト・同じ会社の別のサイトから
+            self.assertEqual(self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, {**cookie, "X-Bsre": "1", "Sec-Fetch-Site": site})[0], 403)
+            self.assertEqual(self.get("/bsre/api/me", {**cookie, "Sec-Fetch-Site": site})[0], 403)
+
+    def test_activate_and_extend_reach_the_bot(self):
+        cookie = {**self.cookie(USER + 9), "X-Bsre": "1", "Sec-Fetch-Site": "same-origin"}
+        seen, thread = self.bot_answers(lambda job: {"status": "ok", "device": "iPhone 17"})
+        status, _, raw = self.call("POST", "/bsre/api/activate", {"code": "  https://t.me/x?start=YWN0OkFCQ0Q  "}, cookie)
+        thread.join(5)
+        self.assertEqual((status, json.loads(raw)), (200, {"status": "ok", "device": "iPhone 17"}))
+        self.assertEqual((seen[0]["kind"], seen[0]["code"]), ("activate", "https://t.me/x?start=YWN0OkFCQ0Q"))
+        self.assertEqual(bsre_page.job_user(BOT_KEY, seen[0]), USER + 9)
+
+        seen, thread = self.bot_answers(lambda job: {"status": "ok", "amount": 13000})
+        status, _, raw = self.call("POST", "/bsre/api/extend", {"guide": True, "url": "https://pay.paypay.ne.jp/abc", "amount": 1}, cookie)
+        thread.join(5)
+        self.assertEqual((status, json.loads(raw)), (200, {"status": "ok", "amount": 13000}))
+        self.assertEqual((seen[0]["kind"], seen[0]["guide"], seen[0]["url"]), ("extend", True, "https://pay.paypay.ne.jp/abc"))
+        self.assertNotIn("amount", seen[0])          # 金額は Bot が決める（ページからは受け取らない）
+
+    def test_broken_answer_from_the_bot_becomes_an_error(self):
+        cookie = {**self.cookie(USER + 10), "X-Bsre": "1"}
+        _, thread = self.bot_answers(lambda job: ["not", "an", "object"])
+        status, _, raw = self.call("POST", "/bsre/api/extend", {"url": "x"}, cookie)
+        thread.join(5)
+        self.assertEqual((status, json.loads(raw)), (200, {"status": "error"}))
+
+    def test_bot_endpoints_need_the_key(self):
+        self.assertEqual(self.get("/api/bsre/jobs")[0], 403)
+        self.assertEqual(self.call("POST", "/api/bsre/result", {"id": "x", "data": {"status": "ok"}}, {"X-Verify-Key": "nope"})[0], 403)
+
+    def test_bot_can_ask_without_waiting(self):
+        # Bot が起動したとき：つながるかを、待たずにすぐ確かめられる
+        started = time.time()
+        status, _, raw = self.call("GET", "/api/bsre/jobs?wait=0", headers=BOT)
+        self.assertEqual((status, json.loads(raw)), (200, {"jobs": []}))
+        self.assertLess(time.time() - started, 3)
+
+    def test_unreadable_address_does_not_stop_the_site(self):
+        with socket.create_connection(("127.0.0.1", self.site.port), timeout=5) as s:
+            s.sendall(b"GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            self.assertIn(b"400", s.recv(200))
+        self.assertEqual(self.get("/")[0], 200)
+
+    def test_verification_still_works(self):
+        token = verify_web.make_token(SECRET, USER, 5, name="りな")
+        status, _, raw = self.get(f"/verify?t={token}")
+        self.assertEqual(status, 200)
+        self.assertIn("りな さん", raw.decode())
+        self.assertEqual(self.get("/verify?t=" + bsre_page.make_link_token(SECRET, BOT_KEY, USER))[0], 400)   # マイページのリンクでは認証できない
+        seen = []
+
+        def bot():
+            _, _, raw = self.call("GET", "/api/jobs", headers=BOT)
+            for job in json.loads(raw)["jobs"]:
+                seen.append(job)
+                self.call("POST", "/api/result", {"id": job["id"], "status": "ok"}, BOT)
+
+        thread = threading.Thread(target=bot, daemon=True)
+        thread.start()
+        time.sleep(0.2)
+        status, _, raw = self.call("POST", "/verify/done", {"t": token, "fp": {"ua": "x"}, "marker": "m"})
+        thread.join(5)
+        self.assertEqual((status, json.loads(raw)), (200, {"status": "ok"}))
+        self.assertEqual((seen[0]["user_id"], seen[0]["guild_id"], seen[0]["marker"]), (str(USER), "5", "m"))
+
+
+@needs_node
+class SiteWithoutBotTests(unittest.TestCase):
+    """Bot が一度も来ていないサイト：待たせずに「今は読み込めません」と返す。"""
+
+    def test_me_says_the_bot_is_away(self):
+        site = Site()
+        try:
+            status, _, raw = site.call("GET", "/bsre/api/me", headers=site.cookie())
+            self.assertEqual((status, json.loads(raw)), (503, {"status": "bot"}))
+        finally:
+            site.stop()
+
+
+@needs_node
+class SiteWithoutPageTests(unittest.TestCase):
+    """server.js だけ新しくして、bsre.html をまだ置いていないサイト：マイページだけが出ない。認証は今までどおり動く。"""
+
+    def test_only_the_page_is_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("server.js", "page.html", "messages.json", "logo.jpg"):
+                shutil.copy(os.path.join(ROOT, "verify_site", name), folder)
+            site = Site(folder)
+            try:
+                self.assertEqual(site.call("GET", "/bsre")[0], 404)
+                self.assertEqual(site.call("GET", "/api/bsre/jobs?wait=0", headers=BOT)[0], 404)     # Bot は「まだ入っていない」と分かる
+                self.assertEqual(site.call("GET", "/verify?t=" + verify_web.make_token(SECRET, USER, 5))[0], 200)
+                # あとから bsre.html を置けば、サイトを再起動しなくても出る
+                shutil.copy(os.path.join(ROOT, "verify_site", "bsre.html"), folder)
+                self.assertEqual(site.call("GET", "/bsre")[0], 200)
+                self.assertEqual(site.call("GET", "/api/bsre/jobs?wait=0", headers=BOT)[0], 200)
+            finally:
+                site.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

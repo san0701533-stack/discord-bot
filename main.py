@@ -4,6 +4,7 @@ import sys
 import asyncio
 import base64
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -30,6 +31,7 @@ import sales_filter
 import invite_campaign
 import alt_guard
 import verify_web
+import bsre_page
 import regear_api
 
 
@@ -3785,13 +3787,16 @@ def render_recode_panel():
         ),
         image,
         _row(_btn("コードを送る", f"{RECODE_PREFIX}open", style=discord.ButtonStyle.primary, emoji="🔑"),
-             _btn("期限を延長する", "ext:start", emoji="🔁")),
+             _btn("期限を延長する", "ext:start", emoji="🔁"),
+             *([_btn("マイページ", f"{RECODE_PREFIX}page", emoji="🌌")] if VERIFY_SITE_URL else [])),
         _sep(),
         _text(
             "-# 使えるのは、RSGY で bsre 本体を買った方の、期限が切れていない bsre だけです\n"
             "-# 使えるiPhoneは1台です。別のiPhoneのコードを送ると、前のiPhoneでは使えなくなります\n"
             "-# コードはアプリを開き直すと変わることがあります。コピーしたら、すぐに送ってください\n"
-            "-# 返事はあなたにしか見えません"
+            + ("-# **マイページ** を押すと、Web のページで、今の期限とコードの状態を見られます（コードを送る・延長の申し込みもできます）\n"
+               if VERIFY_SITE_URL else "")
+            + "-# 返事はあなたにしか見えません"
         ),
     )
 
@@ -3866,12 +3871,64 @@ async def on_recode_interaction(interaction):
             await open_modal(interaction, build_activation_modal(f"{RECODE_PREFIX}m"))
         elif custom_id == f"{RECODE_PREFIX}m":
             await handle_recode(interaction)
+        elif custom_id == f"{RECODE_PREFIX}page":
+            await handle_page_link(interaction)
     except discord.HTTPException as error:
         log_http_error("bsreコード", error)
         await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
     except Exception as error:
         log_unexpected_error("bsreコード", error)
         await _ephemeral(interaction, "エラーが発生しました。もう一度お試しください。")
+
+
+async def recode_activate(user_id, code, place):
+    """送られたコードで、その人の bsre（こちらで買った・期限内のもの）を、その端末で使えるようにする。
+    「bsreコード」のチャンネルと、マイページの両方から呼ぶ（place は、ログとりなへの知らせに出す場所の名前）。
+    (答え, 続き) を返す。答えは {"status": …}：
+      ok（"device"・"until"）／none（買った記録がない）／expired（期限切れ）／not_found（そのコードが見つからない）
+      ／failed（REGeared の不調）
+    続き（ないときは None）は、お客様に返事をしたあとで await 続き() と呼ぶ（お客様を待たせないように、あとに回す）：
+      ok のときは名簿に残す（recode_done）、failed のときはりなに知らせる（_recode_failed）。"""
+    async with order_locks[f"recode:{user_id}"]:
+        # 買った人かは、Discord のユーザーIDで REGeared に聞く（ほかの人の bsre は使えない）
+        try:
+            customer = await regear_api.find_customer(user_id)
+            product, bought = await regear_api.owned_bsre(customer["id"]) if customer else (None, False)
+        except regear_api.RegearError as error:
+            return {"status": "failed"}, functools.partial(_recode_failed, user_id, error, place)
+        if product is None:
+            logger.info("%s: 使える bsre がない人 %s（買ったことが%s）", place, user_id, "ある" if bought else "ない")
+            return {"status": "expired" if bought else "none"}, None
+        try:
+            current = await regear_api.product(customer["id"], product["id"])
+        except regear_api.RegearError:
+            current = {}        # 前の端末は、りなに知らせるためだけに見る
+        result, error = await _regear_try_activate({"customer_id": customer["id"], "product_id": product["id"]}, code)
+        if result is None:
+            if error.code in ("device_not_found", "invalid_code", "invalid_request"):
+                return {"status": "not_found"}, None
+            return {"status": "failed"}, functools.partial(_recode_failed, user_id, error, place)
+        device = (result.get("device") or {}).get("name") or "?"
+        logger.info("%s: 使えるようにしました %s（%s）", place, user_id, device)
+        return ({"status": "ok", "device": device, "until": _iso_to_ts(product.get("next_payment_at"))},
+                functools.partial(recode_done, user_id, code, device, result, current, product["id"]))
+
+
+async def recode_done(user_id, code, device, result, current, product_id):
+    """recode_activate で使えるようになったあと：名簿に残し、導入の案内がコード待ちのままなら終わりにする。"""
+    await _report_bsre_device(user_id, result, current)
+    await _recode_finish_orders(user_id, product_id, code, device)
+
+
+RECODE_TEXT = {
+    "none": "RSGY で bsre 本体を買った記録が見つかりませんでした。\n"
+            "-# 買ったはずのときや、別の Discord のアカウントで買ったときは、チケットを開いてお知らせください",
+    "expired": "bsre の期限が切れています。続けて使いたいときは、チケットを開いてお知らせください。",
+    "not_found": "そのコードが見つかりませんでした。コードが新しくなっているかもしれません。\n"
+                 "bsre のアプリを開き直して、「**ログイン失敗**」の画面で **コピー** を押してから、もう一度 **コードを送る** に貼り付けてください。",
+    "failed": "今、うまく使えるようにできませんでした。少し待ってから、もう一度 **コードを送る** を押してください。\n"
+              "-# 何回やってもだめなときは、チケットを開いてお知らせください",
+}
 
 
 async def handle_recode(interaction):
@@ -3885,45 +3942,18 @@ async def handle_recode(interaction):
             "もう一度 **コードを送る** を押して、そのまま貼り付けてください。",
         )
     await _ack(interaction, ephemeral=True, thinking=True)
-    async with order_locks[f"recode:{user.id}"]:
-        # 買った人かは、押した人の Discord のユーザーIDで REGeared に聞く（ほかの人の bsre は使えない）
-        try:
-            customer = await regear_api.find_customer(user.id)
-            product, bought = await regear_api.owned_bsre(customer["id"]) if customer else (None, False)
-        except regear_api.RegearError as error:
-            return await _recode_failed(interaction, error)
-        if product is None:
-            logger.info("bsreコード: 使える bsre がない人 %s（買ったことが%s）", user.id, "ある" if bought else "ない")
-            return await _ephemeral(
-                interaction,
-                "bsre の期限が切れています。続けて使いたいときは、チケットを開いてお知らせください。" if bought else
-                "RSGY で bsre 本体を買った記録が見つかりませんでした。\n"
-                "-# 買ったはずのときや、別の Discord のアカウントで買ったときは、チケットを開いてお知らせください",
-            )
-        try:
-            current = await regear_api.product(customer["id"], product["id"])
-        except regear_api.RegearError:
-            current = {}        # 前の端末は、りなに知らせるためだけに見る
-        result, error = await _regear_try_activate({"customer_id": customer["id"], "product_id": product["id"]}, code)
-        if result is None:
-            if error.code in ("device_not_found", "invalid_code", "invalid_request"):
-                return await _ephemeral(
-                    interaction,
-                    "そのコードが見つかりませんでした。コードが新しくなっているかもしれません。\n"
-                    "bsre のアプリを開き直して、「**ログイン失敗**」の画面で **コピー** を押してから、もう一度 **コードを送る** に貼り付けてください。",
-                )
-            return await _recode_failed(interaction, error)
-        device = (result.get("device") or {}).get("name") or "?"
-        logger.info("bsreコード: 使えるようにしました %s（%s）", user.id, device)
-        until = _iso_to_ts(product.get("next_payment_at"))
+    answer, after = await recode_activate(user.id, code, "bsreコードのチャンネル")
+    if answer["status"] == "ok":
         await _ephemeral(
             interaction,
-            f"🎉 **bsre が使えるようになりました！**（{device}）\n"
+            f"🎉 **bsre が使えるようになりました！**（{answer['device']}）\n"
             "bsre のアプリを一度閉じて、開き直してください。"
-            + (f"\n-# 使えるのは <t:{until}:D> までです" if until else ""),
+            + (f"\n-# 使えるのは <t:{answer['until']}:D> までです" if answer["until"] else ""),
         )
-    await _report_bsre_device(user.id, result, current)
-    await _recode_finish_orders(user.id, product["id"], code, device)
+    else:
+        await _ephemeral(interaction, RECODE_TEXT[answer["status"]])
+    if after:
+        await after()
 
 
 # ---- bsre のお客様の名簿（別サーバーのフォーラム。貸し借り・転売に気づくためと、期限を見るため）----
@@ -4446,12 +4476,84 @@ def _extend_what_text(record):
     return f"bsre 延長（{cheat_guide.BODY_TERM}）　¥{record['amount']:,}"
 
 
+EXTEND_TICKET_TEXT = "サーバーでチケットを開いて「bsre 延長」とお知らせください。"
+
+
+async def extend_apply(user_id, guide, url, place=None):
+    """延長の申し込みを受け付けて、PayPayリンクをりなのDMに送る。Discord のフォームと、マイページの両方から呼ぶ
+    （place は、りなのDMに出す「どこから申し込んだか」。Discord のフォームからのときは None）。
+    {"status": …} を返す：ok（"amount"）／pending（もう申し込みがある。"paid"＝入金確認まで済んでいるか）
+    ／off（今は受け付けていない）／bad_url（PayPayリンクの形が違う）／regear（期限を確かめられなかった）
+    ／none（こちらで買った bsre がない）／forever（期限がない）／dm（りなに送れなかった）"""
+    if not regear_api.enabled():
+        return {"status": "off"}
+    _, pending = device_log.open_renewal(user_id)
+    if pending:
+        return {"status": "pending", "paid": pending.get("status") == "paid"}
+    match = PAYPAY_URL_RE.search((url or "").strip())
+    if not match:
+        return {"status": "bad_url"}
+    try:
+        customer = await regear_api.find_customer(user_id)
+        product = await regear_api.newest_bsre(customer["id"]) if customer else None
+    except regear_api.RegearError as error:
+        logger.warning("bsre の延長: REGeared を見られませんでした %s %s", user_id, error)
+        return {"status": "regear"}
+    if product is None:
+        return {"status": "none"}
+    if bsre_period_state(product) == "forever":
+        return {"status": "forever"}
+    async with order_locks[f"extuser:{user_id}"]:
+        _, pending = device_log.open_renewal(user_id)       # ロックの中で見直す（二重に送らないように）
+        if pending:
+            return {"status": "pending", "paid": pending.get("status") == "paid"}
+        renewal_id = secrets.token_hex(4)
+        record = {"user_id": user_id, "guide": guide, "amount": extend_amount(guide), "status": "link_sent",
+                  "sent_at": time.time()}
+        device_log.save_renewal(renewal_id, record)
+        content = (
+            f"<@{PAYPAY_CHEAT_USER_ID}>\n"
+            "🔁 **bsre の延長のPayPayリンクが届きました**\n"
+            f"内容：{_extend_what_text(record)}\n"
+            f"お客様：<@{user_id}>（ID: {user_id}）\n"
+            f"今の期限：{_extend_period_line(product)}\n"
+            f"リンク：{match.group(0)}\n"
+            + (f"-# {place}からの申し込みです\n" if place else "")
+            + "-# 受け取ったら **受け取りました**、PayPay で保留になっていたら **保留**、受け取れないままやめるときは **取り消す** を押してください\n"
+            "-# 「受け取りました」を押すと入金確認になり、お客様に DM で知らせます"
+        )
+        if not await _dm_body_staff(content, _extend_owner_view(renewal_id, record)):
+            record["status"] = "cancelled"
+            device_log.save_renewal(renewal_id, record)
+            return {"status": "dm"}
+    logger.info("bsre の延長のPayPayリンクを受付: %s %s", renewal_id, user_id)
+    return {"status": "ok", "amount": record["amount"]}
+
+
+def _extend_answer_text(answer):
+    """extend_apply の答えを、Discord でお客様に出す文にする。"""
+    status = answer["status"]
+    if status == "ok":
+        return (f"💳 **bsre の延長（¥{answer['amount']:,}）のPayPayリンクを受け付けました。**\n"
+                "今、担当のスタッフが受け取りを確かめています。**お客様がすることはありません。**\n"
+                "確認できたら延長して、DM（お客様だけに届くメッセージ）でお知らせします。")
+    if status == "pending":
+        return _extend_pending_text({"status": "paid" if answer.get("paid") else "link_sent"})
+    return {
+        "off": "今は、ここから延長を受け付けていません。" + EXTEND_TICKET_TEXT,
+        "bad_url": "PayPay受け取りリンクの形が違うようです。`https://pay.paypay.ne.jp/...` のリンクを、そのまま貼り付けてください。",
+        "regear": "今、期限を確かめられませんでした。少し待ってから、もう一度押してください。",
+        "none": "こちらで買った bsre が見つかりませんでした。" + EXTEND_TICKET_TEXT,
+        "forever": "お客様の bsre は期限がないので、延長はいりません。",
+        "dm": "PayPayリンクを担当に送れませんでした。少し時間をおいて、もう一度お試しください。だめなときは、" + EXTEND_TICKET_TEXT,
+    }[status]
+
+
 async def handle_extend(interaction, parts):
     """お客様：延長を申し込む（延長する → 入れ方の案内も要るか → PayPayリンクを送る）。返事は本人にだけ。"""
     user, action = interaction.user, parts[0]
-    ticket = "サーバーでチケットを開いて「bsre 延長」とお知らせください。"
     if not regear_api.enabled():
-        return await _ephemeral(interaction, "今は、ここから延長を受け付けていません。" + ticket)
+        return await _ephemeral(interaction, _extend_answer_text({"status": "off"}))
     _, pending = device_log.open_renewal(user.id)
     if pending:
         return await _ephemeral(interaction, _extend_pending_text(pending))
@@ -4459,78 +4561,43 @@ async def handle_extend(interaction, parts):
     if action == "plan":
         return await open_modal(interaction, build_extend_modal(guide))
     if action == "m":
-        match = PAYPAY_URL_RE.search((modal_values(interaction.data).get("paypay_url") or "").strip())
-        if not match:
-            return await _ephemeral(
-                interaction,
-                "PayPay受け取りリンクの形が違うようです。`https://pay.paypay.ne.jp/...` のリンクを、そのまま貼り付けてください。",
-            )
-    if action not in ("start", "m"):
-        return await _ephemeral(interaction, "不明な操作です。")
-    if action == "m":
+        url = (modal_values(interaction.data).get("paypay_url") or "").strip()
+        if not PAYPAY_URL_RE.search(url):
+            return await _ephemeral(interaction, _extend_answer_text({"status": "bad_url"}))
         await _ack(interaction, ephemeral=True, thinking=True)
-    else:
-        await _ack(interaction)
+        return await _ephemeral(interaction, _extend_answer_text(await extend_apply(user.id, guide, url)))
+    if action != "start":
+        return await _ephemeral(interaction, "不明な操作です。")
+    await _ack(interaction)
     try:
         customer = await regear_api.find_customer(user.id)
         product = await regear_api.newest_bsre(customer["id"]) if customer else None
     except regear_api.RegearError as error:
         logger.warning("bsre の延長: REGeared を見られませんでした %s %s", user.id, error)
-        return await _ephemeral(interaction, "今、期限を確かめられませんでした。少し待ってから、もう一度押してください。")
+        return await _ephemeral(interaction, _extend_answer_text({"status": "regear"}))
     if product is None:
-        return await _ephemeral(interaction, "こちらで買った bsre が見つかりませんでした。" + ticket)
+        return await _ephemeral(interaction, _extend_answer_text({"status": "none"}))
     if bsre_period_state(product) == "forever":
-        return await _ephemeral(interaction, "お客様の bsre は期限がないので、延長はいりません。")
-    line = _extend_period_line(product)
-    if action == "start":
-        expired = bsre_period_state(product) == "end"
-        text = (
-            "## 🔁 bsre の延長\n"
-            f"延長できるのは **{_extend_price_text()}** です。お支払いは PayPay です。\n"
-            f"今の期限：{line}\n"
-            + ("-# 期限が切れているので、延長したあと、bsre のアプリに出るコードをもう一度送ってもらいます\n" if expired else "")
-            + "\n**入れ方（導入）の案内も、もう一度必要ですか？**\n"
-            f"・今のまま使い続ける方 → **延長だけ**（¥{extend_amount(False):,}）\n"
-            "・機種を変えた・入れ直したいなどで、入れ方をもう一度スタッフに案内してほしい方 → "
-            f"**入れ方の案内も付ける**（＋¥{EXTEND_GUIDE_PRICE:,} で ¥{extend_amount(True):,}）\n"
-            "-# 押しても、まだお金はかかりません。次に出る画面で PayPay受け取りリンクを送ると、申し込みになります"
-        )
-        view = _view([
-            _button(f"延長だけ（¥{extend_amount(False):,}）", f"{EXTEND_PREFIX}plan:0", style=discord.ButtonStyle.primary, row=0),
-            _button(f"入れ方の案内も付ける（¥{extend_amount(True):,}）", f"{EXTEND_PREFIX}plan:1", row=0),
-        ])
-        if _expired(interaction):
-            return
-        return await interaction.followup.send(text, view=view, ephemeral=True)
-    async with order_locks[f"extuser:{user.id}"]:
-        _, pending = device_log.open_renewal(user.id)       # ロックの中で見直す（二重に送らないように）
-        if pending:
-            return await _ephemeral(interaction, _extend_pending_text(pending))
-        renewal_id = secrets.token_hex(4)
-        record = {"user_id": user.id, "guide": guide, "amount": extend_amount(guide), "status": "link_sent",
-                  "sent_at": time.time()}
-        device_log.save_renewal(renewal_id, record)
-        content = (
-            f"<@{PAYPAY_CHEAT_USER_ID}>\n"
-            "🔁 **bsre の延長のPayPayリンクが届きました**\n"
-            f"内容：{_extend_what_text(record)}\n"
-            f"お客様：<@{user.id}>（ID: {user.id}）\n"
-            f"今の期限：{line}\n"
-            f"リンク：{match.group(0)}\n"
-            "-# 受け取ったら **受け取りました**、PayPay で保留になっていたら **保留**、受け取れないままやめるときは **取り消す** を押してください\n"
-            "-# 「受け取りました」を押すと入金確認になり、お客様に DM で知らせます"
-        )
-        if not await _dm_body_staff(content, _extend_owner_view(renewal_id, record)):
-            record["status"] = "cancelled"
-            device_log.save_renewal(renewal_id, record)
-            return await _ephemeral(interaction, "PayPayリンクを担当に送れませんでした。少し時間をおいて、もう一度お試しください。だめなときは、" + ticket)
-    logger.info("bsre の延長のPayPayリンクを受付: %s %s", renewal_id, user.id)
-    await _ephemeral(
-        interaction,
-        f"💳 **bsre の延長（¥{record['amount']:,}）のPayPayリンクを受け付けました。**\n"
-        "今、担当のスタッフが受け取りを確かめています。**お客様がすることはありません。**\n"
-        "確認できたら延長して、DM（お客様だけに届くメッセージ）でお知らせします。",
+        return await _ephemeral(interaction, _extend_answer_text({"status": "forever"}))
+    expired = bsre_period_state(product) == "end"
+    text = (
+        "## 🔁 bsre の延長\n"
+        f"延長できるのは **{_extend_price_text()}** です。お支払いは PayPay です。\n"
+        f"今の期限：{_extend_period_line(product)}\n"
+        + ("-# 期限が切れているので、延長したあと、bsre のアプリに出るコードをもう一度送ってもらいます\n" if expired else "")
+        + "\n**入れ方（導入）の案内も、もう一度必要ですか？**\n"
+        f"・今のまま使い続ける方 → **延長だけ**（¥{extend_amount(False):,}）\n"
+        "・機種を変えた・入れ直したいなどで、入れ方をもう一度スタッフに案内してほしい方 → "
+        f"**入れ方の案内も付ける**（＋¥{EXTEND_GUIDE_PRICE:,} で ¥{extend_amount(True):,}）\n"
+        "-# 押しても、まだお金はかかりません。次に出る画面で PayPay受け取りリンクを送ると、申し込みになります"
     )
+    view = _view([
+        _button(f"延長だけ（¥{extend_amount(False):,}）", f"{EXTEND_PREFIX}plan:0", style=discord.ButtonStyle.primary, row=0),
+        _button(f"入れ方の案内も付ける（¥{extend_amount(True):,}）", f"{EXTEND_PREFIX}plan:1", row=0),
+    ])
+    if _expired(interaction):
+        return
+    return await interaction.followup.send(text, view=view, ephemeral=True)
 
 
 def _record_extend_sale(renewal_id, record):
@@ -4750,16 +4817,12 @@ async def _report_bsre_device(user_id, result, current):
         log_unexpected_error("bsre の端末のお知らせ", error)
 
 
-async def _recode_failed(interaction, error):
-    logger.warning("bsreコード: REGeared で使えるようにできませんでした %s %s", interaction.user.id, error)
-    await _ephemeral(
-        interaction,
-        "今、うまく使えるようにできませんでした。少し待ってから、もう一度 **コードを送る** を押してください。\n"
-        "-# 何回やってもだめなときは、チケットを開いてお知らせください",
-    )
+async def _recode_failed(user_id, error, place):
+    """REGeared の不調で使えるようにできなかったことを、りなに知らせる（お客様への返事は、呼んだ側が先に出す）。"""
+    logger.warning("%s: REGeared で使えるようにできませんでした %s %s", place, user_id, error)
     await _dm_body_staff(
-        f"⚠️ **bsreコードのチャンネルで、使えるようにできませんでした**：{_regear_error_text(error)}\n"
-        f"お客様：<@{interaction.user.id}>（ID: {interaction.user.id}）\n-# お客様には「少し待ってもう一度」と出しました"
+        f"⚠️ **{place}で、使えるようにできませんでした**：{_regear_error_text(error)}\n"
+        f"お客様：<@{user_id}>（ID: {user_id}）\n-# お客様には「少し待ってもう一度」と出しました"
     )
 
 
@@ -10850,6 +10913,164 @@ async def start_verify_site_loop():
     if VERIFY_SITE_URL and (_verify_site_task is None or _verify_site_task.done()):
         _verify_site_task = asyncio.create_task(verify_site_loop())
         logger.info(f"認証のサイト（{VERIFY_SITE_URL}）を見に行きます。")
+
+
+# ---- bsre のマイページ（Web）：「bsreコード」のチャンネルの「マイページ」→ その人専用のリンク → サイトで期限・コード・延長 ----
+# ページは認証と同じサイト（verify_site/server.js の /bsre。中身は verify_site/bsre.html ＝ tools/bsre_site で作る）。
+# Bot がサイトに問い合わせを取りに行く（/api/bsre/jobs）ので、Bot に外から入る入口はいらない。
+# だれが開いたかは、リンクの印で分かる（bsre_page.py）。期限などは、聞かれるたびに REGeared で調べる（サイトには置かない）。
+# Bot だけが持つ鍵（サイトは知らない）。サイトから来た問い合わせが、Bot がリンクを出した人のものかを確かめる
+BSRE_PAGE_KEY = hashlib.sha256(("rsgy-bsre-page:" + DISCORD_TOKEN).encode()).digest()
+BSRE_SITE_JOBS = 6              # 同時に調べる数
+_bsre_site_ready = False        # サイトにマイページが入っていて、Bot がつながっているか
+
+
+async def handle_page_link(interaction):
+    """「マイページ」：押した人専用のリンク（15分で切れる）を、本人にだけ出す。"""
+    if not _bsre_site_ready:
+        return await _ephemeral(interaction, "マイページは、今は準備中です。少し待ってから、もう一度押してください。")
+    token = bsre_page.make_link_token(VERIFY_SECRET, BSRE_PAGE_KEY, interaction.user.id)
+    view = _view([_button("マイページを開く", url=f"{VERIFY_SITE_URL}/bsre?t={token}", emoji="🌌")])
+    try:
+        await interaction.response.send_message(
+            "🌌 **あなた専用のマイページです**\n今の期限と、コードが有効化済みかを見られます。コードの有効化・延長の申し込みもできます。\n"
+            "-# 下のボタンは15分で使えなくなります。使えなくなったら、もう一度 **マイページ** を押してください\n"
+            "-# このボタンのリンクは、ほかの人に渡さないでください（開いた人が、あなたの bsre を操作できてしまいます）",
+            view=view, ephemeral=True)
+    except discord.HTTPException as error:
+        log_http_error("マイページのリンク", error)
+
+
+def _page_name(user_id):
+    """ページの右上に出す名前（Bot が覚えている分だけ。分からなければ出さない）。"""
+    guild = _customer_guild(user_id)
+    user = (guild.get_member(user_id) if guild else None) or bot.get_user(user_id)
+    return (getattr(user, "display_name", None) or getattr(user, "name", None) or "")[:40] or None
+
+
+async def bsre_page_status(user_id):
+    """マイページに出す、このお客様の bsre の今の状態（期限・コード・延長の申し込み）。"""
+    name = _page_name(user_id)
+    customer = await regear_api.find_customer(user_id)
+    found = await regear_api.newest_bsre(customer["id"]) if customer else None
+    if found is None:
+        return {"status": "none", "name": name}
+    detail = True
+    try:                        # 端末（有効化済みか）は、プロダクト1つを見ないと分からない
+        product = {**found, **await regear_api.product(customer["id"], found["id"])}
+    except regear_api.RegearError:
+        if found.get("is_active"):
+            raise
+        product, detail = found, False      # 期限切れのものは見られないことがある
+    slot = regear_api.activated_device(product)
+    history = device_log.history(user_id)
+    activated = bool(slot) if detail else bool(history)
+    device = slot.get("name") or (history[-1]["device"] if activated and history else None)
+    _, pending = device_log.open_renewal(user_id)
+    return bsre_page.status_payload(
+        bsre_period_state(product), _iso_to_ts(product.get("next_payment_at")), activated, device,
+        name=name, renewal=(pending or {}).get("status"),
+        price=cheat_guide.BODY_PRICE, guide_price=EXTEND_GUIDE_PRICE, term=cheat_guide.BODY_TERM)
+
+
+async def bsre_site_job(job):
+    """サイトから届いた問い合わせ1件に答える。(ページに返す答え, 答えたあとでする続き か None) を返す。
+    kind：me（今の状態）／activate（コードを送る）／extend（延長を申し込む）。"""
+    user_id = bsre_page.job_user(BSRE_PAGE_KEY, job)
+    if user_id is None:             # Bot がリンクを出した人ではない・期限が切れている
+        return {"status": "login"}, None
+    kind = job.get("kind")
+    try:
+        if kind == "me":
+            return await bsre_page_status(user_id), None
+        if kind == "activate":
+            code = parse_activation_code(str(job.get("code") or "")[:400])
+            if not ACTIVATION_CODE_RE.match(code):
+                return {"status": "bad_code"}, None
+            return await recode_activate(user_id, code, "マイページ")
+        if kind == "extend":
+            return await extend_apply(user_id, job.get("guide") is True, str(job.get("url") or "")[:300], "マイページ"), None
+    except regear_api.RegearError as error:
+        logger.warning("マイページ: REGeared を見られませんでした %s %s", user_id, error)
+        return {"status": "busy"}, None
+    return {"status": "error"}, None
+
+
+async def bsre_site_loop():
+    """VERIFY_SITE_URL のサイトに、マイページからの問い合わせを取りに行き続ける（認証の verify_site_loop と同じ形。入口は別）。
+    1件ずつ別々に調べる（だれか1人の調べものが長引いても、ほかの人を待たせない）。"""
+    global _bsre_site_ready
+    import aiohttp
+    headers = {"X-Verify-Key": VERIFY_SECRET.decode()}
+    limit, running = asyncio.Semaphore(BSRE_SITE_JOBS), set()
+
+    async def answer(session, job):
+        async with limit:
+            after = None
+            try:
+                data, after = await bsre_site_job(job)
+            except Exception as error:
+                log_unexpected_error("マイページ", error)
+                data = {"status": "error"}
+            try:
+                async with session.post(f"{VERIFY_SITE_URL}/api/bsre/result", headers=headers,
+                                        json={"id": job.get("id"), "data": data}) as resp:
+                    resp.raise_for_status()
+            except Exception as error:
+                logger.warning(f"マイページの答えを、サイトに返せませんでした：{error!r}")
+            if after:
+                try:
+                    await after()
+                except Exception as error:
+                    log_unexpected_error("マイページ（答えたあとの続き）", error)
+
+    wait, fails, told = 5, 0, None
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)) as session:
+        while True:
+            try:
+                # つながっているかまだ分からないあいだは、待たずにすぐ返してもらう（?wait=0）。
+                # つながったら、新しい問い合わせが来るまでサイトが最大25秒待って返す形にする
+                async with session.get(f"{VERIFY_SITE_URL}/api/bsre/jobs" + ("" if _bsre_site_ready else "?wait=0"),
+                                       headers=headers) as resp:
+                    if resp.status in (403, 404):
+                        _bsre_site_ready = False
+                        if told != resp.status:         # 同じことは1回だけ知らせる
+                            told = resp.status
+                            logger.warning(
+                                "サイトにマイページがまだ入っていません。verify_site の server.js と bsre.html を新しくして、サイトを再起動してください。"
+                                if resp.status == 404 else
+                                "マイページのサイトに断られました。サイトとBotの VERIFY_SECRET が同じか確かめてください。")
+                        await asyncio.sleep(60)
+                        continue
+                    resp.raise_for_status()
+                    jobs = (await resp.json(content_type=None)).get("jobs") or []
+                if not _bsre_site_ready:
+                    logger.info(f"マイページのサイト（{VERIFY_SITE_URL}/bsre）につながりました。")
+                _bsre_site_ready, wait, fails, told = True, 5, 0, None
+                for job in jobs:
+                    if isinstance(job, dict):
+                        task = asyncio.create_task(answer(session, job))
+                        running.add(task)
+                        task.add_done_callback(running.discard)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                fails += 1
+                if fails >= 3:
+                    _bsre_site_ready = False            # サイトにつながらないあいだは、「マイページ」のリンクを出さない
+                logger.warning(f"マイページのサイトにつながりません（{wait}秒後にもう一度）：{error!r}")
+                await asyncio.sleep(wait)
+                wait = min(wait * 2, 120)
+
+
+_bsre_site_task = None
+
+
+@bot.listen("on_ready")
+async def start_bsre_site_loop():
+    global _bsre_site_task
+    if VERIFY_SITE_URL and regear_api.enabled() and (_bsre_site_task is None or _bsre_site_task.done()):
+        _bsre_site_task = asyncio.create_task(bsre_site_loop())
 
 
 # ---- /貼る <名前> でチャンネルに貼るもの ----

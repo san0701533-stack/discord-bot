@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!--sample-->
+<title>RSGY bsre サイト 見本</title>
+<meta name="claude:search" content="RSGY の bsre のお客様用サイトの見本です。開くと真っ黒な画面に RSGY の文字が左右からつながり、そのあと、金色に光るガスの円盤を斜めにまとったブラックホールが静かに浮かび上がります。最初の画面はブラックホールと、その後ろの BS と RE の文字だけで、文字はブラックホールの重力で、ブラックホールを囲むように曲がって見えます。下のバーから 期限・機能・設定・リセラー を選べます。期限のページでは、残りの日数・期限の日にち・コードが有効化済みかを見られて、コードを有効化する画面と、期限を延ばす（延長を申し込む）画面まで開けます。出ている日にち・機種は見本の数字で、送っても何も起きません。機能・設定・リセラーの中身はまだ入っていません。">
+<!--/sample-->
+<!--live-->
+<title>RSGY bsre</title>
+<meta name="robots" content="noindex,nofollow">
+<!--/live-->
+<meta name="theme-color" content="#000000">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500&family=League+Gothic&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* 真っ黒な宇宙に、ブラックホールが1つ。その上に白い文字と細い線だけを置く。
+   動きは全部「左右から来て、真ん中でつながる／左右に分かれる」でそろえる。 */
+:root{
+  color-scheme:dark;
+  --bar-h:calc(64px + env(safe-area-inset-bottom));
+  --sheet-top:clamp(120px,23vh,172px);
+  --black:#000;
+  --ink:#ececec;
+  --mute:#8b8e94;
+  --hair:rgba(255,255,255,.14);
+  --ok:#55c98a;              /* 状態の色 */
+  --latin:'Jost','Futura','Avenir Next',sans-serif;
+  --jp:'Zen Kaku Gothic New','Hiragino Sans','Yu Gothic',sans-serif;
+  --lock:cubic-bezier(.7,0,.15,1);      /* 加速して、ぴたっと止まる */
+  --out:cubic-bezier(.16,1,.3,1);
+  --vh:1vh;
+}
+@supports (height:1dvh){:root{--vh:1dvh}}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:var(--black)}
+body{color:var(--ink);font-family:var(--jp);font-weight:500;-webkit-font-smoothing:antialiased;overflow:hidden}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:1.5px solid #fff;outline-offset:3px}
+#space{position:fixed;inset:0;width:100%;height:100%;display:block}
+.app{position:relative;height:100%;overflow:hidden}
+.app::before{content:"";position:absolute;left:0;right:0;top:0;height:104px;background:linear-gradient(180deg,rgba(0,0,0,.6),rgba(0,0,0,0));pointer-events:none}
+
+/* ───────── ロゴ（開いたときは真っ黒な画面の真ん中。そのあと、ブラックホールのすぐ上へ上がる） ───────── */
+.hero{position:absolute;inset:0;display:grid;place-items:center;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+.mark{position:relative;font-size:clamp(56px,19vw,100px);transition:transform 1.15s var(--lock)}
+.pre .mark{transition:none}
+.lift .mark{transform:translateY(calc(var(--vh)*-50 + var(--logo-y,118px))) scale(var(--logo-s,.46))}
+.home.in-detail .mark{transform:translateY(calc(var(--vh)*-50 + 40px)) scale(.4)}
+.logo{display:flex;justify-content:center;font-family:var(--latin);font-size:1em;font-weight:500;line-height:1;letter-spacing:.2em;padding-left:.2em;font-kerning:none;white-space:nowrap}
+.half{display:inline-block;will-change:transform,filter;text-shadow:0 0 .2em rgba(0,0,0,.9),0 0 .55em rgba(0,0,0,.65)}
+.beam{position:absolute;top:50%;height:1px;width:50vw;pointer-events:none;opacity:0}
+.beam.l{right:50%;background:linear-gradient(90deg,rgba(255,255,255,0),#fff);transform-origin:left}
+.beam.r{left:50%;background:linear-gradient(270deg,rgba(255,255,255,0),#fff);transform-origin:right}
+.flare{position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none}
+.flare i{position:absolute;opacity:0;transform:translate(-50%,-50%)}
+.flare .core{width:.9em;height:.9em;border-radius:50%;background:radial-gradient(circle,#fff 0,rgba(255,255,255,.55) 18%,rgba(255,255,255,0) 68%)}
+.flare .streak{width:96vw;height:3px;border-radius:50%;background:radial-gradient(closest-side,#fff,rgba(190,215,255,.5) 40%,rgba(160,195,255,0))}
+.flare .halo{width:60vw;height:.5em;border-radius:50%;background:radial-gradient(closest-side,rgba(200,220,255,.22),rgba(200,220,255,0))}
+.user{position:absolute;top:14px;right:18px;z-index:4;font-size:12px;color:var(--mute);opacity:0;transition:opacity .8s .6s;pointer-events:none}
+.replay{position:absolute;top:0;left:6px;z-index:4;padding:15px 12px;border:0;background:none;font-size:11px;letter-spacing:.06em;color:#7d8086;opacity:0;pointer-events:none;transition:opacity .8s .6s}
+.home .user,.home .replay{opacity:1}
+.home .replay{pointer-events:auto}
+.home.in-detail .replay{opacity:0;pointer-events:none;transition:opacity .3s}
+.replay:active{color:#d0d2d6}
+/* 3Dが使えない端末では、絵のかわりに文字で出す */
+.lockup{display:none;position:absolute;left:0;right:0;top:calc(46% - .5em);justify-content:center;align-items:center;gap:.2em;font-family:'League Gothic','Oswald',Impact,sans-serif;font-weight:400;font-size:clamp(60px,26vw,150px);letter-spacing:.04em;line-height:1}
+.lockup i{width:.8em;height:.8em;border-radius:50%;border:2px solid #f0c98a;box-shadow:0 0 22px rgba(255,190,110,.7),0 0 6px rgba(255,190,110,.9) inset}
+.no-gl.home:not(.in-detail) .lockup{display:flex}
+
+.pre .half{opacity:0}
+.play .half.L{animation:fromL 1s var(--lock) .1s both,glow 1.5s ease-out 1.08s both}
+.play .half.R{animation:fromR 1s var(--lock) .1s both,glow 1.5s ease-out 1.08s both}
+.play .beam{animation:beam 1.25s var(--lock) both}
+.play .flare .core{animation:core .8s ease-out 1.04s both}
+.play .flare .streak{animation:streak 1.15s var(--out) 1.04s both}
+.play .flare .halo{animation:core 1.5s ease-out 1.04s both}
+@keyframes fromL{from{transform:translateX(-62vw);filter:blur(10px);opacity:0}35%{opacity:1}to{transform:none;filter:blur(0);opacity:1}}
+@keyframes fromR{from{transform:translateX(62vw);filter:blur(10px);opacity:0}35%{opacity:1}to{transform:none;filter:blur(0);opacity:1}}
+@keyframes glow{from{color:#fff;text-shadow:0 0 .32em rgba(255,255,255,.95),0 0 1em rgba(170,200,255,.6)}to{color:var(--ink);text-shadow:0 0 .2em rgba(0,0,0,.9),0 0 .55em rgba(0,0,0,.65)}}
+@keyframes beam{0%{transform:scaleX(0);opacity:0}18%{opacity:.9}78%{transform:scaleX(1);opacity:.9}100%{transform:scaleX(1);opacity:0}}
+@keyframes core{0%{opacity:0;transform:translate(-50%,-50%) scale(.2)}18%{opacity:1}100%{opacity:0;transform:translate(-50%,-50%) scale(1.5)}}
+@keyframes streak{0%{opacity:0;transform:translate(-50%,-50%) scaleX(.05)}14%{opacity:1}100%{opacity:0;transform:translate(-50%,-50%) scaleX(1)}}
+
+/* ───────── 各ページ：バーで選ぶと、ブラックホールが上へ小さくなって、その下に出る ───────── */
+.sheet{position:absolute;left:0;right:0;top:var(--sheet-top);bottom:0;z-index:2;display:flex;flex-direction:column;padding-bottom:var(--bar-h);
+  background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.84) 64px,rgba(0,0,0,.96) 150px);opacity:0;visibility:hidden;pointer-events:none;transition:opacity .55s,visibility 0s .55s}
+.in-detail .sheet{opacity:1;visibility:visible;pointer-events:auto;transition:opacity .9s .12s var(--out),visibility 0s}
+.sheet::before,.sheet::after{content:"";position:absolute;top:0;height:1px;width:50%;background:var(--hair);transform:scaleX(0);transition:transform .5s var(--lock)}
+.sheet::before{left:0;transform-origin:left}.sheet::after{right:0;transform-origin:right}
+.in-detail .sheet::before,.in-detail .sheet::after{transform:none;transition:transform 1s .25s var(--lock)}
+.content{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain}
+.content::-webkit-scrollbar{display:none}
+
+/* ───────── 下のバー（左の2つは左から、右の2つは右から入ってくる） ───────── */
+.bar{position:absolute;left:0;right:0;bottom:0;z-index:3;padding-bottom:env(safe-area-inset-bottom);
+  background:linear-gradient(180deg,rgba(0,0,0,.34),rgba(0,0,0,.8));opacity:0;pointer-events:none;transition:opacity .5s}
+.home .bar{opacity:1;pointer-events:auto;transition:opacity 1s .1s}
+.bar::before,.bar::after{content:"";position:absolute;top:0;height:1px;width:50%;background:var(--hair);transform:scaleX(0)}
+.bar::before{left:0;transform-origin:left}.bar::after{right:0;transform-origin:right}
+.home .bar::before,.home .bar::after{transform:none;transition:transform 1.1s .15s var(--lock)}
+.tabs{position:relative;display:grid;grid-template-columns:repeat(4,1fr);max-width:500px;margin:0 auto;padding:0 6px}
+.tabs a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;height:64px;color:#c3c5ca;transition:color .45s}
+.tabs .no{font-family:var(--latin);font-size:10px;line-height:1;letter-spacing:.26em;padding-left:.26em;color:#72757b;transition:color .45s}
+.tabs .ti{font-size:14.5px;line-height:1;font-weight:500;letter-spacing:.14em;padding-left:.14em;white-space:nowrap}
+.tabs.has a{color:#7e8187}
+.tabs a.on{color:#fff}
+.tabs a.on .no{color:#d8bb8e}
+.tabs a:active .ti{opacity:.6}
+.home .tabs a.l{animation:inL .9s var(--out) calc(.35s + var(--i,0)*90ms) backwards}
+.home .tabs a.r{animation:inR .9s var(--out) calc(.35s + var(--i,0)*90ms) backwards}
+/* 選んでいる所の上に、細い光の線 */
+.ind{position:absolute;top:0;left:6px;width:calc((100% - 12px)/4);height:1px;pointer-events:none;opacity:0;transform:translateX(calc(var(--sel,0)*100%));transition:transform .7s var(--lock),opacity .45s}
+.ind::before{content:"";position:absolute;left:16%;right:16%;top:0;height:1px;background:linear-gradient(90deg,rgba(255,255,255,0),#fff 32%,#fff 68%,rgba(255,255,255,0));box-shadow:0 0 9px rgba(255,214,160,.75)}
+.tabs.has .ind{opacity:1}
+.view{max-width:460px;margin:0 auto;padding:4px 22px 30px}
+.view[hidden]{display:none}
+
+.enter .up{animation:up .8s var(--out) calc(.32s + var(--i,0)*70ms) both}
+.out .up,.out .back,.out .head .no{animation:fade .25s both}
+.out .head h2 .tl{animation:outL .34s cubic-bezier(.6,0,.9,.4) both}
+.out .head h2 .tr{animation:outR .34s cubic-bezier(.6,0,.9,.4) both}
+.out .head::before,.out .head::after{animation:unline .34s cubic-bezier(.6,0,.9,.4) both}
+@keyframes inL{from{transform:translateX(-56px);opacity:0;filter:blur(5px)}to{transform:none;opacity:1;filter:blur(0)}}
+@keyframes inR{from{transform:translateX(56px);opacity:0;filter:blur(5px)}to{transform:none;opacity:1;filter:blur(0)}}
+@keyframes outL{to{transform:translateX(-70px);opacity:0;filter:blur(5px)}}
+@keyframes outR{to{transform:translateX(70px);opacity:0;filter:blur(5px)}}
+@keyframes line{from{transform:scaleX(0)}to{transform:none}}
+@keyframes unline{to{transform:scaleX(0)}}
+@keyframes up{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
+@keyframes fade{to{opacity:0}}
+
+.back{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mute);padding:8px 10px 8px 0}
+.back::before{content:"";width:7px;height:7px;margin-top:-4px;border-left:1.5px solid #74777d;border-bottom:1.5px solid #74777d;transform:rotate(-45deg)}
+.enter .back{animation:up .6s var(--out) .1s both}
+.head{position:relative;padding:12px 0 20px;margin-bottom:6px;text-align:center}
+.head .no{font-family:var(--latin);font-size:12px;letter-spacing:.3em;color:var(--mute)}
+.head h2{display:flex;justify-content:center;font-size:34px;font-weight:500;letter-spacing:.16em;padding-left:.16em;line-height:1.3;white-space:nowrap}
+.head h2 span{display:inline-block}
+.head::before,.head::after{content:"";position:absolute;bottom:0;height:1px;width:50%;background:var(--hair)}
+.head::before{left:0;transform-origin:left}.head::after{right:0;transform-origin:right}
+.enter .head h2 .tl{animation:tL .8s var(--lock) both}
+.enter .head h2 .tr{animation:tR .8s var(--lock) both}
+.enter .head .no{animation:up .6s var(--out) .5s both}
+.enter .head::before,.enter .head::after{animation:line .8s var(--lock) both}
+@keyframes tL{from{transform:translateX(-52vw);filter:blur(8px);opacity:0}40%{opacity:1}to{transform:none;filter:blur(0)}}
+@keyframes tR{from{transform:translateX(52vw);filter:blur(8px);opacity:0}40%{opacity:1}to{transform:none;filter:blur(0)}}
+.lead{font-size:14.5px;line-height:1.85;color:#cfd0d3;font-weight:400;padding:14px 0 4px;text-wrap:pretty}
+.rows{margin-top:6px}
+.rw{display:flex;align-items:baseline;gap:14px;padding:15px 0;border-bottom:1px solid var(--hair);font-size:15px}
+.rw dt{flex:none;width:4.6em;font-size:12.5px;color:var(--mute)}
+.rw dd{flex:1;min-width:0;display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px}
+.rw dd small{font-size:12.5px;color:var(--mute);font-weight:400}
+.rw .n{font-family:var(--latin);font-size:22px;font-weight:400;font-variant-numeric:tabular-nums}
+.dot{align-self:center;width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.acts{display:flex;flex-direction:column;gap:9px;margin-top:22px}
+.b{height:52px;border-radius:2px;border:1px solid #3d3f44;background:rgba(0,0,0,.45);font-size:15px;font-weight:500;letter-spacing:.08em}
+.b.main{border:0;background:#ececec;color:#000;font-weight:700}
+.b:active{opacity:.7}
+.msg{min-height:1.7em;margin-top:10px;font-size:12.5px;color:var(--mute);font-weight:400;text-align:center}
+.slot{padding:16px 0;border-bottom:1px solid var(--hair)}
+.slot b{display:block;font-size:16px;font-weight:500;letter-spacing:.04em;color:#7b7e84}
+.slot span{display:block;font-size:13px;color:#5f6268;font-weight:400;margin-top:3px}
+.memo{margin-top:18px;padding:12px 14px;border:1px dashed #44464b;border-radius:2px;font-size:12.5px;line-height:1.75;color:#a4a7ad;font-weight:400;background:rgba(0,0,0,.4)}
+.memo b{color:#cfd0d3;font-weight:500}
+
+/* ───────── 期限のページ：コードを送る・延長を申し込む ───────── */
+.pane[hidden]{display:none}
+.pane.swap{animation:up .5s var(--out) both}
+.pane.swap .up{animation-duration:.5s;animation-delay:calc(var(--i,0)*40ms)}   /* 入力の画面から戻ったときは、待たせずに出す */
+.out .pane{animation:fade .25s both}
+.dim{color:var(--mute);font-weight:400}
+.dot.off{background:none;border:1px solid #74777d}
+.b[disabled]{opacity:.38}
+.b[hidden]{display:none}
+.msg.warn{color:#e3b3a0}
+.msg.good{color:#b9dcc6}
+.msg:empty{min-height:0;margin:0}
+.fine{margin-top:16px;font-size:12.5px;line-height:1.8;color:var(--mute);font-weight:400;list-style:none}
+ul.fine li{position:relative;padding-left:1em}
+ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;height:3px;border-radius:50%;background:#74777d}
+.ft{padding:18px 0 4px;font-size:17px;font-weight:500;letter-spacing:.12em}
+.steps{list-style:none;counter-reset:st;margin-top:6px}
+.steps li{counter-increment:st;position:relative;padding:11px 0 11px 2.5em;border-bottom:1px solid var(--hair);font-size:14.5px;line-height:1.7;color:#cfd0d3;font-weight:400}
+.steps li::before{content:counter(st,decimal-leading-zero);position:absolute;left:0;top:14px;font-family:var(--latin);font-size:11px;letter-spacing:.14em;color:#d8bb8e}
+.steps b{color:#fff;font-weight:500}
+.field{display:block;width:100%;margin-top:14px;padding:13px 14px;border:1px solid #3d3f44;border-radius:2px;background:rgba(0,0,0,.5);color:var(--ink);font:400 16px/1.55 var(--jp);outline:0;-webkit-appearance:none;appearance:none;resize:none}
+.field::placeholder{color:#6d7076}
+.field:focus{border-color:#b4b6bb}
+.fl{display:block;margin-top:20px;font-size:12.5px;color:var(--mute);font-weight:400}
+.fl + .field{margin-top:8px}
+.plans{border:0;min-width:0;margin-top:18px}
+.plans legend{padding:0 0 4px;font-size:14px;line-height:1.7;color:#cfd0d3;font-weight:400}
+.plan{display:flex;align-items:flex-start;gap:13px;padding:14px 0;border-bottom:1px solid var(--hair)}
+.plan input{-webkit-appearance:none;appearance:none;flex:none;width:17px;height:17px;margin-top:3px;border:1px solid #74777d;border-radius:50%;background:none}
+.plan input:checked{border-color:#ececec;background:radial-gradient(circle,#ececec 0 38%,rgba(236,236,236,0) 44%)}
+.plan .pt{flex:1;min-width:0}
+.plan .pn{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:15px}
+.plan .pn b{font-weight:500}
+.plan .pn i{font-style:normal;font-family:var(--latin);font-size:17px;font-variant-numeric:tabular-nums}
+.plan small{display:block;margin-top:3px;font-size:12.5px;line-height:1.65;color:var(--mute);font-weight:400}
+
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body class="pre">
+<canvas id="space" aria-hidden="true"></canvas>
+<div class="app">
+  <header class="hero" id="hero">
+    <div class="mark">
+      <i class="beam l"></i><i class="beam r"></i>
+      <h1 class="logo" aria-label="RSGY bsre"><span class="half L" aria-hidden="true">RS</span><span class="half R" aria-hidden="true">GY</span></h1>
+      <div class="flare" aria-hidden="true"><i class="halo"></i><i class="streak"></i><i class="core"></i></div>
+    </div>
+    <div class="lockup" aria-hidden="true">BS<i></i>RE</div>
+  </header>
+  <button class="replay" id="replay" type="button">演出をもう一度見る</button>
+  <div class="user" id="user"></div>
+
+  <div class="sheet">
+  <main class="content" id="content">
+    <section class="view" id="p-kigen" data-title="期限" data-no="01" hidden>
+      <a class="back" href="#">閉じる</a>
+      <div class="head"></div>
+
+      <!-- 期限とコード -->
+      <div class="pane" id="k-main">
+        <dl class="rows">
+          <div class="rw up" style="--i:0"><dt>残り</dt><dd id="k-left"></dd></div>
+          <div class="rw up" style="--i:1"><dt>期限</dt><dd id="k-until"></dd></div>
+          <div class="rw up" style="--i:2"><dt>コード</dt><dd id="k-code"></dd></div>
+        </dl>
+        <div class="acts up" style="--i:3">
+          <button class="b main" type="button" id="k-go-code">コードを有効化する</button>
+          <button class="b" type="button" id="k-go-ext">期限を延ばす</button>
+        </div>
+        <p class="msg up" style="--i:4" id="k-note" role="status"></p>
+<!--sample-->
+        <div class="memo up" style="--i:5"><b>見本用のメモ</b><br>日にち・機種は見本の数字です。本番では、お客様ごとの期限とコードの状態が出ます。ボタンを押すと、入力の画面まで見られます（見本なので、送っても何も起きません）。</div>
+<!--/sample-->
+      </div>
+
+      <!-- 読み込めない・リンクが切れている・買った記録がない -->
+      <div class="pane" id="k-stop" hidden>
+        <p class="lead" id="k-stop-t"></p>
+        <p class="fine" id="k-stop-s"></p>
+        <div class="acts"><button class="b" type="button" id="k-reload">もう一度読み込む</button></div>
+      </div>
+
+      <!-- コードを有効化する -->
+      <form class="pane" id="f-code" hidden novalidate>
+        <h3 class="ft">コードを有効化する</h3>
+        <ol class="steps">
+          <li>bsre のアプリを開きます</li>
+          <li>「<b>ログイン失敗</b>」と出たら、右の <b>コピー</b> を押します</li>
+          <li>下の四角を長押しして <b>ペースト</b> を押します</li>
+          <li><b>送る</b> を押します</li>
+        </ol>
+        <textarea class="field" id="c-code" rows="3" maxlength="400" placeholder="ここを長押しして「ペースト」を押します" aria-label="アプリの「コピー」で写したもの" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+        <p class="msg" id="c-msg" role="status"></p>
+        <div class="acts">
+          <button class="b main" type="submit">送る</button>
+          <button class="b" type="button" data-cancel>やめる</button>
+        </div>
+        <ul class="fine">
+          <li>使える端末は1台です。別の端末のコードを送ると、前の端末では使えなくなります</li>
+          <li>コードは、アプリを開き直すと変わることがあります。コピーしたら、すぐに送ってください</li>
+        </ul>
+      </form>
+
+      <!-- 期限を延ばす -->
+      <form class="pane" id="f-ext" hidden novalidate>
+        <h3 class="ft">期限を延ばす</h3>
+        <p class="lead" id="e-lead"></p>
+        <p class="fine" id="e-now"></p>
+        <fieldset class="plans">
+          <legend>入れ方（導入）の案内も、もう一度必要ですか？</legend>
+          <label class="plan"><input type="radio" name="plan" value="0" checked><span class="pt"><span class="pn"><b>延長だけ</b><i id="e-p0"></i></span><small>今のまま使い続ける方</small></span></label>
+          <label class="plan"><input type="radio" name="plan" value="1"><span class="pt"><span class="pn"><b>入れ方の案内も付ける</b><i id="e-p1"></i></span><small>機種を変えた・入れ直したいなどで、入れ方をもう一度スタッフに案内してほしい方</small></span></label>
+        </fieldset>
+        <label class="fl" for="e-url" id="e-url-l">PayPay受け取りリンク</label>
+        <input class="field" id="e-url" type="url" inputmode="url" maxlength="300" placeholder="https://pay.paypay.ne.jp/..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <p class="msg" id="e-msg" role="status"></p>
+        <div class="acts">
+          <button class="b main" type="submit">申し込む</button>
+          <button class="b" type="button" data-cancel>やめる</button>
+        </div>
+        <ul class="fine">
+          <li><b>申し込む</b> を押すと、リンクが担当のスタッフに届いて、申し込みになります</li>
+          <li>受け取りを確かめてから延長して、DM（お客様だけに届くメッセージ）でお知らせします</li>
+        </ul>
+      </form>
+    </section>
+
+    <section class="view" id="p-kino" data-title="機能" data-no="02" hidden>
+      <a class="back" href="#">閉じる</a>
+      <div class="head"></div>
+<!--sample-->
+      <p class="lead up" style="--i:0">bsre でできることの一覧です。</p>
+      <div class="up" style="--i:1">
+        <div class="slot"><b>（機能の名前）</b><span>（どんな機能かを一言で）</span></div>
+        <div class="slot"><b>（機能の名前）</b><span>（どんな機能かを一言で）</span></div>
+        <div class="slot"><b>（機能の名前）</b><span>（どんな機能かを一言で）</span></div>
+      </div>
+      <div class="memo up" style="--i:2"><b>見本用のメモ</b><br>機能の名前と説明は、まだ入れていません。一覧をもらえたら入れます。写真や短い動画を付けることもできます。</div>
+<!--/sample-->
+<!--live-->
+      <p class="lead up" style="--i:0">準備中です。</p>
+<!--/live-->
+    </section>
+
+    <section class="view" id="p-settei" data-title="設定" data-no="03" hidden>
+      <a class="back" href="#">閉じる</a>
+      <div class="head"></div>
+<!--sample-->
+      <p class="lead up" style="--i:0">bsre の設定を、こちらで用意します。本体とは別料金です。</p>
+      <dl class="rows up" style="--i:1">
+        <div class="rw"><dt>料金</dt><dd>未定</dd></div>
+        <div class="rw"><dt>内容</dt><dd>未定</dd></div>
+      </dl>
+      <div class="acts up" style="--i:2"><button class="b main" type="button" data-demo>設定を申し込む</button></div>
+      <div class="msg" role="status"></div>
+      <div class="memo up" style="--i:3"><b>見本用のメモ</b><br>何をする設定か、値段、申し込んでから届くまでの流れが決まったら入れます。</div>
+<!--/sample-->
+<!--live-->
+      <p class="lead up" style="--i:0">準備中です。</p>
+<!--/live-->
+    </section>
+
+    <section class="view" id="p-reseller" data-title="リセラー" data-no="04" hidden>
+      <a class="back" href="#">閉じる</a>
+      <div class="head"></div>
+<!--sample-->
+      <p class="lead up" style="--i:0">bsre を、自分のお客様に販売したい方のページです。</p>
+      <dl class="rows up" style="--i:1">
+        <div class="rw"><dt>条件</dt><dd>未定</dd></div>
+        <div class="rw"><dt>仕入れ値</dt><dd>未定</dd></div>
+      </dl>
+      <div class="acts up" style="--i:2"><button class="b main" type="button" data-demo>リセラーに申し込む</button></div>
+      <div class="msg" role="status"></div>
+      <div class="memo up" style="--i:3"><b>見本用のメモ</b><br>だれがなれるか、いくらで仕入れるか、売り方の決まりが決まったら入れます。</div>
+<!--/sample-->
+<!--live-->
+      <p class="lead up" style="--i:0">準備中です。</p>
+<!--/live-->
+    </section>
+  </main>
+  </div>
+
+  <nav class="bar" id="bar" aria-label="メニュー">
+    <div class="tabs" id="tabs">
+      <a class="l" href="#kigen" data-id="kigen" style="--i:1"><span class="no">01</span><span class="ti">期限</span></a>
+      <a class="l" href="#kino" data-id="kino" style="--i:0"><span class="no">02</span><span class="ti">機能</span></a>
+      <a class="r" href="#settei" data-id="settei" style="--i:0"><span class="no">03</span><span class="ti">設定</span></a>
+      <a class="r" href="#reseller" data-id="reseller" style="--i:1"><span class="no">04</span><span class="ti">リセラー</span></a>
+      <i class="ind" aria-hidden="true"></i>
+    </div>
+  </nav>
+</div>
+
+<script>
+/*SCENE*/
+</script>
+</body>
+</html>

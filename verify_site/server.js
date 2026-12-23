@@ -9,6 +9,9 @@
 //
 // Bot の側から見に来るので、Bot に外から入る入口はいらない。
 // 必要なもの：VERIFY_SECRET（Bot と同じ文字。環境変数か、このフォルダの secret.txt）
+//
+// 同じサイトで、bsre のマイページ（/bsre）も出す。下の「bsre のマイページ」を見てください。
+// bsre.html を置いていなければ、マイページだけが出ない（認証は今までどおり動く）。
 // 追加のパッケージはいらない（Node.js だけで動く）。
 
 const http = require('http');
@@ -148,7 +151,7 @@ setInterval(() => {
 }, 60000).unref();
 
 function json(res, code, data) {
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(JSON.stringify(data));
 }
 function readBody(req, limit = 20000) {
@@ -166,9 +169,223 @@ function cleanFp(fp) {
   return out;
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+// ════════ bsre のマイページ（/bsre）════════
+// 流れ：
+//   1. お客様が Discord の「マイページ」→ Bot が出した専用リンク（/bsre?t=...。15分で切れる）を開く
+//   2. ここが印を確かめて、そのブラウザに「だれか」をおぼえさせる（クッキー。24時間）。アドレスから印を消して /bsre に移す
+//   3. ページ（bsre.html）が /bsre/api/me などに聞く → ここが Bot に聞く（Bot が /api/bsre/jobs を見に来る）→ 答えをページに返す
+// 認証（/verify）とは、印も、Bot とのやり取りの入口も別にしてある（片方だけ新しくしても、もう片方はこわれない）。
+// お客様の期限などは、ここには置かない（聞かれるたびに Bot が REGeared で調べる）。
+// 名前の頭の「__Host-」は、ブラウザの決まり：このサイトだけが、https で、付けたり変えたりできるクッキーになる
+// （同じ puratya.com の下の、ほかの人のサイトから、にせのクッキーを入れられない）
+const BSRE_COOKIE = '__Host-bsre_s';
+const BSRE_WAIT = 28 * 1000;     // ページが Bot の答えを待つ長さ
+const BSRE_CACHE = 10 * 1000;    // 同じ人の期限は、この間は Bot に聞き直さない（開き直しを続けても、Bot が忙しくならないように）
+
+function b64(data) { return Buffer.from(data).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+// ページの中に書いてある <script> だけを動かす決まり（ほかから入りこんだ命令は動かない・ほかのサイトにデータを送れない）
+function cspFor(html) {
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map(m => `'sha256-${crypto.createHash('sha256').update(m[1].replace(/\r\n?/g, '\n'), 'utf8').digest('base64')}'`);
+  return [
+    "default-src 'none'", `script-src ${scripts.join(' ') || "'none'"}`,
+    "style-src 'unsafe-inline' https://fonts.googleapis.com", 'font-src https://fonts.gstatic.com',
+    "connect-src 'self'", "img-src 'self' data:", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+  ].join('; ');
+}
+const bsrePage = () => fresh('bsre.html', b => {
+  const html = b.toString('utf8');
+  return { html, csp: cspFor(html), version: crypto.createHash('sha256').update(html).digest('hex').slice(0, 8) };
+});
+
+// ---- 印（bsre_page.py と同じ形：「中身.署名」。署名は、種類の名前＋中身に付ける） ----
+function mac(kind, body) { return crypto.createHmac('sha256', SECRET).update(kind + body).digest().subarray(0, 16); }
+function signedParts(kind, token) {
+  if (!SECRET || typeof token !== 'string' || token.length > 600) return null;
+  const dot = token.indexOf('.');
+  if (dot < 1) return null;
+  const sig = unb64(token.slice(dot + 1)), want = mac(kind, token.slice(0, dot));
+  if (sig.length !== want.length || !crypto.timingSafeEqual(sig, want)) return null;
   try {
+    const parts = JSON.parse(unb64(token.slice(0, dot)).toString('utf8'));
+    return Array.isArray(parts) ? parts : null;
+  } catch (e) { return null; }
+}
+const isId = v => /^\d{5,20}$/.test(String(v));
+// Bot が出したリンクの印：[ユーザーID, リンクの期限, 見られる期限, Bot だけが作れる印]
+function bsreLink(token) {
+  const p = signedParts('bsre-link:', token);
+  if (!p || p.length < 4 || !isId(p[0]) || typeof p[3] !== 'string' || p[3].length > 64) return null;
+  const now = Date.now() / 1000;
+  if (!(Number(p[1]) > now) || !(Number(p[2]) > now)) return null;
+  return { userId: String(p[0]), exp: Number(p[2]), proof: p[3] };
+}
+// ブラウザにおぼえさせる印（クッキー）：[ユーザーID, 見られる期限, Bot だけが作れる印]。リンクの印とは種類を変えてある
+// （切れたリンクを、あとからクッキーとして使うことはできない）
+function bsreCookieValue(who) {
+  const body = b64(JSON.stringify([who.userId, who.exp, who.proof]));
+  return body + '.' + b64(mac('bsre-session:', body));
+}
+function cookieOf(req, name) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
+}
+function bsreSession(req) {
+  const p = signedParts('bsre-session:', cookieOf(req, BSRE_COOKIE));
+  if (!p || p.length < 3 || !isId(p[0]) || !(Number(p[1]) > Date.now() / 1000)) return null;
+  return { userId: String(p[0]), exp: Number(p[1]), proof: String(p[2]) };
+}
+
+// ---- Bot とのやり取り（認証とは別の列） ----
+const bsreQueue = [];             // まだ Bot に渡していない問い合わせ
+const bsreWaiting = new Map();    // id → ページへの返事（Bot の答えを待っている）
+let bsreBotWaiters = [];          // 新しい問い合わせを待っている Bot
+let lastBsreBotSeen = 0;
+const bsreCache = new Map();      // ユーザーID → { at, data }（少し前に聞いた期限）
+const bsreAsking = new Map();     // ユーザーID → 今 Bot に聞いている最中の期限
+
+function takeBsreJobs() {
+  const jobs = bsreQueue.splice(0, bsreQueue.length).filter(j => bsreWaiting.has(j.id));
+  for (const j of jobs) bsreWaiting.get(j.id).taken = true;
+  return jobs;
+}
+function wakeBsreBot() {
+  const list = bsreBotWaiters; bsreBotWaiters = [];
+  for (const w of list) { clearTimeout(w.timer); w.send(takeBsreJobs()); }
+}
+// Bot に聞いて、答えを待つ。{ code: 返事の番号, data: ページに返すもの }
+function bsreAsk(who, kind, extra) {
+  if (Date.now() - lastBsreBotSeen > 90 * 1000) return Promise.resolve({ code: 503, data: { status: 'bot' } });   // Bot が止まっている
+  const job = { id: crypto.randomBytes(12).toString('hex'), kind, user_id: who.userId, exp: who.exp, proof: who.proof, ...extra };
+  return new Promise(resolve => {
+    const entry = { taken: false };
+    const timer = setTimeout(() => {
+      bsreWaiting.delete(job.id);
+      // Bot がまだ受け取っていなければ、何も起きていない。受け取ったあとなら、まだ途中かもしれない（slow）
+      resolve(entry.taken ? { code: 200, data: { status: 'slow' } } : { code: 503, data: { status: 'bot' } });
+    }, BSRE_WAIT);
+    entry.done = data => { clearTimeout(timer); bsreWaiting.delete(job.id); resolve({ code: 200, data }); };
+    bsreWaiting.set(job.id, entry);
+    bsreQueue.push(job); wakeBsreBot();
+  });
+}
+function bsreMe(who) {
+  const hit = bsreCache.get(who.userId);
+  if (hit && Date.now() - hit.at < BSRE_CACHE) return Promise.resolve({ code: 200, data: hit.data });
+  let asking = bsreAsking.get(who.userId);
+  if (!asking) {
+    asking = bsreAsk(who, 'me', {}).then(r => {
+      bsreAsking.delete(who.userId);
+      if (r.code === 200 && (r.data.status === 'ok' || r.data.status === 'none')) bsreCache.set(who.userId, { at: Date.now(), data: r.data });
+      return r;
+    });
+    bsreAsking.set(who.userId, asking);
+  }
+  return asking;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, hit] of bsreCache) if (now - hit.at > BSRE_CACHE) bsreCache.delete(id);
+}, 60000).unref();
+// 同じ人から、1分に max 回まで
+function limited(key, max) {
+  const now = Date.now();
+  const list = (hits.get(key) || []).filter(t => now - t < 60000);
+  list.push(now); hits.set(key, list);
+  return list.length > max;
+}
+// このページからの呼び出しだけ受け付ける（ほかのサイトから、お客様のブラウザを使って勝手に呼ばせない）。
+// ブラウザが付ける Sec-Fetch-Site が「同じサイトから」でなければ断る（古いブラウザは付けないので、ないときは通す）。
+// 送る操作（POST）は、ページが付ける目印のヘッダーも見る（ほかのサイトからは、このヘッダーを付けて送れない）
+function fromOurPage(req) {
+  const site = req.headers['sec-fetch-site'];
+  return (!site || site === 'same-origin') && (req.method !== 'POST' || req.headers['x-bsre'] === '1');
+}
+
+async function bsreRoute(req, res, url) {
+  const p = url.pathname.replace(/\/+$/, '');
+  if ((req.method === 'GET' || req.method === 'HEAD') && p === '/bsre') {
+    const page = bsrePage();
+    if (!page) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('準備中です'); }
+    const t = url.searchParams.get('t');
+    if (t) {
+      // 印が正しければおぼえて、印のないアドレスに移す（アドレスや履歴に、印を残さない）。
+      // 切れたリンクのときは何もしない（前におぼえた分がまだ使えれば、そのまま見られる）
+      const who = bsreLink(t);
+      const headers = { Location: '/bsre', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
+      if (who) {
+        headers['Set-Cookie'] = `${BSRE_COOKIE}=${bsreCookieValue(who)}; Max-Age=${Math.floor(who.exp - Date.now() / 1000)}; ` +
+                                'Path=/; HttpOnly; Secure; SameSite=Lax';
+      }
+      res.writeHead(302, headers); return res.end();
+    }
+    res.writeHead(200, { ...PAGE_HEADERS, 'Content-Security-Policy': page.csp, 'X-Robots-Tag': 'noindex, nofollow', 'X-Page-Version': page.version });
+    return res.end(page.html);
+  }
+  if (p.startsWith('/bsre/api/')) {
+    if (!fromOurPage(req)) return json(res, 403, { status: 'error' });
+    const who = bsreSession(req);
+    if (!who) return json(res, 401, { status: 'login' });
+    if (req.method === 'GET' && p === '/bsre/api/me') {
+      if (limited('me:' + who.userId, 40)) return json(res, 429, { status: 'busy' });
+      const r = await bsreMe(who);
+      return json(res, r.code, r.data);
+    }
+    if (req.method === 'POST' && (p === '/bsre/api/activate' || p === '/bsre/api/extend')) {
+      const data = await readBody(req);
+      let r;
+      if (p === '/bsre/api/activate') {
+        if (limited('act:' + who.userId, 6)) return json(res, 429, { status: 'busy' });
+        r = await bsreAsk(who, 'activate', { code: String(data.code || '').trim().slice(0, 400) });
+      } else {
+        if (limited('ext:' + who.userId, 5)) return json(res, 429, { status: 'busy' });
+        r = await bsreAsk(who, 'extend', { guide: data.guide === true, url: String(data.url || '').trim().slice(0, 300) });
+      }
+      bsreCache.delete(who.userId);     // 期限・コードが変わったかもしれないので、次は Bot に聞き直す
+      return json(res, r.code, r.data);
+    }
+  }
+  res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found');
+}
+
+// Bot の側：問い合わせを取りに来る（/api/bsre/jobs）・答えを返す（/api/bsre/result）
+// ページ（bsre.html）を置いていないあいだは 404 を返す（Bot は「まだ入っていない」と分かって、リンクを出さない）
+async function bsreBotRoute(req, res, url) {
+  if (!keyOk(req)) return json(res, 403, { error: 'key' });
+  if (!bsrePage()) return json(res, 404, { error: 'no page' });
+  if (req.method === 'GET' && url.pathname === '/api/bsre/jobs') {
+    lastBsreBotSeen = Date.now();
+    const jobs = takeBsreJobs();
+    // ?wait=0 は、待たずにすぐ返す（Bot が起動したとき、つながるかをすぐ確かめるため）
+    if (jobs.length || url.searchParams.get('wait') === '0') return json(res, 200, { jobs });
+    const w = { send: list => json(res, 200, { jobs: list }) };
+    w.timer = setTimeout(() => { bsreBotWaiters = bsreBotWaiters.filter(x => x !== w); w.send([]); }, POLL_WAIT);
+    bsreBotWaiters.push(w);
+    res.on('close', () => { clearTimeout(w.timer); bsreBotWaiters = bsreBotWaiters.filter(x => x !== w); });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/bsre/result') {
+    lastBsreBotSeen = Date.now();
+    const data = await readBody(req);
+    const entry = bsreWaiting.get(String(data.id || ''));
+    const answer = data.data && typeof data.data === 'object' && !Array.isArray(data.data) && typeof data.data.status === 'string'
+      ? data.data : { status: 'error' };
+    if (entry) entry.done(answer);
+    return json(res, 200, { ok: !!entry });
+  }
+  res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found');
+}
+
+const server = http.createServer(async (req, res) => {
+  let url;
+  try { url = new URL(req.url, 'http://x'); }      // 「//」のような読めないアドレスで、サイトごと止まらないように
+  catch (e) { res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('bad request'); }
+  try {
+    if (url.pathname === '/bsre' || url.pathname.startsWith('/bsre/')) return await bsreRoute(req, res, url);
+    if (url.pathname.startsWith('/api/bsre/')) return await bsreBotRoute(req, res, url);
     if (req.method === 'GET' && url.pathname === '/verify') {
       const info = tokenInfo(url.searchParams.get('t') || '');
       if (!info) { res.writeHead(400, {...PAGE_HEADERS, 'X-Page-Version': pageVersion()}); return res.end(render(null, null, null, 'expired')); }
@@ -218,7 +435,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/') {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end(`${BRAND} verify: ${SECRET ? 'ready' : 'VERIFY_SECRET がありません'} / bot: ${Date.now() - lastBotSeen < 90000 ? 'つながっています' : 'まだ来ていません'}`);
+      const page = bsrePage();
+      return res.end(`${BRAND} verify: ${SECRET ? 'ready' : 'VERIFY_SECRET がありません'} / bot: ${Date.now() - lastBotSeen < 90000 ? 'つながっています' : 'まだ来ていません'}` +
+                     ` / bsre: ${page ? page.version : 'ページがありません'}・bot: ${Date.now() - lastBsreBotSeen < 90000 ? 'つながっています' : 'まだ来ていません'}`);
     }
     res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found');
   } catch (e) {
@@ -226,6 +445,9 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) json(res, 500, { status: 'error' });
   }
 });
+
+// 思わぬエラーが1つ出ても、サイトごと止めない（記録だけして続ける）
+process.on('unhandledRejection', e => console.error('unhandledRejection', e));
 
 server.listen(PORT, () => {
   console.log(`認証ページ :${PORT}` + (SECRET ? '' : '（VERIFY_SECRET がありません。Bot と同じ文字を入れてください）'));
