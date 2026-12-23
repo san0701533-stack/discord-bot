@@ -1,4 +1,4 @@
-"""bsre を使えるようにした端末の記録（貸し借り・転売さがし）。data/bsre_devices.json。
+"""bsre を使えるようにした端末の記録（貸し借り・転売さがし）と、期限のお知らせを送った記録。data/bsre_devices.json。
 
 お客様ごとに「いつ・どの機種で使えるようにしたか」を残し、あやしい動きを言葉にして返す。
 端末の番号（device_id）は、同じiPhoneでもアプリを入れ直すと変わることがあるので、
@@ -15,6 +15,26 @@ KEEP = 50                    # 1人につき残す件数
 DAY = 24 * 60 * 60
 MODEL_CHANGES_30D = 2        # 30日にこの回数以上、機種が変わったらあやしい
 CODES_7D = 5                 # 7日にこの回数以上コードを送ったらあやしい
+
+# 期限のお知らせ（お客様のDM）。早い順。同じ期限について、それぞれ1回だけ送る
+NOTICE_STAGES = ("3d", "1d", "end")
+NOTICE_SOON = 3 * DAY        # 期限まで、この時間を切ったら「近づいています」
+NOTICE_LAST = DAY            # 期限まで、この時間を切ったら「もうすぐ切れます」
+NOTICE_END_WINDOW = 2 * DAY  # 切れてからこの時間までなら「切れました」を送る（ずっと前に切れた人には、今さら送らない）
+
+
+def notice_stage(until, now, active=True):
+    """今、どのお知らせの時期か（"3d"・"1d"・"end"）。まだ先・ずっと前に切れた・期限なしは None。"""
+    if not until:
+        return None
+    left = until - now
+    if left <= 0:
+        return "end" if -left < NOTICE_END_WINDOW else None
+    if not active:                  # 期限の前に止められたもの（返金・BAN など）には送らない
+        return None
+    if left <= NOTICE_LAST:
+        return "1d"
+    return "3d" if left <= NOTICE_SOON else None
 
 
 class DeviceLog:
@@ -71,6 +91,26 @@ class DeviceLog:
     def set_forum_id(self, forum_id):
         self._users()
         self._data["forum"] = forum_id
+        self._save()
+
+    def notice_due(self, user_id, until, now=None, active=True):
+        """今このお客様に送るお知らせ（"3d"・"1d"・"end"）。もう送った・送る時期でないなら None。
+        until（期限）が変わったら（延長・買い直し）、また最初から送る。"""
+        stage = notice_stage(until, now or time.time(), active)
+        if stage is None:
+            return None
+        self._users()
+        saved = self._data.get("notices", {}).get(str(user_id), {})
+        sent = saved.get("sent", []) if saved.get("until") == until else []
+        if any(NOTICE_STAGES.index(s) >= NOTICE_STAGES.index(stage) for s in sent if s in NOTICE_STAGES):
+            return None
+        return stage
+
+    def mark_notice(self, user_id, until, stage):
+        """お知らせを送った（送ろうとした）と残す。それより前の時期のものも、もう送らない。"""
+        self._users()
+        done = list(NOTICE_STAGES[:NOTICE_STAGES.index(stage) + 1])
+        self._data.setdefault("notices", {})[str(user_id)] = {"until": until, "sent": done}
         self._save()
 
     def history(self, user_id):

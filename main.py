@@ -4190,13 +4190,139 @@ async def start_bsre_posts():
         _bsre_posts_task = asyncio.create_task(_bsre_posts_loop())
 
 
+async def bsre_all_customer_ids():
+    """名簿と期限のお知らせの相手：Bot の記録にある人と、REGeared にこちらのお客様として入っている人
+    （Bot の注文を通さずに買った人も入る）。"""
+    ids = set(bsre_customer_ids())
+    try:
+        ids.update(await regear_api.customer_user_ids())
+    except regear_api.RegearError as error:
+        logger.warning("bsre のお客様の一覧を REGeared から取れませんでした: %s", error)
+    return sorted(ids)
+
+
 async def _bsre_posts_loop():
     """起動したときと6時間ごとに、名簿を全員分見直す（期限切れ・延長・名前の変更に合わせる）。"""
     while not bot.is_closed():
-        for user_id in bsre_customer_ids():
+        for user_id in await bsre_all_customer_ids():
             await _update_bsre_post_quietly(user_id)
             await asyncio.sleep(2)
         await asyncio.sleep(BSRE_POST_INTERVAL)
+
+
+# ---- bsre の期限のお知らせ（お客様のDM。期限は人によって違うので、チャンネルではなく1人ずつ送る）----
+# 3日前・1日前・切れたときの3回。同じ期限については1回ずつ（記録は device_log の notices）。
+# コードをまだ有効化していない人（REGeared が期限を止めている）・期限なしの人には送らない。
+BSRE_NOTICE_INTERVAL = 30 * 60          # 期限を見に行く間隔
+BSRE_NOTICE_LABEL = {"3d": "3日前", "1d": "1日前", "end": "期限切れ"}
+_BSRE_NOTICE_FOOT = (
+    "-# 延長しない方は、何もしなくて大丈夫です。勝手にお金がかかることはありません\n"
+    "-# この DM に返事を書いても、スタッフには届きません"
+)
+
+
+def bsre_notice_text(stage, until, guild_name=None):
+    """お客様のDMに送る、期限のお知らせ。"""
+    where = f"-# {guild_name} で bsre 本体を買ってくださった方へのお知らせです\n\n" if guild_name else "\n"
+    if stage == "end":
+        return (
+            "🔴 **bsre の期限が切れました**\n" + where +
+            f"お客様の bsre は、<t:{until}:f> に期限が切れました。ご利用ありがとうございました！\n\n"
+            "また使いたくなったら、サーバーでチケットを開いて「**bsre 延長**」と送ってください（延長は1ヶ月ごとです）。\n"
+            "-# 期限が切れたあとに延長したときは、bsre のアプリに出るコードを、もう一度送ってもらいます\n"
+            "-# この DM に返事を書いても、スタッフには届きません"
+        )
+    if stage == "1d":
+        head = "⏰ **bsre の期限が、もうすぐ切れます**\n"
+        body = (f"お客様の bsre は、**<t:{until}:f>** に切れます（<t:{until}:R>）。切れると、使えなくなります。\n\n"
+                "続けて使いたい方は、それまでに、サーバーでチケットを開いて「**bsre 延長**」と送ってください（延長は1ヶ月ごとです）。\n")
+    else:
+        head = "⏳ **bsre の期限が近づいています**\n"
+        body = (f"お客様の bsre は、**<t:{until}:f> まで** です（<t:{until}:R>）。\n\n"
+                "続けて使いたい方は、期限が切れる前の延長がおすすめです（延長は1ヶ月ごとです）。\n"
+                "切れる前に延長すると、コードを送り直さなくても、今のまま使い続けられます。\n\n"
+                "延長したいときは、サーバーでチケットを開いて「**bsre 延長**」と送ってください。\n")
+    return head + where + body + _BSRE_NOTICE_FOOT
+
+
+def _customer_guild(user_id):
+    """このお客様がいる本サーバー（情報用サーバーは除く）。いなければ None。"""
+    return next((g for g in bot.guilds if not is_private_guild(g) and g.get_member(user_id) is not None), None)
+
+
+async def _bsre_thread_note(user_id, text):
+    """名簿のこのお客様の投稿に、一言残す（投稿がなければ何もしない）。"""
+    thread_id = device_log.post(user_id).get("thread")
+    if not thread_id:
+        return
+    try:
+        thread = bot.get_channel(thread_id) or await bot.fetch_channel(thread_id)
+        await thread.send(text, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as error:
+        log_http_error("bsre の名簿への書き込み", error)
+
+
+async def send_bsre_notice(user_id, now=None):
+    """このお客様の期限を見て、時期が来ていればDMでお知らせする。送ったら（送ろうとしたら）その時期の名前を返す。"""
+    customer = await regear_api.find_customer(user_id)
+    product = await regear_api.newest_bsre(customer["id"]) if customer else None
+    if product is None or product.get("frozen"):
+        return None
+    until = _iso_to_ts(product.get("next_payment_at"))
+    stage = device_log.notice_due(user_id, until, now, active=bool(product.get("is_active")))
+    if stage is None:
+        return None
+    guild = _customer_guild(user_id)
+    label = BSRE_NOTICE_LABEL[stage]
+    try:
+        user = bot.get_user(user_id) or await bot.fetch_user(user_id)
+        await user.send(bsre_notice_text(stage, until, guild.name if guild else None))
+        delivered = True
+    except (discord.Forbidden, discord.NotFound):
+        delivered = False                               # DM を閉じている・サーバーにいない
+    except discord.HTTPException as error:
+        log_http_error("bsre の期限のお知らせ", error)   # 通信の失敗：次に見に行ったとき、もう一度送る
+        return None
+    device_log.mark_notice(user_id, until, stage)
+    await _update_bsre_post_quietly(user_id)            # 名簿のタグ（もうすぐ期限・期限切れ）も合わせる
+    if delivered:
+        logger.info("bsre の期限のお知らせを送りました: %s（%s）", user_id, label)
+        await _bsre_thread_note(user_id, f"📨 期限のお知らせ（{label}）を DM で送りました")
+    else:
+        logger.info("bsre の期限のお知らせを送れませんでした: %s（%s）", user_id, label)
+        await _bsre_thread_note(user_id, f"📪 期限のお知らせ（{label}）を DM で送れませんでした")
+        await _dm_body_staff(
+            f"📪 **bsre の期限のお知らせ（{label}）を、お客様の DM に送れませんでした**\n"
+            f"お客様：<@{user_id}>（ID: {user_id}）\n期限：<t:{until}:f>（<t:{until}:R>）\n"
+            + ("-# DM を閉じています。知らせたいときは、チケットなどで声をかけてください" if guild
+               else "-# サーバーにいないので、DM を送れません")
+        )
+    return stage
+
+
+_bsre_notice_task = None
+
+
+@bot.listen("on_ready")
+async def start_bsre_notices():
+    global _bsre_notice_task
+    if regear_api.enabled() and (_bsre_notice_task is None or _bsre_notice_task.done()):
+        _bsre_notice_task = asyncio.create_task(_bsre_notice_loop())
+
+
+async def _bsre_notice_loop():
+    """30分ごとに全員の期限を見て、時期が来た人にお知らせする。"""
+    await asyncio.sleep(60)             # 起動してすぐは、メンバーの一覧がまだそろっていないことがある
+    while not bot.is_closed():
+        for user_id in await bsre_all_customer_ids():
+            try:
+                await send_bsre_notice(user_id)
+            except regear_api.RegearError as error:
+                logger.warning("bsre の期限のお知らせ: REGeared を見られませんでした %s %s", user_id, error)
+            except Exception as error:
+                log_unexpected_error("bsre の期限のお知らせ", error)
+            await asyncio.sleep(1)
+        await asyncio.sleep(BSRE_NOTICE_INTERVAL)
 
 
 async def _report_bsre_device(user_id, result, current):

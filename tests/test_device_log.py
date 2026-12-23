@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from device_log import DAY, DeviceLog
+from device_log import DAY, DeviceLog, notice_stage
 
 NOW = 1_800_000_000
 
@@ -54,6 +54,47 @@ class DeviceLogTests(unittest.TestCase):
         self.log.record(2, "iPhone 17", "a", now=NOW)
         again = DeviceLog(self.path)
         self.assertEqual((again.post(1), again.forum_id(), again.user_ids()), ({"thread": 10}, 99, {1, 2}))
+
+    def test_notice_stage_by_time_left(self):
+        until = NOW + 10 * DAY
+        self.assertIsNone(notice_stage(until, NOW))                       # まだ先
+        self.assertEqual(notice_stage(until, until - 3 * DAY), "3d")
+        self.assertEqual(notice_stage(until, until - DAY - 1), "3d")
+        self.assertEqual(notice_stage(until, until - DAY), "1d")
+        self.assertEqual(notice_stage(until, until), "end")
+        self.assertEqual(notice_stage(until, until + DAY), "end")
+        self.assertIsNone(notice_stage(until, until + 3 * DAY))           # ずっと前に切れた人には送らない
+        self.assertIsNone(notice_stage(None, NOW))                        # 期限なし
+        self.assertIsNone(notice_stage(until, until - DAY, active=False)) # 期限の前に止められたもの
+        self.assertEqual(notice_stage(until, until + 60, active=False), "end")
+
+    def test_each_notice_is_sent_once(self):
+        until = NOW + 10 * DAY
+        self.assertIsNone(self.log.notice_due(1, until, NOW))
+        self.assertEqual(self.log.notice_due(1, until, until - 2 * DAY), "3d")
+        self.log.mark_notice(1, until, "3d")
+        self.assertIsNone(self.log.notice_due(1, until, until - 2 * DAY))
+        self.assertEqual(self.log.notice_due(1, until, until - 3600), "1d")
+        self.log.mark_notice(1, until, "1d")
+        self.assertIsNone(self.log.notice_due(1, until, until - 60))
+        self.assertEqual(self.log.notice_due(1, until, until + 60), "end")
+        self.log.mark_notice(1, until, "end")
+        self.assertIsNone(DeviceLog(self.path).notice_due(1, until, until + 120))   # 再起動しても、もう送らない
+
+    def test_late_start_skips_earlier_notices(self):
+        until = NOW + DAY // 2                       # Bot を入れたとき、もう1日を切っていた
+        self.assertEqual(self.log.notice_due(1, until, NOW), "1d")
+        self.log.mark_notice(1, until, "1d")
+        self.assertIsNone(self.log.notice_due(1, until, NOW + 60))        # 3日前のものを、あとから送らない
+
+    def test_renewal_starts_notices_again(self):
+        until = NOW + DAY
+        self.log.mark_notice(1, until, "1d")
+        longer = until + 30 * DAY                    # 延長して期限が変わった
+        self.assertIsNone(self.log.notice_due(1, longer, NOW))
+        self.assertEqual(self.log.notice_due(1, longer, longer - 2 * DAY), "3d")
+        self.assertEqual(self.log.user_ids(), set())                      # お知らせの記録だけの人は、名簿の人には数えない
+
 
 
 if __name__ == "__main__":

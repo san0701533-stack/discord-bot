@@ -121,6 +121,24 @@ async def ensure_customer(user_id, display_name):
                 raise                                   # 名前が使えない字だけのときは、目印を名前にして作り直す
 
 
+async def customer_user_ids():
+    """こちらのお客様として REGeared にいる人の Discord のユーザーID（Bot の注文を通さずに買った分も入る）。"""
+    ids, cursor = set(), None
+    for _ in range(50):                                 # 1回100人まで。多くても5000人で止める
+        params = {"limit": "100"}
+        if cursor:
+            params["cursor"] = cursor
+        data = await _call("GET", "/customers", params=params)
+        for customer in data.get("customers") or []:
+            ext = str(customer.get("external_id") or "")
+            if ext.startswith("discord-") and ext[8:].isdigit() and customer.get("status") != "unlinked":
+                ids.add(int(ext[8:]))
+        cursor = data.get("next_cursor")
+        if not cursor:
+            break
+    return ids
+
+
 def _customer(data):
     customer = data.get("customer")
     if not isinstance(customer, dict) or not customer.get("id"):
