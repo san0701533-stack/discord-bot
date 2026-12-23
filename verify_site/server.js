@@ -172,10 +172,11 @@ function cleanFp(fp) {
 // ════════ bsre のマイページ（/bsre）════════
 // 流れ：
 //   1. お客様が Discord の「マイページ」→ Bot が出した専用リンク（/bsre?t=...。15分で切れる）を開く
-//   2. ここが印を確かめて、そのブラウザに「だれか」をおぼえさせる（クッキー。24時間）。アドレスから印を消して /bsre に移す
+//   2. ここが印を確かめて、そのブラウザに「だれか」をおぼえさせる（クッキー。30日）。アドレスから印を消して /bsre に移す
 //   3. ページ（bsre.html）が /bsre/api/me などに聞く → ここが Bot に聞く（Bot が /api/bsre/jobs を見に来る）→ 答えをページに返す
 // 認証（/verify）とは、印も、Bot とのやり取りの入口も別にしてある（片方だけ新しくしても、もう片方はこわれない）。
 // お客様の期限などは、ここには置かない（聞かれるたびに Bot が REGeared で調べる）。
+// おぼえている長さ（見られる期限）は、ページを開くたびに Bot がのばす（使い続けている人は切れない。下の takeSession）。
 // 名前の頭の「__Host-」は、ブラウザの決まり：このサイトだけが、https で、付けたり変えたりできるクッキーになる
 // （同じ puratya.com の下の、ほかの人のサイトから、にせのクッキーを入れられない）
 const BSRE_COOKIE = '__Host-bsre_s';
@@ -226,6 +227,19 @@ function bsreCookieValue(who) {
   const body = b64(JSON.stringify([who.userId, who.exp, who.proof]));
   return body + '.' + b64(mac('bsre-session:', body));
 }
+function bsreCookie(who) {      // Set-Cookie に入れる文。見られる期限（who.exp）まで、ブラウザがおぼえる
+  return `${BSRE_COOKIE}=${bsreCookieValue(who)}; Max-Age=${Math.floor(who.exp - Date.now() / 1000)}; Path=/; HttpOnly; Secure; SameSite=Lax`;
+}
+// Bot は、今の状態（me）の答えに session（新しい「見られる期限」と、その印）を付けてくることがある。
+// ページを開くたびに期限をのばして、使い続けている人が切れないようにするため。
+// のばすかどうかを決めるのは Bot（印は Bot にしか作れない）。ここでは答えから取り外して（ページには渡さない）、形だけ確かめる
+function takeSession(answer) {
+  const s = answer.session;
+  delete answer.session;
+  if (!s || typeof s !== 'object' || typeof s.proof !== 'string' || !s.proof || s.proof.length > 64) return null;
+  const exp = Number(s.exp);
+  return Number.isSafeInteger(exp) && exp > Date.now() / 1000 ? { exp, proof: s.proof } : null;
+}
 function cookieOf(req, name) {
   for (const part of String(req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
@@ -256,7 +270,7 @@ function wakeBsreBot() {
   const list = bsreBotWaiters; bsreBotWaiters = [];
   for (const w of list) { clearTimeout(w.timer); w.send(takeBsreJobs()); }
 }
-// Bot に聞いて、答えを待つ。{ code: 返事の番号, data: ページに返すもの }
+// Bot に聞いて、答えを待つ。{ code: 返事の番号, data: ページに返すもの, session: Bot がのばした「見られる期限」（あれば） }
 function bsreAsk(who, kind, extra) {
   if (Date.now() - lastBsreBotSeen > 90 * 1000) return Promise.resolve({ code: 503, data: { status: 'bot' } });   // Bot が止まっている
   const job = { id: crypto.randomBytes(12).toString('hex'), kind, user_id: who.userId, exp: who.exp, proof: who.proof, ...extra };
@@ -267,7 +281,7 @@ function bsreAsk(who, kind, extra) {
       // Bot がまだ受け取っていなければ、何も起きていない。受け取ったあとなら、まだ途中かもしれない（slow）
       resolve(entry.taken ? { code: 200, data: { status: 'slow' } } : { code: 503, data: { status: 'bot' } });
     }, BSRE_WAIT);
-    entry.done = data => { clearTimeout(timer); bsreWaiting.delete(job.id); resolve({ code: 200, data }); };
+    entry.done = (data, session) => { clearTimeout(timer); bsreWaiting.delete(job.id); resolve({ code: 200, data, session }); };
     bsreWaiting.set(job.id, entry);
     bsreQueue.push(job); wakeBsreBot();
   });
@@ -316,10 +330,7 @@ async function bsreRoute(req, res, url) {
       // 切れたリンクのときは何もしない（前におぼえた分がまだ使えれば、そのまま見られる）
       const who = bsreLink(t);
       const headers = { Location: '/bsre', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
-      if (who) {
-        headers['Set-Cookie'] = `${BSRE_COOKIE}=${bsreCookieValue(who)}; Max-Age=${Math.floor(who.exp - Date.now() / 1000)}; ` +
-                                'Path=/; HttpOnly; Secure; SameSite=Lax';
-      }
+      if (who) headers['Set-Cookie'] = bsreCookie(who);
       res.writeHead(302, headers); return res.end();
     }
     res.writeHead(200, { ...PAGE_HEADERS, 'Content-Security-Policy': page.csp, 'X-Robots-Tag': 'noindex, nofollow', 'X-Page-Version': page.version });
@@ -332,6 +343,7 @@ async function bsreRoute(req, res, url) {
     if (req.method === 'GET' && p === '/bsre/api/me') {
       if (limited('me:' + who.userId, 40)) return json(res, 429, { status: 'busy' });
       const r = await bsreMe(who);
+      if (r.session) res.setHeader('Set-Cookie', bsreCookie({ userId: who.userId, ...r.session }));    // 見られる期限がのびた
       return json(res, r.code, r.data);
     }
     if (req.method === 'POST' && (p === '/bsre/api/activate' || p === '/bsre/api/extend')) {
@@ -373,7 +385,8 @@ async function bsreBotRoute(req, res, url) {
     const entry = bsreWaiting.get(String(data.id || ''));
     const answer = data.data && typeof data.data === 'object' && !Array.isArray(data.data) && typeof data.data.status === 'string'
       ? data.data : { status: 'error' };
-    if (entry) entry.done(answer);
+    const session = takeSession(answer);
+    if (entry) entry.done(answer, session);
     return json(res, 200, { ok: !!entry });
   }
   res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found');

@@ -2,9 +2,13 @@
 
 流れ：
   Discord の「マイページ」→ Bot がその人専用のリンクを出す（/bsre?t=印。15分で切れる）
-  → サイト（verify_site/server.js）が印を確かめて、そのブラウザに24時間おぼえさせる（クッキー）
+  → サイト（verify_site/server.js）が印を確かめて、そのブラウザにおぼえさせる（クッキー。30日）
   → ページが期限などを聞く → サイトが Bot に聞く（Bot が /api/bsre/jobs を見に来る）
   → Bot が REGeared で調べて答える（main.py の bsre_site_job）
+
+おぼえている長さ（見られる期限）は30日。ただし、ページを開くたびに Bot がそこから30日後までのばす（renewed_session）ので、
+使い続けている人は切れない。30日まるまる開かなかった人だけ、Discord の「マイページ」からもう一度開く。
+のばすかどうかを決めるのは Bot（下の2つ目の印は Bot にしか作れないので、サイトだけでは のばせない）。
 
 印は2つ重ねる：
   ・サイトと Bot が同じ鍵（VERIFY_SECRET）で確かめる印 … リンクが本物で、15分以内か
@@ -19,7 +23,8 @@ import json
 import time
 
 LINK_TTL = 15 * 60              # リンクの期限（秒）
-SESSION_TTL = 24 * 60 * 60      # リンクを開いたあと、同じブラウザで見られる長さ（秒）
+SESSION_TTL = 30 * 24 * 60 * 60     # リンクを開いたあと、同じブラウザで見られる長さ（秒）。開くたびに、ここまでのびる
+RENEW_AFTER = 24 * 60 * 60      # 見られる期限をのばすのは、前にのばしてから これだけ たってから（開くたびにクッキーを書き換えないように）
 LINK_PREFIX = b"bsre-link:"     # verify_site/server.js と同じ字
 
 
@@ -54,6 +59,16 @@ def job_user(bot_key, job, now=None):
     if not hmac.compare_digest(proof(bot_key, user_id, expires).encode(), str(job.get("proof") or "").encode()):
         return None
     return user_id
+
+
+def renewed_session(bot_key, user_id, expires, now=None, session_ttl=SESSION_TTL, renew_after=RENEW_AFTER):
+    """ページを開いた人の「見られる期限」を、今から session_ttl 後までのばす（使い続けている人が切れないように）。
+    のばすときは {"exp": 新しい期限, "proof": その印}（サイトがクッキーを付け直す）。前にのばしてから間がないときは None。"""
+    now = now or time.time()
+    if expires - now > session_ttl - renew_after:
+        return None
+    new_expires = int(now + session_ttl)
+    return {"exp": new_expires, "proof": proof(bot_key, user_id, new_expires)}
 
 
 def status_payload(period, until, activated, device, *, name=None, renewal=None, price=0, guide_price=0, term="", now=None):

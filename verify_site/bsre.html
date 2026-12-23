@@ -950,6 +950,7 @@ const say = (id, text, kind) => { const e = $(id); e.textContent = text || ''; e
 const STOP = {
   login: ['リンクの期限が切れています。', 'Discord の「bsreコード」のチャンネルで「マイページ」を押して、もう一度開いてください。', false],
   none: ['RSGY で bsre 本体を買った記録が見つかりませんでした。', '買ったはずのときや、別の Discord のアカウントで買ったときは、サーバーでチケットを開いてお知らせください。', false],
+  closed: ['このページは、今は使えません。', 'RSGY のサーバーで bsre を買った方だけが使えます。使えるはずのときは、サーバーでチケットを開いてお知らせください。', false],
 };
 const STOP_OTHER = ['今、読み込めませんでした。', '少し待ってから、もう一度お試しください。', true];
 // ブラウザが Cookie を止めていると、だれが開いたかをおぼえられないので、何度リンクを開いても見られない
@@ -1041,7 +1042,7 @@ async function send(form, path, data) {
   buttons.forEach(b => { b.disabled = true; }); main.textContent = '送っています';
   const r = await ask(path, data);
   buttons.forEach(b => { b.disabled = false; }); main.textContent = label; sending = false;
-  if (r.status === 'login') { me = r; paint(); return null; }
+  if (r.status === 'login' || r.status === 'closed') { me = r; paint(); return null; }      // もう使えない：期限のページで知らせる
   return r;
 }
 const back = () => { pane('k-main', true); paint(); };

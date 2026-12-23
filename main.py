@@ -10926,7 +10926,8 @@ _bsre_site_ready = False        # サイトにマイページが入っていて�
 
 
 async def handle_page_link(interaction):
-    """「マイページ」：押した人専用のリンク（15分で切れる）を、本人にだけ出す。"""
+    """「マイページ」：押した人専用のリンク（15分で切れる）を、本人にだけ出す。
+    一度開くと、そのブラウザでは30日見られて、開くたびにそこから30日後までのびる（bsre_page.renewed_session）。"""
     if not _bsre_site_ready:
         return await _ephemeral(interaction, "マイページは、今は準備中です。少し待ってから、もう一度押してください。")
     token = bsre_page.make_link_token(VERIFY_SECRET, BSRE_PAGE_KEY, interaction.user.id)
@@ -10946,6 +10947,38 @@ def _page_name(user_id):
     guild = _customer_guild(user_id)
     user = (guild.get_member(user_id) if guild else None) or bot.get_user(user_id)
     return (getattr(user, "display_name", None) or getattr(user, "name", None) or "")[:40] or None
+
+
+_page_left = {}     # ユーザーID → この時刻まで「使えない人」と覚えておく（Discord に何度も聞かないように）
+
+
+async def _page_allowed(user_id):
+    """マイページを使ってよい人か：今も「bsreコード」のチャンネルが見える人だけ。
+    サーバーを抜けた・BANされた・「bsre購入者」のロールを外された人は、開いたままのページも使えなくなる
+    （「マイページ」のボタンはそのチャンネルにあるので、Discord で押せる人と同じにしてある）。
+    チャンネルがまだない・Discord に聞けなかったときは、使えることにする（お客様を、まちがって締め出さないように）。"""
+    if _page_left.get(user_id, 0) > time.time():
+        return False
+    found = False
+    for guild in bot.guilds:
+        channel = None if is_private_guild(guild) else recode_channel(guild)
+        if channel is None:
+            continue
+        found = True
+        member = guild.get_member(user_id)
+        if member is None:              # Bot がまだ覚えていないだけかもしれないので、Discord に聞く
+            try:
+                member = await guild.fetch_member(user_id)
+            except discord.NotFound:
+                continue                # このサーバーにはいない
+            except discord.HTTPException as error:
+                log_http_error("マイページ（サーバーにいるかの確認）", error)
+                return True
+        if channel.permissions_for(member).view_channel:
+            return True
+    if found:
+        _page_left[user_id] = time.time() + 60
+    return not found
 
 
 async def bsre_page_status(user_id):
@@ -10975,14 +11008,22 @@ async def bsre_page_status(user_id):
 
 async def bsre_site_job(job):
     """サイトから届いた問い合わせ1件に答える。(ページに返す答え, 答えたあとでする続き か None) を返す。
-    kind：me（今の状態）／activate（コードを送る）／extend（延長を申し込む）。"""
+    kind：me（今の状態）／activate（コードを送る）／extend（延長を申し込む）。
+    だれの問い合わせでも、はじめに答えることがある：login（リンクが切れている）／closed（もう使えない人。_page_allowed）。"""
     user_id = bsre_page.job_user(BSRE_PAGE_KEY, job)
     if user_id is None:             # Bot がリンクを出した人ではない・期限が切れている
         return {"status": "login"}, None
+    if not await _page_allowed(user_id):
+        return {"status": "closed"}, None
     kind = job.get("kind")
     try:
         if kind == "me":
-            return await bsre_page_status(user_id), None
+            answer = await bsre_page_status(user_id)
+            # ページを開くたびに、見られる期限をのばす（使い続けている人は切れない）。サイトがクッキーを付け直す
+            session = bsre_page.renewed_session(BSRE_PAGE_KEY, user_id, int(job["exp"]))
+            if session:
+                answer["session"] = session
+            return answer, None
         if kind == "activate":
             code = parse_activation_code(str(job.get("code") or "")[:400])
             if not ACTIVATION_CODE_RE.match(code):

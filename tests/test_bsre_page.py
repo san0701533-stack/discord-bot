@@ -58,13 +58,41 @@ class TokenTests(unittest.TestCase):
         token = bsre_page.make_link_token(SECRET, BOT_KEY, USER, now=NOW)
         body = token.split(".")[0]
         user_id, link_expires, session_expires, proof = json.loads(verify_web._unb64(body))
-        self.assertEqual((user_id, link_expires, session_expires), (str(USER), NOW + 15 * 60, NOW + 24 * 60 * 60))
+        self.assertEqual((user_id, link_expires, session_expires), (str(USER), NOW + 15 * 60, NOW + 30 * 24 * 60 * 60))
         self.assertEqual(bsre_page.job_user(BOT_KEY, {"user_id": user_id, "exp": session_expires, "proof": proof}, now=NOW), USER)
         self.assertLess(len(f"https://rsgy-cgv19.puratya.com/bsre?t={token}"), 512)      # Discord のリンクボタンに入る長さ
 
     def test_link_token_is_not_a_verify_token(self):
         # マイページのリンクでは認証できない
         self.assertIsNone(verify_web.token_info(SECRET, bsre_page.make_link_token(SECRET, BOT_KEY, USER, now=NOW), now=NOW))
+
+
+class RenewTests(unittest.TestCase):
+    """見られる期限は、ページを開くたびにのびる（使い続けている人は切れない）。"""
+    DAY = 24 * 60 * 60
+
+    def test_fresh_session_is_left_alone(self):
+        # さっき開いたばかり（まだ1日たっていない）なら、のばさない
+        self.assertIsNone(bsre_page.renewed_session(BOT_KEY, USER, NOW + 30 * self.DAY, now=NOW))
+        self.assertIsNone(bsre_page.renewed_session(BOT_KEY, USER, NOW + 29 * self.DAY + 60, now=NOW))
+
+    def test_older_session_gets_thirty_more_days(self):
+        for left in (29 * self.DAY - 1, 10 * self.DAY, 60):          # 1日より前に開いた・もうすぐ切れる
+            got = bsre_page.renewed_session(BOT_KEY, USER, NOW + left, now=NOW)
+            self.assertEqual(got["exp"], NOW + 30 * self.DAY)
+            # のばした分は、その人のものとして Bot が受け付ける
+            self.assertEqual(bsre_page.job_user(BOT_KEY, {"user_id": str(USER), **got}, now=NOW + 29 * self.DAY), USER)
+            self.assertIsNone(bsre_page.job_user(BOT_KEY, {"user_id": str(USER + 1), **got}, now=NOW))
+
+    def test_someone_who_keeps_opening_never_runs_out(self):
+        # 20日おきに開く人：ずっと使える。31日あけた人：切れる（Discord の「マイページ」からもう一度）
+        expires, now = NOW + 30 * self.DAY, NOW
+        for _ in range(12):
+            now += 20 * self.DAY
+            self.assertEqual(bsre_page.job_user(BOT_KEY, {"user_id": USER, "exp": expires, "proof": bsre_page.proof(BOT_KEY, USER, expires)}, now=now), USER)
+            expires = bsre_page.renewed_session(BOT_KEY, USER, expires, now=now)["exp"]
+        now += 31 * self.DAY
+        self.assertIsNone(bsre_page.job_user(BOT_KEY, {"user_id": USER, "exp": expires, "proof": bsre_page.proof(BOT_KEY, USER, expires)}, now=now))
 
 
 class PayloadTests(unittest.TestCase):
@@ -209,7 +237,7 @@ class SiteTests(unittest.TestCase):
             self.assertIn(word, cookie)
         self.assertNotIn("Domain", cookie)
         age = int(re.search(r"Max-Age=(\d+)", cookie).group(1))
-        self.assertTrue(24 * 3600 - 60 < age <= 24 * 3600)
+        self.assertTrue(bsre_page.SESSION_TTL - 60 < age <= bsre_page.SESSION_TTL)       # 30日
 
     def test_bad_links_give_no_cookie(self):
         self.assertIsNone(self.login(now=time.time() - 16 * 60))                       # 15分をすぎたリンク
@@ -245,6 +273,47 @@ class SiteTests(unittest.TestCase):
         # すぐあとにもう一度聞いても、Bot には聞き直さない（少しの間おぼえている）
         status, _, raw = self.get("/bsre/api/me", cookie)
         self.assertEqual((status, json.loads(raw)["who"]), (200, str(USER + 7)))
+
+    def test_bot_can_extend_the_session(self):
+        # ページを開くたびに、Bot が「見られる期限」をのばす：サイトはクッキーを付け直して、ページには渡さない
+        user, short = USER + 11, 5 * 24 * 3600
+        first = self.login(user, session_ttl=short).split(";")[0]                 # あと5日で切れる
+        new_exp = int(time.time()) + bsre_page.SESSION_TTL
+        fresh = {"exp": new_exp, "proof": bsre_page.proof(BOT_KEY, user, new_exp)}
+        seen, thread = self.bot_answers(lambda job: {"status": "ok", "name": "お客様", "session": fresh})
+        status, headers, raw = self.get("/bsre/api/me", {"Cookie": first})
+        thread.join(5)
+        self.assertEqual((status, json.loads(raw)), (200, {"status": "ok", "name": "お客様"}))
+        self.assertLess(seen[0]["exp"], time.time() + short + 5)
+        cookie = headers["Set-Cookie"]
+        self.assertTrue(cookie.startswith("__Host-bsre_s=") and "HttpOnly" in cookie and "Secure" in cookie)
+        age = int(re.search(r"Max-Age=(\d+)", cookie).group(1))
+        self.assertTrue(bsre_page.SESSION_TTL - 60 < age <= bsre_page.SESSION_TTL)
+        # すぐあとの分（サイトがおぼえている答え）には、付け直しはない
+        self.assertNotIn("Set-Cookie", self.get("/bsre/api/me", {"Cookie": first})[1])
+        # 新しいクッキーで聞くと、Bot には新しい期限と印が届く
+        seen, thread = self.bot_answers(lambda job: {"status": "ok"})
+        self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, {"Cookie": cookie.split(";")[0], "X-Bsre": "1"})
+        thread.join(5)
+        self.assertEqual((seen[0]["exp"], bsre_page.job_user(BOT_KEY, seen[0])), (new_exp, user))
+
+    def test_broken_extension_from_the_bot_is_dropped(self):
+        user = USER + 12
+        cookie = self.cookie(user)
+        past = int(time.time()) - 10
+        for n, bad in enumerate(({"exp": past, "proof": "x"}, {"exp": "soon", "proof": "x"}, {"exp": int(time.time()) + 99}, "yes", ["a"], {"exp": 1e30, "proof": "x"})):
+            seen, thread = self.bot_answers(lambda job, bad=bad: {"status": "busy", "session": bad})       # busy は、サイトがおぼえない答え
+            status, headers, raw = self.get("/bsre/api/me", cookie)
+            thread.join(5)
+            self.assertEqual((status, json.loads(raw)), (200, {"status": "busy"}), n)
+            self.assertNotIn("Set-Cookie", headers, n)
+        # コード・延長の答えに付いていても、使わない（期限をのばすのは「今の状態」を聞いたときだけ）
+        new_exp = int(time.time()) + 1000
+        _, thread = self.bot_answers(lambda job: {"status": "ok", "session": {"exp": new_exp, "proof": bsre_page.proof(BOT_KEY, user, new_exp)}})
+        status, headers, raw = self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, {**cookie, "X-Bsre": "1"})
+        thread.join(5)
+        self.assertEqual((status, json.loads(raw)), (200, {"status": "ok"}))
+        self.assertNotIn("Set-Cookie", headers)
 
     def test_only_our_page_may_call(self):
         cookie = self.cookie(USER + 8)
