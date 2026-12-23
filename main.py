@@ -11079,6 +11079,13 @@ async def on_broadcast_interaction(interaction):
 UPDATE_PREFIX = "bup:"
 UPDATE_CHECK_INTERVAL = 10 * 60
 UPDATE_NOTE_MAX = 800
+# もうお客様に知らせてあるファイル（りなが手で知らせた）。記録がまだないとき、これと同じなら下書きを出さない
+UPDATE_ANNOUNCED = {
+    "ios": {"version": "v70.888", "url": "https://regear.cc/45c9342adf6fc262",
+            "etag": '"29e5bac006173bc60f4c76b669bcac4f-83"'},
+    "android": {"version": "v70.888", "url": "https://regear.cc/11a3c41605c050fb",
+                "etag": '"dfdb539a0feb2177526e3530433bdffc-122"'},
+}
 _update_lock = asyncio.Lock()
 _bsre_update_task = None
 
@@ -11088,8 +11095,9 @@ def update_title(files):
     return "bsre の最新版" + (f"（{'・'.join(versions)}）" if versions else "") + "が出ました"
 
 
-def update_body(files, note):
-    """お客様に送る本文。note はりなが書いたアップデート内容（1行に1つ）。"""
+def update_body(files, note, recode=None):
+    """お客様に送る本文。変わるのは、アップデート内容（note。りなが書く。1行に1つ）・バージョン・リンクだけ。
+    recode は「bsreコード」のチャンネル（メンションにする文字）。"""
     lines = [line.strip() for line in (note or "").splitlines() if line.strip()]
     notes = "\n".join(line if line[0] in "・-•▸" else f"・{line}" for line in lines)
     links, how = [], []
@@ -11101,16 +11109,26 @@ def update_body(files, note):
         links.append(f"🤖 Android（{files['android']['version']}）\n<{files['android']['url']}>")
         how.append("Android：ダウンロードした apk を開いて入れてください。")
     return (
-        "bsre の新しいファイルが出ました。下のリンクからダウンロードできます。\n\n"
+        "bsre が新しくなりました。新しいファイルは、下のリンクからダウンロードできます。\n\n"
         f"**■ アップデート内容**\n{notes}\n\n"
         "**■ ダウンロード**\n" + "\n".join(links) + "\n\n"
         "**■ 入れ方**\n" + "\n".join(how) + "\n\n"
-        "**■「ログイン失敗」と出たとき**\n"
-        "画面の **コピー** を押して、サーバーの「bsreコード」チャンネルの **コードを送る** に貼り付けてください。"
-        "期限内なら、また使えるようになります。\n\n"
+        "**■ 入れたあと「ログイン失敗」と出たとき（自分で直せます）**\n"
+        "① bsre の画面の **コピー** を押します\n"
+        f"② {recode or 'サーバーの「bsreコード」のチャンネル'} を開いて、**コードを送る** を押します\n"
+        "③ 出てきた、文字を入れるところに貼り付けて、送ります\n"
+        "期限内なら、すぐに自動で使えるようになります。スタッフを待つ必要はありません。\n\n"
         "※ bsre 本体の追加のお支払いはいりません。\n"
         "※ リンクは、ほかの人に渡さないでください。"
     )
+
+
+UPDATE_RECODE_CHANNEL_ID = 1584887955661660180      # 「bsreコード」のチャンネル（トピックで見つからないときに使う）
+
+
+def _update_dm_text(guild, files, note):
+    recode = recode_channel(guild) or guild.get_channel(UPDATE_RECODE_CHANNEL_ID)
+    return broadcast_dm_text(guild, update_title(files), update_body(files, note, recode.mention if recode else None))
 
 
 def _update_targets():
@@ -11146,10 +11164,11 @@ async def check_bsre_update():
         return False
     async with _update_lock:
         state = device_log.update_state()
-        if regear_api.same_release(state.get("seen"), files):
-            if state.get("pending") or any(f["etag"] and not state["seen"][p].get("etag") for p, f in files.items()):
-                for platform, item in files.items():            # 前は分からなかった印を足す（分かっている印は消さない）
-                    item["etag"] = item["etag"] or state["seen"][platform].get("etag", "")
+        seen = state.get("seen") or UPDATE_ANNOUNCED
+        if regear_api.same_release(seen, files):
+            for platform, item in files.items():                # 今回は分からなかった印は、前のものを残す
+                item["etag"] = item["etag"] or seen[platform].get("etag", "")
+            if state.get("pending") or state.get("seen") != files:
                 state.update({"seen": files, "pending": None})
                 device_log.save_update_state(state)
             return False
@@ -11196,7 +11215,6 @@ async def _bsre_update_loop():
 async def _send_bsre_update(state):
     """下書きを、まだ送っていない人全員に送る。(送れた人数, DMを閉じている人, 通信の失敗の人) を返す。"""
     draft = state["draft"]
-    title, body = update_title(draft["files"]), update_body(draft["files"], draft["note"])
     draft["status"] = "sending"
     device_log.save_update_state(state)
     sent, closed, failed = 0, [], []
@@ -11204,7 +11222,7 @@ async def _send_bsre_update(state):
         if member.id in draft["done"]:
             continue
         try:
-            await member.send(broadcast_dm_text(member.guild, title, body))
+            await member.send(_update_dm_text(member.guild, draft["files"], draft["note"]))
             sent += 1
         except (discord.Forbidden, discord.NotFound):
             closed.append(member)
@@ -11247,7 +11265,7 @@ async def _handle_update_action(interaction, parts):
             return await _ephemeral(interaction, "アップデート内容を書いてください。")
         targets = _update_targets()
         guild = targets[0].guild if targets else next((g for g in bot.guilds if not is_private_guild(g)), None)
-        preview = broadcast_dm_text(guild, update_title(draft["files"]), update_body(draft["files"], note)) if guild else ""
+        preview = _update_dm_text(guild, draft["files"], note) if guild else ""
         if not guild or len(preview) > 2000:
             return await _ephemeral(interaction, "文が長すぎて送れません。アップデート内容を短くしてください。" if guild
                                     else "サーバーが見つかりませんでした。少し待ってから、もう一度押してください。")
