@@ -1,4 +1,4 @@
-"""bsre を使えるようにした端末の記録（貸し借り・転売さがし）と、期限のお知らせを送った記録。data/bsre_devices.json。
+"""bsre を使えるようにした端末の記録（貸し借り・転売さがし）と、期限のお知らせ・延長の申し込みの記録。data/bsre_devices.json。
 
 お客様ごとに「いつ・どの機種で使えるようにしたか」を残し、あやしい動きを言葉にして返す。
 端末の番号（device_id）は、同じiPhoneでもアプリを入れ直すと変わることがあるので、
@@ -17,14 +17,15 @@ MODEL_CHANGES_30D = 2        # 30日にこの回数以上、機種が変わっ�
 CODES_7D = 5                 # 7日にこの回数以上コードを送ったらあやしい
 
 # 期限のお知らせ（お客様のDM）。早い順。同じ期限について、それぞれ1回だけ送る
-NOTICE_STAGES = ("3d", "1d", "end")
-NOTICE_SOON = 3 * DAY        # 期限まで、この時間を切ったら「近づいています」
-NOTICE_LAST = DAY            # 期限まで、この時間を切ったら「もうすぐ切れます」
+NOTICE_STAGES = ("5d", "3d", "1d", "end")
+NOTICE_BEFORE = (("1d", DAY), ("3d", 3 * DAY), ("5d", 5 * DAY))   # 期限まで、この時間を切ったら送る（近い順）
+RENEWAL_STALE = 3 * DAY      # 延長のリンクを送ったまま、この時間たっても確認されなければ、もう一度申し込める
+RENEWALS_KEEP = 200          # 終わった延長の記録を残す件数
 NOTICE_END_WINDOW = 2 * DAY  # 切れてからこの時間までなら「切れました」を送る（ずっと前に切れた人には、今さら送らない）
 
 
 def notice_stage(until, now, active=True):
-    """今、どのお知らせの時期か（"3d"・"1d"・"end"）。まだ先・ずっと前に切れた・期限なしは None。"""
+    """今、どのお知らせの時期か（"5d"・"3d"・"1d"・"end"）。まだ先・ずっと前に切れた・期限なしは None。"""
     if not until:
         return None
     left = until - now
@@ -32,9 +33,7 @@ def notice_stage(until, now, active=True):
         return "end" if -left < NOTICE_END_WINDOW else None
     if not active:                  # 期限の前に止められたもの（返金・BAN など）には送らない
         return None
-    if left <= NOTICE_LAST:
-        return "1d"
-    return "3d" if left <= NOTICE_SOON else None
+    return next((stage for stage, within in NOTICE_BEFORE if left <= within), None)
 
 
 class DeviceLog:
@@ -94,7 +93,7 @@ class DeviceLog:
         self._save()
 
     def notice_due(self, user_id, until, now=None, active=True):
-        """今このお客様に送るお知らせ（"3d"・"1d"・"end"）。もう送った・送る時期でないなら None。
+        """今このお客様に送るお知らせ（"5d"・"3d"・"1d"・"end"）。もう送った・送る時期でないなら None。
         until（期限）が変わったら（延長・買い直し）、また最初から送る。"""
         stage = notice_stage(until, now or time.time(), active)
         if stage is None:
@@ -112,6 +111,35 @@ class DeviceLog:
         done = list(NOTICE_STAGES[:NOTICE_STAGES.index(stage) + 1])
         self._data.setdefault("notices", {})[str(user_id)] = {"until": until, "sent": done}
         self._save()
+
+    # ---- 延長の申し込み（{番号: {"user_id", "status": link_sent / paid / done / cancelled, "guide", "amount", …}}）----
+    def renewal(self, renewal_id):
+        self._users()
+        found = self._data.get("renewals", {}).get(str(renewal_id))
+        return json.loads(json.dumps(found)) if found else None      # 写しを返す（保存するまで、記録は変わらない）
+
+    def save_renewal(self, renewal_id, record):
+        self._users()
+        renewals = self._data.setdefault("renewals", {})
+        renewals[str(renewal_id)] = record
+        done = sorted((k for k, r in renewals.items() if r.get("status") in ("done", "cancelled")),
+                      key=lambda k: renewals[k].get("sent_at") or 0)
+        for key in done[:-RENEWALS_KEEP]:           # 終わったものは、新しい RENEWALS_KEEP 件だけ残す
+            renewals.pop(key, None)
+        self._save()
+
+    def open_renewal(self, user_id, now=None):
+        """このお客様の、まだ終わっていない延長の申し込み（(番号, 記録)。なければ (None, None)）。
+        リンクを送ったまま RENEWAL_STALE をすぎたものは、もう数えない（もう一度申し込める）。"""
+        now = now or time.time()
+        self._users()
+        for key, record in self._data.get("renewals", {}).items():
+            if record.get("user_id") != user_id:
+                continue
+            if record.get("status") == "paid" or (
+                    record.get("status") == "link_sent" and now - (record.get("sent_at") or 0) < RENEWAL_STALE):
+                return key, json.loads(json.dumps(record))
+        return None, None
 
     def history(self, user_id):
         """古い順。[{"at": 時刻, "device": 機種, "id": 端末の番号}, ...]"""

@@ -58,6 +58,8 @@ class DeviceLogTests(unittest.TestCase):
     def test_notice_stage_by_time_left(self):
         until = NOW + 10 * DAY
         self.assertIsNone(notice_stage(until, NOW))                       # まだ先
+        self.assertEqual(notice_stage(until, until - 5 * DAY), "5d")
+        self.assertEqual(notice_stage(until, until - 3 * DAY - 1), "5d")
         self.assertEqual(notice_stage(until, until - 3 * DAY), "3d")
         self.assertEqual(notice_stage(until, until - DAY - 1), "3d")
         self.assertEqual(notice_stage(until, until - DAY), "1d")
@@ -71,6 +73,9 @@ class DeviceLogTests(unittest.TestCase):
     def test_each_notice_is_sent_once(self):
         until = NOW + 10 * DAY
         self.assertIsNone(self.log.notice_due(1, until, NOW))
+        self.assertEqual(self.log.notice_due(1, until, until - 4 * DAY), "5d")
+        self.log.mark_notice(1, until, "5d")
+        self.assertIsNone(self.log.notice_due(1, until, until - 4 * DAY))
         self.assertEqual(self.log.notice_due(1, until, until - 2 * DAY), "3d")
         self.log.mark_notice(1, until, "3d")
         self.assertIsNone(self.log.notice_due(1, until, until - 2 * DAY))
@@ -92,9 +97,26 @@ class DeviceLogTests(unittest.TestCase):
         self.log.mark_notice(1, until, "1d")
         longer = until + 30 * DAY                    # 延長して期限が変わった
         self.assertIsNone(self.log.notice_due(1, longer, NOW))
-        self.assertEqual(self.log.notice_due(1, longer, longer - 2 * DAY), "3d")
+        self.assertEqual(self.log.notice_due(1, longer, longer - 4 * DAY), "5d")
         self.assertEqual(self.log.user_ids(), set())                      # お知らせの記録だけの人は、名簿の人には数えない
 
+
+    def test_renewals_are_kept_and_found(self):
+        self.assertEqual(self.log.open_renewal(1, NOW), (None, None))
+        self.log.save_renewal("a", {"user_id": 1, "status": "link_sent", "sent_at": NOW})
+        key, record = self.log.open_renewal(1, NOW + 60)
+        self.assertEqual((key, record["status"]), ("a", "link_sent"))
+        record["status"] = "paid"                                         # 写しを変えても、保存するまで記録は変わらない
+        self.assertEqual(self.log.renewal("a")["status"], "link_sent")
+        self.assertEqual(self.log.open_renewal(2, NOW), (None, None))     # ほかの人のものは出さない
+        self.assertEqual(self.log.open_renewal(1, NOW + 4 * DAY), (None, None))   # 確認されないまま3日：もう一度申し込める
+        self.log.save_renewal("a", record)
+        self.assertEqual(self.log.open_renewal(1, NOW + 30 * DAY)[0], "a")        # 入金を確認したものは、延長するまで残る
+        record["status"] = "done"
+        self.log.save_renewal("a", record)
+        self.assertEqual(self.log.open_renewal(1, NOW), (None, None))
+        self.assertEqual(DeviceLog(self.path).renewal("a")["status"], "done")
+        self.assertIsNone(self.log.renewal("zzz"))
 
 
 if __name__ == "__main__":

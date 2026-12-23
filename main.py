@@ -3469,35 +3469,26 @@ def _regear_key(state, what):
     return f"rsgy-{state['order_id']}-{state['owner_id']}-{what}"
 
 
-async def _regear_buy(interaction, state, channel):
-    """りなが「スターを入れた・買う」を押した：REGeared で、そのお客様の bsre 1ヶ月を買って、リンクを届ける。
-    （_handle_body_staff の中、その注文のロックを持った状態で呼ぶ）
+async def _regear_purchase(auto, user_id, name, *, key, note, save, button, too_expensive, manual):
+    """REGeared で、そのお客様の bsre 1ヶ月を買う（前に買った bsre が続いていれば、延長になる）。
+    (値段など, 買った結果, だめだったときにりなに出す文) を返す。買えたら、文は None。
 
+    auto は記録（customer_id・before・buy_failed など。注文なら meta.body.auto、延長なら延長の記録）。
+    key(何をするか) は「同じ操作を2回しないための印」を作る。save() は記録を保存する。
     お金（スター）が動くので、途中で失敗しても2回買わないようにしている：
     ・スターを入れる数は、毎回お客様の今の残高を見て決める（もう入っていれば入れない）
-    ・買う頼みには注文ごとの印を付ける（通信が切れてもう一度頼んでも、REGeared は1回しか買わない）
+    ・買う頼みには印を付ける（通信が切れてもう一度頼んでも、REGeared は1回しか買わない）
     ・「買う」で失敗したあとは、先に「実は買えていないか」を見る（買う前に控えた持ち物と比べる）。
       買えていなければもう一度頼む（REGeared の中のエラーのあとだけ、新しい印で）
     """
-    order_id = state["order_id"]
-    body = _body(state)
-    auto = body.setdefault("auto", {})
-    if auto.get("product_id"):
-        return await _ephemeral(interaction, "この注文の bsre は、もう REGeared で買ってあります。")
-    if body.get("url"):
-        return await _ephemeral(interaction, "この注文は、もう本体のリンクを手で届けてあります。REGeared では買いません。")
-    if not regear_api.enabled():
-        return await _ephemeral(interaction, "REGeared のキー（REGEAR_API_KEY）が入っていません。本体のリンクを手で送ってください。")
     stage = "調べる"
     try:
         plan = await regear_api.bsre_plan()
         if plan["stars"] > BODY_MAX_STARS:
-            return await _ephemeral(
-                interaction,
+            return plan, None, (
                 f"⚠️ bsre 1ヶ月が **{plan['stars']:,}スター** になっています（Bot が買うのは {BODY_MAX_STARS:,}スターまで）。\n"
-                "値段が変わったようなので、買いませんでした。本体代を見直すか、手で買って **本体のリンクを手で送る** から送ってください。",
-            )
-        customer = await regear_api.ensure_customer(state["owner_id"], await _owner_name(state["owner_id"], channel))
+                "値段が変わったようなので、買いませんでした。" + too_expensive)
+        customer = await regear_api.ensure_customer(user_id, name)
         auto["customer_id"] = customer["id"]
         result = None
         if auto.get("buy_failed"):                  # 前に「買う」で失敗した：実は買えていないか、先に見る
@@ -3508,31 +3499,28 @@ async def _regear_buy(interaction, state, channel):
             elif auto["buy_failed"] == "new":       # REGeared の中のエラーだった：同じ印だと同じエラーが返るので、新しい印で頼む
                 auto["buy_try"] = auto.get("buy_try", 0) + 1
             auto.pop("buy_failed", None)
-            update_order(state)
+            save()
         if result is None:
             need = plan["stars"] - regear_api.spendable(customer)
             if need > 0:
                 balance = await regear_api.star_balance()
                 if balance < need:
-                    update_order(state)
-                    return await _ephemeral(
-                        interaction,
+                    save()
+                    return plan, None, (
                         f"⭐ スターが足りません。今の仕入れ用のスターは **{balance:,}** で、あと **{need - balance:,}スター** 要ります。\n"
-                        "REGeared の Mini App でチャージしてから、もう一度 **スターを入れた・買う** を押してください。\n"
+                        f"REGeared の Mini App でチャージしてから、もう一度 **{button}** を押してください。\n"
                         "-# チャージしたのに足りないと出るときは、スターを **バウチャー** にしていないか見てください"
-                        "（バウチャーにすると、仕入れ用のスターから引かれます。バウチャーは作らなくて大丈夫です）。",
-                    )
+                        "（バウチャーにすると、仕入れ用のスターから引かれます。バウチャーは作らなくて大丈夫です）。")
                 stage = "スターを入れる"
-                await regear_api.topup(customer["id"], need, f"Discord #{order_id}",
-                                       _regear_key(state, f"topup-{need}-{auto.get('topup_try', 0)}"))
+                await regear_api.topup(customer["id"], need, note, key(f"topup-{need}-{auto.get('topup_try', 0)}"))
                 auto["topup"] = auto.get("topup", 0) + need
             stage = "買う前の確認"
             if "before" not in auto:                # 買う前の持ち物を控える（あとで「買えたか」を比べるため）
                 auto["before"] = await regear_api.bsre_marks(customer["id"])
-            update_order(state)                     # 買う前に残す（買ったあとで止まっても、次に確かめられるように）
+            save()                                  # 買う前に残す（買ったあとで止まっても、次に確かめられるように）
             stage = "買う"
             result = await regear_api.purchase(customer["id"], plan["item_id"], plan["cycle"],
-                                               _regear_key(state, f"buy-{auto.get('buy_try', 0)}"))
+                                               key(f"buy-{auto.get('buy_try', 0)}"))
             if not result.get("product_id"):        # 買えたのに番号が返らなかった：お客様の持ち物から探す
                 found = regear_api.bought_since(auto["before"], await regear_api.bsre_marks(customer["id"]))
                 if not found:                       # 買えたはずなのに見つからない：勝手にもう一度は買わない（同じ印のまま）
@@ -3545,14 +3533,35 @@ async def _regear_buy(interaction, state, channel):
         elif unclear and stage == "スターを入れる":
             auto["topup_try"] = auto.get("topup_try", 0) + 1   # 次は今の残高を見直して、新しい印で入れる
         auto["error"] = error.code
-        update_order(state)
-        logger.warning("REGeared で bsre を買えませんでした（%s）: #%s %s", stage, order_id, error)
-        return await _ephemeral(
-            interaction,
+        save()
+        logger.warning("REGeared で bsre を買えませんでした（%s）: %s %s", stage, note, error)
+        return None, None, (
             f"⚠️ REGeared で買えませんでした（「{stage}」のところ）：{_regear_error_text(error)}\n"
-            "少し待って、もう一度 **スターを入れた・買う** を押してください"
-            "（2回買われることはありません）。だめなら、手で買って **本体のリンクを手で送る** から送ってください。",
-        )
+            f"少し待って、もう一度 **{button}** を押してください（2回買われることはありません）。" + manual)
+    return plan, result, None
+
+
+async def _regear_buy(interaction, state, channel):
+    """りなが「スターを入れた・買う」を押した：REGeared で、そのお客様の bsre 1ヶ月を買って、リンクを届ける。
+    （_handle_body_staff の中、その注文のロックを持った状態で呼ぶ。買うところは _regear_purchase）"""
+    order_id = state["order_id"]
+    body = _body(state)
+    auto = body.setdefault("auto", {})
+    if auto.get("product_id"):
+        return await _ephemeral(interaction, "この注文の bsre は、もう REGeared で買ってあります。")
+    if body.get("url"):
+        return await _ephemeral(interaction, "この注文は、もう本体のリンクを手で届けてあります。REGeared では買いません。")
+    if not regear_api.enabled():
+        return await _ephemeral(interaction, "REGeared のキー（REGEAR_API_KEY）が入っていません。本体のリンクを手で送ってください。")
+    plan, result, problem = await _regear_purchase(
+        auto, state["owner_id"], await _owner_name(state["owner_id"], channel),
+        key=lambda what: _regear_key(state, what), note=f"Discord #{order_id}", save=lambda: update_order(state),
+        button="スターを入れた・買う",
+        too_expensive="本体代を見直すか、手で買って **本体のリンクを手で送る** から送ってください。",
+        manual="だめなら、手で買って **本体のリンクを手で送る** から送ってください。",
+    )
+    if problem:
+        return await _ephemeral(interaction, problem)
     auto.update({"product_id": result.get("product_id"), "stars": result.get("charged_stars"),
                  "extended": bool(result.get("extended")), "until": result.get("next_payment_at"),
                  "bought_at": time.time()})
@@ -3760,7 +3769,8 @@ def render_recode_panel():
             "「使えるようになりました」と出たら、bsre を一度閉じて、開き直してください。"
         ),
         image,
-        _row(_btn("コードを送る", f"{RECODE_PREFIX}open", style=discord.ButtonStyle.primary, emoji="🔑")),
+        _row(_btn("コードを送る", f"{RECODE_PREFIX}open", style=discord.ButtonStyle.primary, emoji="🔑"),
+             _btn("期限を延長する", "ext:start", emoji="🔁")),
         _sep(),
         _text(
             "-# 使えるのは、RSGY で bsre 本体を買った方の、期限が切れていない bsre だけです\n"
@@ -4211,38 +4221,52 @@ async def _bsre_posts_loop():
 
 
 # ---- bsre の期限のお知らせ（お客様のDM。期限は人によって違うので、チャンネルではなく1人ずつ送る）----
-# 3日前・1日前・切れたときの3回。同じ期限については1回ずつ（記録は device_log の notices）。
+# 5日前・3日前・1日前・切れたときの4回。同じ期限については1回ずつ（記録は device_log の notices）。
 # コードをまだ有効化していない人（REGeared が期限を止めている）・期限なしの人には送らない。
+# DM には「延長する」のボタンを付ける（下の「bsre の延長」）。
 BSRE_NOTICE_INTERVAL = 30 * 60          # 期限を見に行く間隔
-BSRE_NOTICE_LABEL = {"3d": "3日前", "1d": "1日前", "end": "期限切れ"}
-_BSRE_NOTICE_FOOT = (
-    "-# 延長しない方は、何もしなくて大丈夫です。勝手にお金がかかることはありません\n"
-    "-# この DM に返事を書いても、スタッフには届きません"
-)
+BSRE_NOTICE_LABEL = {"5d": "5日前", "3d": "3日前", "1d": "1日前", "end": "期限切れ"}
+EXTEND_PREFIX = "ext:"                  # お客様の、延長のボタン・フォーム
+EXTEND_STAFF_PREFIX = "bx:"             # りなのDMの、延長のボタン
+EXTEND_GUIDE_PRICE = cheat_guide.PRODUCTS["bs"]["price"]   # 延長のとき、入れ方の案内も付けると足す金額（導入代と同じ）
+
+
+def extend_amount(guide):
+    return cheat_guide.BODY_PRICE + (EXTEND_GUIDE_PRICE if guide else 0)
+
+
+def _extend_price_text():
+    return f"{cheat_guide.BODY_TERM} ¥{cheat_guide.BODY_PRICE:,}"
+
+
+def _extend_start_view():
+    return _view([_button("延長する", f"{EXTEND_PREFIX}start", style=discord.ButtonStyle.primary, emoji="🔁", row=0)])
 
 
 def bsre_notice_text(stage, until, guild_name=None):
-    """お客様のDMに送る、期限のお知らせ。"""
+    """お客様のDMに送る、期限のお知らせ（下に「延長する」のボタンを付けて送る）。"""
     where = f"-# {guild_name} で bsre 本体を買ってくださった方へのお知らせです\n\n" if guild_name else "\n"
+    how = (f"延長は **{_extend_price_text()}** です。下の **延長する** を押すと、PayPay で申し込めます"
+           "（押しても、まだお金はかかりません）。\n")
+    foot = "-# この DM に返事を書いても、スタッフには届きません。分からないときは、サーバーでチケットを開いてください"
     if stage == "end":
         return (
             "🔴 **bsre の期限が切れました**\n" + where +
             f"お客様の bsre は、<t:{until}:f> に期限が切れました。ご利用ありがとうございました！\n\n"
-            "また使いたくなったら、サーバーでチケットを開いて「**bsre 延長**」と送ってください（延長は1ヶ月ごとです）。\n"
-            "-# 期限が切れたあとに延長したときは、bsre のアプリに出るコードを、もう一度送ってもらいます\n"
-            "-# この DM に返事を書いても、スタッフには届きません"
+            "また使いたくなったら、いつでも延長できます。\n" + how +
+            "-# 期限が切れたあとに延長したときは、bsre のアプリに出るコードを、もう一度送ってもらいます\n" + foot
         )
     if stage == "1d":
         head = "⏰ **bsre の期限が、もうすぐ切れます**\n"
         body = (f"お客様の bsre は、**<t:{until}:f>** に切れます（<t:{until}:R>）。切れると、使えなくなります。\n\n"
-                "続けて使いたい方は、それまでに、サーバーでチケットを開いて「**bsre 延長**」と送ってください（延長は1ヶ月ごとです）。\n")
+                "続けて使いたい方は、それまでに延長してください。\n")
     else:
         head = "⏳ **bsre の期限が近づいています**\n"
         body = (f"お客様の bsre は、**<t:{until}:f> まで** です（<t:{until}:R>）。\n\n"
-                "続けて使いたい方は、期限が切れる前の延長がおすすめです（延長は1ヶ月ごとです）。\n"
-                "切れる前に延長すると、コードを送り直さなくても、今のまま使い続けられます。\n\n"
-                "延長したいときは、サーバーでチケットを開いて「**bsre 延長**」と送ってください。\n")
-    return head + where + body + _BSRE_NOTICE_FOOT
+                "続けて使いたい方は、期限が切れる前の延長がおすすめです。\n"
+                "切れる前に延長すると、コードを送り直さなくても、今のまま使い続けられます。\n")
+    return (head + where + body + how
+            + "-# 延長しない方は、何もしなくて大丈夫です。勝手にお金がかかることはありません\n" + foot)
 
 
 def _customer_guild(user_id):
@@ -4276,7 +4300,7 @@ async def send_bsre_notice(user_id, now=None):
     label = BSRE_NOTICE_LABEL[stage]
     try:
         user = bot.get_user(user_id) or await bot.fetch_user(user_id)
-        await user.send(bsre_notice_text(stage, until, guild.name if guild else None))
+        await user.send(bsre_notice_text(stage, until, guild.name if guild else None), view=_extend_start_view())
         delivered = True
     except (discord.Forbidden, discord.NotFound):
         delivered = False                               # DM を閉じている・サーバーにいない
@@ -4311,7 +4335,7 @@ async def start_bsre_notices():
 
 
 async def _bsre_notice_loop():
-    """30分ごとに全員の期限を見て、時期が来た人にお知らせする。"""
+    """30分ごとに全員の期限を見て、時期が来た人にお知らせする（5日前・3日前・1日前・切れたとき）。"""
     await asyncio.sleep(60)             # 起動してすぐは、メンバーの一覧がまだそろっていないことがある
     while not bot.is_closed():
         for user_id in await bsre_all_customer_ids():
@@ -4323,6 +4347,358 @@ async def _bsre_notice_loop():
                 log_unexpected_error("bsre の期限のお知らせ", error)
             await asyncio.sleep(1)
         await asyncio.sleep(BSRE_NOTICE_INTERVAL)
+
+
+# ---- bsre の延長（1ヶ月。期限のお知らせのDM・「bsreコード」のチャンネルの「延長する」から申し込む）----
+# お客様：延長する（ext:start）→ 入れ方の案内も要るか（ext:plan:0＝延長だけ／1＝案内も。＋導入代）→ PayPayリンク（ext:m）
+# りな（DM）：受け取りました（bx:ok）＝入金確認 → スターを入れた・延長する（bx:buy）＝Bot が REGeared で1ヶ月買う
+#             （続いていれば期限が1ヶ月延び、切れていれば新しく1ヶ月）。保留（bx:hold）・取り消す（bx:no）
+# 記録は device_log の renewals（番号ごと）。売上は「bsre 本体代」に入れ、案内を付けた分（導入代）だけチートの売上に入れる。
+def _extend_pending_text(record):
+    if record.get("status") == "paid":
+        return "延長のお支払いは、もう確認できています。今、延長の手続きをしています。終わったら DM でお知らせします。"
+    return "延長の PayPayリンクは、もう受け付けています。受け取りの確認をお待ちください。"
+
+
+def _extend_period_line(product, now=None):
+    """延長の画面・りなのDMに出す、今の期限。"""
+    period = bsre_period_state(product, now)
+    until = _iso_to_ts(product.get("next_payment_at"))
+    if period == "end":
+        return f"<t:{until}:f> に切れています" if until else "もう切れています"
+    if period == "frozen":
+        return "止まっています（bsre のアプリに出るコードを送ると、進み始めます）"
+    if period == "forever":
+        return "期限なし"
+    return f"**<t:{until}:f> まで**（<t:{until}:R>）"
+
+
+def build_extend_modal(guide):
+    modal = discord.ui.Modal(title="bsre の延長（PayPay受け取りリンク）",
+                             custom_id=f"{EXTEND_PREFIX}m:{1 if guide else 0}", timeout=600)
+    modal.add_item(discord.ui.TextInput(
+        label=f"PayPay受け取りリンク（{extend_amount(guide):,}円）", custom_id="paypay_url",
+        placeholder="https://pay.paypay.ne.jp/...", required=True, max_length=300,
+    ))
+    return modal
+
+
+def _extend_owner_view(renewal_id, record):
+    """りなのDMのボタン（延長の入金を受け取ったか・延長する）。"""
+    status = record.get("status")
+    if status == "cancelled":
+        return _view([_button("取り消しました", f"{EXTEND_STAFF_PREFIX}x:{renewal_id}", row=0, disabled=True)])
+    if status in ("paid", "done"):
+        done = status == "done"
+        return _view([
+            _button("受け取り済み", f"{EXTEND_STAFF_PREFIX}x:{renewal_id}", style=discord.ButtonStyle.success,
+                    emoji="✅", row=0, disabled=True),
+            _button("延長しました" if done else "スターを入れた・延長する", f"{EXTEND_STAFF_PREFIX}buy:{renewal_id}",
+                    style=discord.ButtonStyle.primary, emoji="⭐", row=0, disabled=done),
+        ])
+    return _view([
+        _button("受け取りました", f"{EXTEND_STAFF_PREFIX}ok:{renewal_id}", style=discord.ButtonStyle.success, emoji="✅", row=0),
+        _button("保留を通知済み" if record.get("held") else "保留", f"{EXTEND_STAFF_PREFIX}hold:{renewal_id}",
+                emoji="⏸️", row=0, disabled=bool(record.get("held"))),
+        _button("取り消す", f"{EXTEND_STAFF_PREFIX}no:{renewal_id}", emoji="🗑️", row=0),
+    ])
+
+
+async def _dm_customer(user_id, content, view=None):
+    """お客様のDMに送る。送れたら True（DM を閉じている・サーバーにいないときは False）。"""
+    try:
+        user = bot.get_user(user_id) or await bot.fetch_user(user_id)
+        if view is None:
+            await user.send(content)
+        else:
+            await user.send(content, view=view)
+        return True
+    except discord.HTTPException as error:
+        if not isinstance(error, (discord.Forbidden, discord.NotFound)):
+            log_http_error("お客様へのDM", error)
+        return False
+
+
+def _dm_result_text(sent):
+    return ("お客様に DM で知らせました。" if sent
+            else "⚠️ お客様の DM に送れませんでした（DM を閉じています）。チケットなどで伝えてください。")
+
+
+def _extend_what_text(record):
+    if record.get("guide"):
+        return (f"bsre 延長（{cheat_guide.BODY_TERM}）＋ 入れ方の案内　¥{record['amount']:,}"
+                f"（延長 ¥{cheat_guide.BODY_PRICE:,}＋導入 ¥{EXTEND_GUIDE_PRICE:,}）")
+    return f"bsre 延長（{cheat_guide.BODY_TERM}）　¥{record['amount']:,}"
+
+
+async def handle_extend(interaction, parts):
+    """お客様：延長を申し込む（延長する → 入れ方の案内も要るか → PayPayリンクを送る）。返事は本人にだけ。"""
+    user, action = interaction.user, parts[0]
+    ticket = "サーバーでチケットを開いて「bsre 延長」とお知らせください。"
+    if not regear_api.enabled():
+        return await _ephemeral(interaction, "今は、ここから延長を受け付けていません。" + ticket)
+    _, pending = device_log.open_renewal(user.id)
+    if pending:
+        return await _ephemeral(interaction, _extend_pending_text(pending))
+    guide = len(parts) > 1 and parts[1] == "1"
+    if action == "plan":
+        return await open_modal(interaction, build_extend_modal(guide))
+    if action == "m":
+        match = PAYPAY_URL_RE.search((modal_values(interaction.data).get("paypay_url") or "").strip())
+        if not match:
+            return await _ephemeral(
+                interaction,
+                "PayPay受け取りリンクの形が違うようです。`https://pay.paypay.ne.jp/...` のリンクを、そのまま貼り付けてください。",
+            )
+    if action not in ("start", "m"):
+        return await _ephemeral(interaction, "不明な操作です。")
+    if action == "m":
+        await _ack(interaction, ephemeral=True, thinking=True)
+    else:
+        await _ack(interaction)
+    try:
+        customer = await regear_api.find_customer(user.id)
+        product = await regear_api.newest_bsre(customer["id"]) if customer else None
+    except regear_api.RegearError as error:
+        logger.warning("bsre の延長: REGeared を見られませんでした %s %s", user.id, error)
+        return await _ephemeral(interaction, "今、期限を確かめられませんでした。少し待ってから、もう一度押してください。")
+    if product is None:
+        return await _ephemeral(interaction, "こちらで買った bsre が見つかりませんでした。" + ticket)
+    if bsre_period_state(product) == "forever":
+        return await _ephemeral(interaction, "お客様の bsre は期限がないので、延長はいりません。")
+    line = _extend_period_line(product)
+    if action == "start":
+        expired = bsre_period_state(product) == "end"
+        text = (
+            "## 🔁 bsre の延長\n"
+            f"延長できるのは **{_extend_price_text()}** です。お支払いは PayPay です。\n"
+            f"今の期限：{line}\n"
+            + ("-# 期限が切れているので、延長したあと、bsre のアプリに出るコードをもう一度送ってもらいます\n" if expired else "")
+            + "\n**入れ方（導入）の案内も、もう一度必要ですか？**\n"
+            f"・今のまま使い続ける方 → **延長だけ**（¥{extend_amount(False):,}）\n"
+            "・機種を変えた・入れ直したいなどで、入れ方をもう一度スタッフに案内してほしい方 → "
+            f"**入れ方の案内も付ける**（＋¥{EXTEND_GUIDE_PRICE:,} で ¥{extend_amount(True):,}）\n"
+            "-# 押しても、まだお金はかかりません。次に出る画面で PayPay受け取りリンクを送ると、申し込みになります"
+        )
+        view = _view([
+            _button(f"延長だけ（¥{extend_amount(False):,}）", f"{EXTEND_PREFIX}plan:0", style=discord.ButtonStyle.primary, row=0),
+            _button(f"入れ方の案内も付ける（¥{extend_amount(True):,}）", f"{EXTEND_PREFIX}plan:1", row=0),
+        ])
+        if _expired(interaction):
+            return
+        return await interaction.followup.send(text, view=view, ephemeral=True)
+    async with order_locks[f"extuser:{user.id}"]:
+        _, pending = device_log.open_renewal(user.id)       # ロックの中で見直す（二重に送らないように）
+        if pending:
+            return await _ephemeral(interaction, _extend_pending_text(pending))
+        renewal_id = secrets.token_hex(4)
+        record = {"user_id": user.id, "guide": guide, "amount": extend_amount(guide), "status": "link_sent",
+                  "sent_at": time.time()}
+        device_log.save_renewal(renewal_id, record)
+        content = (
+            f"<@{PAYPAY_CHEAT_USER_ID}>\n"
+            "🔁 **bsre の延長のPayPayリンクが届きました**\n"
+            f"内容：{_extend_what_text(record)}\n"
+            f"お客様：<@{user.id}>（ID: {user.id}）\n"
+            f"今の期限：{line}\n"
+            f"リンク：{match.group(0)}\n"
+            "-# 受け取ったら **受け取りました**、PayPay で保留になっていたら **保留**、受け取れないままやめるときは **取り消す** を押してください\n"
+            "-# 「受け取りました」を押すと入金確認になり、お客様に DM で知らせます"
+        )
+        if not await _dm_body_staff(content, _extend_owner_view(renewal_id, record)):
+            record["status"] = "cancelled"
+            device_log.save_renewal(renewal_id, record)
+            return await _ephemeral(interaction, "PayPayリンクを担当に送れませんでした。少し時間をおいて、もう一度お試しください。だめなときは、" + ticket)
+    logger.info("bsre の延長のPayPayリンクを受付: %s %s", renewal_id, user.id)
+    await _ephemeral(
+        interaction,
+        f"💳 **bsre の延長（¥{record['amount']:,}）のPayPayリンクを受け付けました。**\n"
+        "今、担当のスタッフが受け取りを確かめています。**お客様がすることはありません。**\n"
+        "確認できたら延長して、DM（お客様だけに届くメッセージ）でお知らせします。",
+    )
+
+
+def _record_extend_sale(renewal_id, record):
+    """延長の売上を残す。延長の代金は「bsre 本体代」（合計・2割には入れない）。入れ方の案内を付けた分（導入代）だけ、チートの売上。"""
+    guide = EXTEND_GUIDE_PRICE if record.get("guide") else 0
+    _load_sales_ledger()[f"ext-{renewal_id}"] = {
+        "owner_id": record["user_id"], "category": "cheat" if guide else "bsre_extend",
+        "label": "bsre（延長のときの導入）" if guide else None, "amount": guide, "base": guide,
+        "paid_at": record.get("paid_at"), "submitted_at": record.get("sent_at"), "test_order": False,
+        "body": record["amount"] - guide,
+    }
+    _write_sales_ledger()
+    data_store.schedule()
+
+
+async def _extend_paid_text(record, sent):
+    """りなが「受け取りました」を押したあとの案内（今のスターと、足りない数）。"""
+    head = "✅ 入金を確認しました。" + _dm_result_text(sent) + "\n"
+    try:
+        plan = await regear_api.bsre_plan()
+        balance = await regear_api.star_balance()
+        customer = await regear_api.find_customer(record["user_id"])
+    except regear_api.RegearError as error:
+        return (head + f"⚠️ REGeared の残高を見られませんでした：{_regear_error_text(error)}\n"
+                "bsre 1ヶ月分のスターを入れてから **スターを入れた・延長する** を押してください。")
+    have = regear_api.spendable(customer) if customer else 0
+    need = max(0, plan["stars"] - have - balance)
+    now = (f"今の仕入れ用のスター：**{balance:,}**（bsre 1ヶ月＝**{plan['stars']:,}スター**"
+           + (f"・お客様のアカウントに **{have:,}**" if have else "") + "）\n")
+    if plan["stars"] > BODY_MAX_STARS:
+        return head + now + f"⚠️ REGeared の値段が上がっています（Bot が買うのは {BODY_MAX_STARS:,}スターまで）。延長の値段を見直してください。"
+    if need:
+        return (head + now + f"REGeared の Mini App で、あと **{need:,}スター** 以上チャージしてから、"
+                "**スターを入れた・延長する** を押してください。あとは Bot が延長して、お客様に知らせます。\n"
+                "-# チャージするだけで大丈夫です。**バウチャーは作らないでください**")
+    return head + now + "もう足りています。**スターを入れた・延長する** を押すと、Bot が延長してお客様に知らせます。"
+
+
+def extend_done_text(record, until, frozen, recode=None):
+    """延長できたときに、お客様のDMに送る文。"""
+    lines = [f"🎉 **bsre を{cheat_guide.BODY_TERM}延長しました！** ありがとうございます。"]
+    if frozen:
+        lines.append("今は、期限が止まっています。bsre のアプリに出るコードを送ると、進み始めます。")
+    elif until:
+        lines.append(f"新しい期限：**<t:{until}:f> まで**（<t:{until}:R>）")
+    where = f"{recode.mention} の" if recode is not None else "サーバーの「bsreコード」のチャンネルの"
+    if not record.get("extended"):          # 前の期限が切れていた：新しく買った形になるので、コードがもう一度いる
+        lines.append(f"bsre のアプリを開いて「**ログイン失敗**」と出たら、{where} **コードを送る** から、コードを送ってください。")
+    if record.get("guide"):
+        lines.append("入れ方の案内：サーバーでチケットを開いて「**bsre 延長の導入**」と送ってください。スタッフが、入れ方を最初からご案内します。")
+    lines.append("-# この DM に返事を書いても、スタッフには届きません")
+    return "\n".join(lines)
+
+
+async def _regear_extend(interaction, renewal_id, record):
+    """りなが「スターを入れた・延長する」を押した：REGeared で、そのお客様の bsre を1ヶ月買う（続いていれば延長になる）。
+    （_handle_extend_staff の中、その申し込みのロックを持った状態で呼ぶ）"""
+    user_id = record["user_id"]
+    if not regear_api.enabled():
+        return await _ephemeral(interaction, "REGeared のキー（REGEAR_API_KEY）が入っていません。")
+    auto = record.setdefault("auto", {})
+    plan, result, problem = await _regear_purchase(
+        auto, user_id, await _owner_name(user_id, None),
+        key=lambda what: f"rsgy-ext-{renewal_id}-{user_id}-{what}", note=f"Discord 延長 {renewal_id}",
+        save=lambda: device_log.save_renewal(renewal_id, record),
+        button="スターを入れた・延長する", too_expensive="延長の値段を見直してください。", manual="",
+    )
+    if problem:
+        return await _ephemeral(interaction, problem)
+    # 延長になったか：REGeared の返事か、買う前から持っていた bsre の期限が延びたか（買えたかをあとで確かめたとき）
+    extended = bool(result.get("extended")) or result.get("product_id") in (auto.get("before") or {})
+    record.update({"status": "done", "product_id": result.get("product_id"), "stars": result.get("charged_stars"),
+                   "extended": extended, "until": result.get("next_payment_at"), "done_at": time.time()})
+    auto.pop("error", None)
+    auto.pop("before", None)
+    device_log.save_renewal(renewal_id, record)
+    logger.info("REGeared で bsre を延長しました: %s %s product=%s", renewal_id, user_id, record["product_id"])
+    until, frozen = _iso_to_ts(record.get("until")), False
+    try:                                    # 新しい期限・止まっているかは、買ったものを見て確かめる
+        product = await regear_api.product(auto["customer_id"], record["product_id"])
+        until, frozen = _iso_to_ts(product.get("next_payment_at")) or until, bool(product.get("frozen"))
+    except regear_api.RegearError as error:
+        logger.warning("延長したあとの bsre を見られませんでした: %s", error)
+    guild = _customer_guild(user_id)
+    sent = await _dm_customer(user_id, extend_done_text(record, until, frozen, recode_channel(guild)))
+    try:
+        await _edit_panel(interaction, _extend_owner_view(renewal_id, record))
+    except (discord.HTTPException, AttributeError) as error:
+        logger.info("延長のDMのボタンを更新できませんでした: %s", error)
+    await _update_bsre_post_quietly(user_id)
+    await _bsre_thread_note(user_id, f"🔁 {cheat_guide.BODY_TERM}延長しました" + ("" if record["extended"] else "（期限が切れていたので、新しく買いました）"))
+    stars = record.get("stars") or plan["stars"]
+    text = (f"⭐ REGeared で bsre 1ヶ月を買いました（{stars:,}スター・"
+            f"{'前からのものを延長' if record['extended'] else '期限が切れていたので新しく購入'}）。\n"
+            + (f"新しい期限：<t:{until}:f>\n" if until and not frozen else "")
+            + ("今は期限が止まっています（お客様がコードを送ると、進み始めます）。\n" if frozen else "")
+            + _dm_result_text(sent))
+    if record.get("guide"):
+        text += ("\n🧭 **入れ方の案内つき**です。お客様には、チケットを開いて「bsre 延長の導入」と送るように伝えました。"
+                 "チケットが来たら、入れ方を案内してください。")
+    await _ephemeral(interaction, text)
+
+
+async def _handle_extend_staff(interaction, parts):
+    if interaction.user.id not in BODY_HANDLER_IDS:
+        return await _ephemeral(interaction, "このボタンは担当の方だけが押せます。")
+    action, renewal_id = parts[0], (parts[1] if len(parts) > 1 else "")
+    await _ack(interaction)
+    async with order_locks[f"ext:{renewal_id}"]:
+        record = device_log.renewal(renewal_id)
+        if record is None:
+            return await _ephemeral(interaction, "この延長の申し込みが見つかりませんでした。")
+        user_id, status = record["user_id"], record.get("status")
+        if action in ("hold", "no", "ok") and status != "link_sent":
+            return await _ephemeral(interaction, "この延長は、もう受け取り済みか、取り消してあります。")
+        if action == "hold":
+            record["held"] = True
+            device_log.save_renewal(renewal_id, record)
+            sent = await _dm_customer(
+                user_id,
+                "⏸️ **PayPay のお支払いが「保留」になっています**\n"
+                f"送っていただいた bsre の延長（¥{record['amount']:,}）が、PayPay の中でいったん止まっていて、こちらでまだ受け取れていません。\n"
+                "**PayPay のアプリを開いて、この送金の「承認」をしてください。** 承認されると、こちらで受け取れるようになります。\n"
+                "承認できたら、このままお待ちください。受け取りを確認したら、DM でお知らせします。\n"
+                "-# やり方が分からないときは、サーバーでチケットを開いてください。この DM に返事を書いても、スタッフには届きません",
+            )
+            await _edit_panel(interaction, _extend_owner_view(renewal_id, record))
+            return await _ephemeral(interaction, "保留にしました。" + _dm_result_text(sent))
+        if action == "no":
+            record["status"] = "cancelled"
+            device_log.save_renewal(renewal_id, record)
+            sent = await _dm_customer(
+                user_id,
+                "🗑️ **bsre の延長の申し込みを取り消しました**\n"
+                "お支払いを受け取れなかったので、今回の申し込みは取り消しました。お金はいただいていません。\n"
+                "もう一度申し込むときは、下の **延長する** を押してください。\n"
+                "-# 分からないときは、サーバーでチケットを開いてください。この DM に返事を書いても、スタッフには届きません",
+                _extend_start_view(),
+            )
+            await _edit_panel(interaction, _extend_owner_view(renewal_id, record))
+            return await _ephemeral(interaction, "取り消しました。" + _dm_result_text(sent))
+        if action == "ok":
+            record.update({"status": "paid", "paid_at": time.time()})
+            device_log.save_renewal(renewal_id, record)
+            _record_extend_sale(renewal_id, record)
+            logger.info("bsre の延長の入金を確認: %s %s", renewal_id, user_id)
+            await _edit_panel(interaction, _extend_owner_view(renewal_id, record))
+            await give_bsre_buyer_role(_customer_guild(user_id), user_id)
+            sent = await _dm_customer(
+                user_id,
+                f"✅ **bsre の延長（¥{record['amount']:,}）のお支払いを確認しました。** ありがとうございます！\n"
+                "今、延長の手続きをしています。**お客様がすることはありません。** 終わったら、この DM でお知らせします。",
+            )
+            return await _ephemeral(interaction, await _extend_paid_text(record, sent))
+        if action == "buy":
+            if status == "done":
+                return await _ephemeral(interaction, "この延長は、もう終わっています。")
+            if status != "paid":
+                return await _ephemeral(interaction, "先に **受け取りました** を押してください。")
+            return await _regear_extend(interaction, renewal_id, record)
+        await _ephemeral(interaction, "不明な操作です。")
+
+
+@bot.listen("on_interaction")
+async def on_extend_interaction(interaction):
+    """bsre の延長：お客様のボタン・フォーム（ext:）と、りなのDMのボタン（bx:）。"""
+    if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
+        return
+    custom_id = (interaction.data or {}).get("custom_id", "")
+    staff = custom_id.startswith(EXTEND_STAFF_PREFIX)
+    if not staff and not custom_id.startswith(EXTEND_PREFIX):
+        return
+    try:
+        if staff:
+            await _handle_extend_staff(interaction, custom_id[len(EXTEND_STAFF_PREFIX):].split(":"))
+        else:
+            await handle_extend(interaction, custom_id[len(EXTEND_PREFIX):].split(":"))
+    except discord.HTTPException as error:
+        log_http_error("bsre の延長", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("bsre の延長", error)
+        await _ephemeral(interaction, "エラーが発生しました。もう一度お試しください。")
 
 
 async def _report_bsre_device(user_id, result, current):
@@ -7715,6 +8091,9 @@ def total_sales():
     }
     for record in sale_records():
         category = record.get("category")
+        if record.get("body"):                  # bsre 本体代（延長だけの記録は、下の区分には入らない）
+            data["body"]["count"] += 1
+            data["body"]["amount"] += record["body"]
         if category not in data["categories"]:
             continue
         amount = record.get("amount")
@@ -7735,9 +8114,6 @@ def total_sales():
         for target in targets:
             target["count"] += 1
             target["amount"] += amount
-        if record.get("body"):
-            data["body"]["count"] += 1
-            data["body"]["amount"] += record["body"]
         cut = (record.get("base") or 0) - amount
         if cut > 0:
             data["discount"]["count"] += 1
