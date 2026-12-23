@@ -3478,8 +3478,10 @@ async def _regear_purchase(auto, user_id, name, *, key, note, save, button, too_
     お金（スター）が動くので、途中で失敗しても2回買わないようにしている：
     ・スターを入れる数は、毎回お客様の今の残高を見て決める（もう入っていれば入れない）
     ・買う頼みには印を付ける（通信が切れてもう一度頼んでも、REGeared は1回しか買わない）
-    ・「買う」で失敗したあとは、先に「実は買えていないか」を見る（買う前に控えた持ち物と比べる）。
+    ・「買う」で失敗したあとは、先に「実は買えていないか」を見る（買う前に控えた持ち物・スターと比べる）。
       買えていなければもう一度頼む（REGeared の中のエラーのあとだけ、新しい印で）
+    ・持ち物の期限は、買わなくても変わることがある（止まっていた期限が、お客様がコードを送って進み始めたとき）。
+      なので「買えていた」とみなすのは、持ち物が変わって、お客様のスターも減っているときだけ
     """
     stage = "調べる"
     try:
@@ -3494,10 +3496,20 @@ async def _regear_purchase(auto, user_id, name, *, key, note, save, button, too_
         if auto.get("buy_failed"):                  # 前に「買う」で失敗した：実は買えていないか、先に見る
             stage = "買えたかの確認"
             found = regear_api.bought_since(auto.get("before") or {}, await regear_api.bsre_marks(customer["id"]))
-            if found:
+            had = auto.get("had")                   # 買う直前のお客様のスター（この控えがない前の記録は、持ち物だけで見る）
+            spent = had is None or regear_api.spendable(customer) < had
+            if found and spent:                     # 持ち物が変わって、スターも減っている：買えていた
                 result = {"product_id": found}
-            elif auto["buy_failed"] == "new":       # REGeared の中のエラーだった：同じ印だと同じエラーが返るので、新しい印で頼む
-                auto["buy_try"] = auto.get("buy_try", 0) + 1
+            elif spent and had is not None:         # スターは減ったのに、買ったものが見当たらない：勝手にもう一度は買わない
+                save()
+                return plan, None, (
+                    "⚠️ お客様のアカウントのスターは減っているのに、買えた bsre が見つかりません。**もう一度は買っていません。**\n"
+                    f"少し待って、もう一度 **{button}** を押してください。それでも同じなら、REGeared に聞いてください。")
+            else:                                   # 買えていない（スターが減っていない）
+                if auto["buy_failed"] == "new":     # REGeared の中のエラーだった：同じ印だと同じエラーが返るので、新しい印で頼む
+                    auto["buy_try"] = auto.get("buy_try", 0) + 1
+                auto.pop("before", None)            # 控えは、次に買う直前に取り直す
+                auto.pop("had", None)
             auto.pop("buy_failed", None)
             save()
         if result is None:
@@ -3515,8 +3527,10 @@ async def _regear_purchase(auto, user_id, name, *, key, note, save, button, too_
                 await regear_api.topup(customer["id"], need, note, key(f"topup-{need}-{auto.get('topup_try', 0)}"))
                 auto["topup"] = auto.get("topup", 0) + need
             stage = "買う前の確認"
-            if "before" not in auto:                # 買う前の持ち物を控える（あとで「買えたか」を比べるため）
+            if "before" not in auto:                # 買う前の持ち物とスターを控える（あとで「買えたか」を比べるため）
                 auto["before"] = await regear_api.bsre_marks(customer["id"])
+                fresh = await regear_api.find_customer(user_id)
+                auto["had"] = regear_api.spendable(fresh) if fresh else regear_api.spendable(customer) + max(0, need)
             save()                                  # 買う前に残す（買ったあとで止まっても、次に確かめられるように）
             stage = "買う"
             result = await regear_api.purchase(customer["id"], plan["item_id"], plan["cycle"],
@@ -3567,6 +3581,7 @@ async def _regear_buy(interaction, state, channel):
                  "bought_at": time.time()})
     auto.pop("error", None)
     auto.pop("before", None)
+    auto.pop("had", None)
     update_order(state)
     logger.info("REGeared で bsre を買いました: #%s product=%s", order_id, auto["product_id"])
     asyncio.create_task(_update_bsre_post_quietly(state["owner_id"]))     # 名簿に出す（延長なら期限を直す）
@@ -4591,6 +4606,7 @@ async def _regear_extend(interaction, renewal_id, record):
                    "extended": extended, "until": result.get("next_payment_at"), "done_at": time.time()})
     auto.pop("error", None)
     auto.pop("before", None)
+    auto.pop("had", None)
     device_log.save_renewal(renewal_id, record)
     logger.info("REGeared で bsre を延長しました: %s %s product=%s", renewal_id, user_id, record["product_id"])
     until, frozen = _iso_to_ts(record.get("until")), False
@@ -4613,6 +4629,9 @@ async def _regear_extend(interaction, renewal_id, record):
             + (f"新しい期限：<t:{until}:f>\n" if until and not frozen else "")
             + ("今は期限が止まっています（お客様がコードを送ると、進み始めます）。\n" if frozen else "")
             + _dm_result_text(sent))
+    if record.get("stars") and record["stars"] != plan["stars"]:
+        text += (f"\n⚠️ 払ったスター（{record['stars']:,}）が、1ヶ月の値段（{plan['stars']:,}）と違います。"
+                 "延びた長さが1ヶ月かどうか、上の期限を確かめてください。")
     if record.get("guide"):
         text += ("\n🧭 **入れ方の案内つき**です。お客様には、チケットを開いて「bsre 延長の導入」と送るように伝えました。"
                  "チケットが来たら、入れ方を案内してください。")
