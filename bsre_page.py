@@ -73,9 +73,12 @@ def renewed_session(bot_key, user_id, expires, now=None, session_ttl=SESSION_TTL
     return {"exp": new_expires, "proof": proof(bot_key, user_id, new_expires)}
 
 
-def status_payload(period, until, activated, device, *, name=None, renewal=None, price=0, guide_price=0, term="", now=None):
+def status_payload(period, until, activated, device, *, name=None, renewal=None, price=0, guide_price=0, term="",
+                   guide_free=False, guide_word="", now=None):
     """ページに出す、このお客様の bsre の今の状態。
     period は main.bsre_period_state の答え（ok・soon・end・frozen・forever）。
+    ・guide_free は、入れ方の案内がずっと無料の人（一度払ってある）。延長の画面で「案内も付ける」を出さない
+    ・guide_word は、入れ方の案内がほしいときに、チケットで送ってもらう言葉
     ・期限が止まっているとき（frozen）・期限なし（forever）は、日にちを出さない
     ・期限が止まっているあいだは、コードを送るまで使えないので、「まだ有効化していません」として出す
     ・now は Bot の時計（ページは、これで残りの時間を数える。スマホの時計がずれていても合うように）"""
@@ -86,4 +89,5 @@ def status_payload(period, until, activated, device, *, name=None, renewal=None,
         "activated": activated, "device": (device or None) if activated else None,
         "renewal": renewal if renewal in ("link_sent", "paid") else None,
         "price": int(price), "guide_price": int(guide_price), "term": term,
+        "guide_free": bool(guide_free), "guide_word": guide_word,
     }

@@ -225,6 +225,55 @@ def ios_downloads(product_data):
     return [(f.get("file_name") or f.get("variant") or "ipa", f["download_url"]) for f in files]
 
 
+def release_files(product_data):
+    """お知らせに使う、今の bsre のファイル（{"ios": {"version", "url"}, "android": {…}}。iPhone は署名なしを使う）。"""
+    found = {}
+    for platform in ("ios", "android"):
+        files = [f for f in (product_data.get("files") or []) if f.get("platform") == platform and f.get("download_url")]
+        files.sort(key=lambda f: 0 if f.get("variant") in (None, "unsigned") else 1)
+        if files:
+            numbers = [str(n) for n in (files[0].get("major"), files[0].get("version")) if n is not None]
+            found[platform] = {"version": "v" + ".".join(numbers) if numbers else "", "url": files[0]["download_url"]}
+    return found
+
+
+def same_release(a, b):
+    """同じファイルか。リンク・バージョンが同じでも、中身の印（etag）が両方分かっていて違えば、差し替わっている。"""
+    if not a or not b or a.keys() != b.keys():
+        return False
+    for platform, old in a.items():
+        new = b[platform]
+        if (old["version"], old["url"]) != (new["version"], new["url"]):
+            return False
+        if old.get("etag") and new.get("etag") and old["etag"] != new["etag"]:
+            return False
+    return True
+
+
+async def _etag(url):
+    """ファイルの中身の印（ダウンロードはしない）。分からなければ ""。"""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            async with session.head(url, allow_redirects=True) as resp:
+                return resp.headers.get("ETag", "") if resp.status == 200 else ""
+    except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, OSError):
+        return ""
+
+
+async def current_release():
+    """今配られている bsre のファイル（release_files に etag を足したもの）。
+    ファイルは bsre を持っているお客様からしか見られないので、使える bsre がある人を1人さがす。だれもいなければ {}。"""
+    for user_id in sorted(await customer_user_ids()):
+        customer = await find_customer(user_id)
+        product_data = (await owned_bsre(customer["id"]))[0] if customer else None
+        files = release_files(product_data or {})
+        if files:
+            for item in files.values():
+                item["etag"] = await _etag(item["url"])
+            return files
+    return {}
+
+
 async def ready_builds(customer_id):
     """作られたファイル（お客様ごとに作る商品のとき）。できているもののリンク。"""
     builds = (await _call("GET", f"/customers/{customer_id}/files", params={"all": "true"})).get("builds") or []

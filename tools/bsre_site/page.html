@@ -319,10 +319,11 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
         <h3 class="ft">期限を延ばす</h3>
         <p class="lead" id="e-lead"></p>
         <p class="fine" id="e-now"></p>
-        <fieldset class="plans">
+        <p class="fine" id="e-free" hidden></p>
+        <fieldset class="plans" id="e-plans">
           <legend>入れ方（導入）の案内も、もう一度必要ですか？</legend>
           <label class="plan"><input type="radio" name="plan" value="0" checked><span class="pt"><span class="pn"><b>延長だけ</b><i id="e-p0"></i></span><small>今のまま使い続ける方</small></span></label>
-          <label class="plan"><input type="radio" name="plan" value="1"><span class="pt"><span class="pn"><b>入れ方の案内も付ける</b><i id="e-p1"></i></span><small>機種を変えた・入れ直したいなどで、入れ方をもう一度スタッフに案内してほしい方</small></span></label>
+          <label class="plan"><input type="radio" name="plan" value="1"><span class="pt"><span class="pn"><b>入れ方の案内も付ける</b><i id="e-p1"></i></span><small>機種を変えた・入れ直したいなどで、入れ方をもう一度スタッフに案内してほしい方<br><span id="e-once"></span></small></span></label>
         </fieldset>
         <label class="fl" for="e-url" id="e-url-l">PayPay受け取りリンク</label>
         <input class="field" id="e-url" type="url" inputmode="url" maxlength="300" placeholder="https://pay.paypay.ne.jp/..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">

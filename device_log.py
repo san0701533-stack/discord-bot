@@ -131,6 +131,35 @@ class DeviceLog:
             renewals.pop(key, None)
         self._save()
 
+    # ---- 入れ方の案内が「ずっと無料」の人（一度お支払いした人。{ユーザーID: {"at", "how"}}。外した人は None を残す）----
+    def guide_pass(self, user_id):
+        """ずっと無料の人なら {"at": 時刻, "how": どうやって付いたか}。ちがえば None。"""
+        self._users()
+        passes = self._data.get("guide_passes", {})
+        if str(user_id) in passes:
+            return passes[str(user_id)]
+        for record in self._data.get("renewals", {}).values():      # この仕組みの前に、案内つきで延長した人
+            if record.get("user_id") == user_id and record.get("guide") and record.get("status") in ("paid", "done"):
+                return {"at": record.get("paid_at"), "how": "延長"}
+        return None
+
+    def set_guide_pass(self, user_id, how, now=None):
+        """how が None なら外す。"""
+        self._users()
+        self._data.setdefault("guide_passes", {})[str(user_id)] = (
+            {"at": now or time.time(), "how": how} if how else None)
+        self._save()
+
+    # ---- bsre のアップデートのお知らせ（{"seen": 知らせたファイル, "pending": 見つけたばかりのファイル, "draft": 下書き}）----
+    def update_state(self):
+        self._users()
+        return json.loads(json.dumps(self._data.get("update", {})))      # 写しを返す
+
+    def save_update_state(self, state):
+        self._users()
+        self._data["update"] = state
+        self._save()
+
     def open_renewal(self, user_id, now=None):
         """このお客様の、まだ終わっていない延長の申し込み（(番号, 記録)。なければ (None, None)）。
         リンクを送ったまま RENEWAL_STALE をすぎたものは、もう数えない（もう一度申し込める）。"""

@@ -118,6 +118,20 @@ class DeviceLogTests(unittest.TestCase):
         self.assertEqual(DeviceLog(self.path).renewal("a")["status"], "done")
         self.assertIsNone(self.log.renewal("zzz"))
 
+    def test_guide_pass(self):
+        self.assertIsNone(self.log.guide_pass(1))
+        self.log.save_renewal("a", {"user_id": 1, "guide": True, "status": "link_sent", "sent_at": NOW})
+        self.assertIsNone(self.log.guide_pass(1))                         # まだ入金を確認していない
+        self.log.save_renewal("a", {"user_id": 1, "guide": True, "status": "done", "sent_at": NOW, "paid_at": NOW})
+        self.assertEqual(self.log.guide_pass(1), {"at": NOW, "how": "延長"})   # 前に案内つきで延長した人
+        self.assertIsNone(self.log.guide_pass(2))
+        self.log.set_guide_pass(2, "手で付けた", NOW)
+        self.assertEqual(DeviceLog(self.path).guide_pass(2), {"at": NOW, "how": "手で付けた"})
+        for user in (1, 2):
+            self.log.set_guide_pass(user, None)
+            self.assertIsNone(DeviceLog(self.path).guide_pass(user))      # 外したら、延長の記録があっても付かない
+        self.assertEqual(self.log.user_ids(), set())
+
 
 if __name__ == "__main__":
     unittest.main()

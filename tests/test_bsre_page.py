@@ -101,13 +101,19 @@ class RenewTests(unittest.TestCase):
 
 class PayloadTests(unittest.TestCase):
     def payload(self, period, until=NOW + 86400, activated=True, device="iPhone 17", **more):
-        return bsre_page.status_payload(period, until, activated, device, price=8000, guide_price=5000, term="1ヶ月", now=NOW, **more)
+        return bsre_page.status_payload(period, until, activated, device, price=8000, guide_price=2000, term="1ヶ月", now=NOW, **more)
 
     def test_active(self):
         got = self.payload("ok", name="りな", renewal="link_sent")
         self.assertEqual(got, {"status": "ok", "name": "りな", "period": "ok", "now": NOW, "until": NOW + 86400,
                                "activated": True, "device": "iPhone 17", "renewal": "link_sent",
-                               "price": 8000, "guide_price": 5000, "term": "1ヶ月"})
+                               "price": 8000, "guide_price": 2000, "term": "1ヶ月",
+                               "guide_free": False, "guide_word": ""})
+
+    def test_guide_already_paid_for(self):
+        # 入れ方の案内を一度払ってある人：ページは「案内も付ける」を出さない（言葉は、チケットで送ってもらうもの）
+        got = self.payload("ok", guide_free=True, guide_word="bsre 入れ直し")
+        self.assertEqual((got["guide_free"], got["guide_word"]), (True, "bsre 入れ直し"))
 
     def test_frozen_shows_no_date_and_asks_for_the_code(self):
         got = self.payload("frozen")

@@ -8,7 +8,7 @@
 const LIVE = /*LIVE*/false;
 // 設定（configs）の見本は、作るとき（build.py）に入れる：売っているもの（名前・値段・一言）は本物、表の値は見本。本番用には何も入れない
 const SAMPLE = {status: 'ok', name: 'サンプル', period: 'ok', now: Math.floor(Date.now() / 1000), until: Math.floor(Date.now() / 1000) + 29 * 86400 + 5 * 3600,
-  activated: true, device: 'iPhone 17', renewal: null, price: 8000, guide_price: 5000, term: '1ヶ月', configs: /*CONFIGS*/null};
+  activated: true, device: 'iPhone 17', renewal: null, price: 8000, guide_price: 2000, guide_free: false, guide_word: 'bsre 入れ直し', term: '1ヶ月', configs: /*CONFIGS*/null};
 const pause = ms => new Promise(r => setTimeout(r, ms));
 async function ask(path, data) {                     // 答えは {status: …}。つながらないときは offline、印が切れていたら login
   if (!LIVE) { await pause(450); return data ? {status: 'sample'} : SAMPLE; }
@@ -132,7 +132,8 @@ async function send(form, path, data) {
 const back = group => { pane(PANES[group][0], true); paint(); };
 
 // ---- 期限を延ばす ----
-const withGuide = () => $('f-ext').querySelector('input[name=plan]:checked').value === '1';
+// 入れ方の案内も付けるか。案内がずっと無料の人（一度払ってある）には選ばせない（Bot の側でも、案内の分はもらわない）
+const withGuide = () => !(me && me.guide_free) && $('f-ext').querySelector('input[name=plan]:checked').value === '1';
 function fillExt() {
   const d = me;
   if (!d || d.status !== 'ok') return;
@@ -144,6 +145,9 @@ function fillExt() {
   if (d.name) lines.unshift(`延長するのは、${d.name} さんの bsre です`);     // だれの分を払うのかを、送る前に見せる
   put('e-now', ...lines.flatMap((t, i) => i ? [mk('br'), t] : [t]));
   $('e-p0').textContent = yen(d.price); $('e-p1').textContent = yen(d.price + d.guide_price);
+  $('e-plans').hidden = !!d.guide_free; $('e-free').hidden = !d.guide_free;
+  $('e-once').textContent = `案内の ${yen(d.guide_price)} は、一度だけです。次からの入れ方の案内は、ずっと無料になります`;
+  $('e-free').textContent = '入れ方の案内は、お支払い済みなので、ずっと無料です。' + (d.guide_word ? `必要なときは、サーバーでチケットを開いて「${d.guide_word}」と送ってください。` : '');
   $('e-url-l').textContent = `PayPay受け取りリンク（${(d.price + (withGuide() ? d.guide_price : 0)).toLocaleString('ja-JP')}円）`;
 }
 $('k-go-ext').addEventListener('click', () => { $('f-ext').reset(); say('e-msg'); fillExt(); pane('f-ext', true); });
