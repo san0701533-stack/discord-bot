@@ -155,9 +155,6 @@ button{font:inherit;color:inherit;cursor:pointer}
 .b.main{border:0;background:#ececec;color:#000;font-weight:700}
 .b:active{opacity:.7}
 .msg{min-height:1.7em;margin-top:10px;font-size:12.5px;color:var(--mute);font-weight:400;text-align:center}
-.slot{padding:16px 0;border-bottom:1px solid var(--hair)}
-.slot b{display:block;font-size:16px;font-weight:500;letter-spacing:.04em;color:#7b7e84}
-.slot span{display:block;font-size:13px;color:#5f6268;font-weight:400;margin-top:3px}
 .memo{margin-top:18px;padding:12px 14px;border:1px dashed #44464b;border-radius:2px;font-size:12.5px;line-height:1.75;color:#a4a7ad;font-weight:400;background:rgba(0,0,0,.4)}
 .memo b{color:#cfd0d3;font-weight:500}
 
@@ -196,6 +193,48 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
 .plan .pn b{font-weight:500}
 .plan .pn i{font-style:normal;font-family:var(--latin);font-size:17px;font-variant-numeric:tabular-nums}
 .plan small{display:block;margin-top:3px;font-size:12.5px;line-height:1.65;color:var(--mute);font-weight:400}
+
+/* ───────── 機能のページ：種類のバー（下のバーと同じ形）と、機能の一覧 ───────── */
+.lead .n{padding:0 .1em;font-family:var(--latin);font-size:1.3em;font-weight:400;line-height:1;color:#fff}
+#f-mark{display:block;height:14px}
+/* 下へ読み進めると、バーは上に付いたまま残る（.stuck）。そのあいだは後ろを黒くして、下を通る一覧の文字が透けないようにする */
+.rail{position:sticky;top:0;z-index:2;margin:0 -22px}
+.rail::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:100vw;transform:translateX(-50%);border:solid rgba(255,255,255,0);border-width:1px 0;border-bottom-color:var(--hair);
+  background:rgba(0,0,0,0);transition:background .3s,border-color .3s}
+.rail.stuck::before{background:#000;border-top-color:var(--hair)}
+.rail::after{content:"";position:absolute;top:100%;left:50%;width:100vw;height:22px;transform:translateX(-50%);pointer-events:none;opacity:0;transition:opacity .3s;
+  background:linear-gradient(180deg,rgba(0,0,0,.9),rgba(0,0,0,0))}
+.rail.stuck::after{opacity:1}
+.rail-in{position:relative;display:flex;overflow-x:auto;padding:0 12px;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,0),#000 14px,#000 calc(100% - 34px),rgba(0,0,0,0));mask-image:linear-gradient(90deg,rgba(0,0,0,0),#000 14px,#000 calc(100% - 34px),rgba(0,0,0,0))}
+.rail-in::-webkit-scrollbar{display:none}
+.rail-in::after{content:"";flex:none;width:22px}
+.rc{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;gap:7px;padding:14px 10px 15px;border:0;background:none;color:#7e8187;transition:color .35s}
+.rc .e{font-family:var(--latin);font-size:9.5px;line-height:1;letter-spacing:.24em;padding-left:.24em;color:#63666c;transition:color .35s}
+.rc .j{font-size:13.5px;line-height:1;letter-spacing:.1em;padding-left:.1em;white-space:nowrap}
+.rc.on{color:#fff}
+.rc.on .e{color:#d8bb8e}
+.rc::after{content:"";position:absolute;left:16%;right:16%;bottom:0;height:1px;opacity:0;transform:scaleX(.3);transition:opacity .35s,transform .5s var(--lock);
+  background:linear-gradient(90deg,rgba(255,255,255,0),#fff 32%,#fff 68%,rgba(255,255,255,0));box-shadow:0 0 9px rgba(255,214,160,.75)}
+.rc.on::after{opacity:1;transform:none}
+.rc:active .j{opacity:.6}
+.flist.swap{animation:swapin .45s var(--out) both}
+@keyframes swapin{from{transform:translateY(10px);opacity:0}to{transform:none;opacity:1}}
+.fg[hidden]{display:none}
+.fh{display:flex;align-items:baseline;gap:12px;margin-top:34px;padding-bottom:12px;border-bottom:1px solid rgba(255,255,255,.3);font-weight:400}
+.fg:first-child .fh,.flist.one .fh{margin-top:26px}
+.fh .e{font-family:var(--latin);font-size:12px;line-height:1;letter-spacing:.3em;color:#d8bb8e}
+.fh .j{font-size:12.5px;line-height:1;color:var(--mute)}
+.fh .c{margin-left:auto;font-family:var(--latin);font-size:12px;line-height:1;letter-spacing:.14em;color:var(--mute);font-variant-numeric:tabular-nums}
+.fr{position:relative;padding:17px 0 17px 2.7em;border-bottom:1px solid var(--hair)}
+.fr .no{position:absolute;left:0;top:23px;font-family:var(--latin);font-size:11px;line-height:1;letter-spacing:.14em;color:#8d7c62;font-variant-numeric:tabular-nums}
+.fr h4{font-family:var(--latin);font-size:19px;font-weight:500;line-height:1.3;letter-spacing:.03em;color:#fff}
+.fr p{margin-top:6px;font-size:14px;line-height:1.75;color:#cfd0d3;font-weight:400;text-wrap:pretty}
+.fr .tg{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 14px;margin-top:10px;font-family:var(--latin);font-size:9.5px;line-height:1.2;letter-spacing:.22em;color:#6c6f75}
+.fr .tg .risk{color:#e3b3a0}
+.fr .tg .excl{color:#d8bb8e}
+.fr .tg small{margin-left:.6em;font-family:var(--jp);font-size:11px;letter-spacing:.06em}
+.flist .fine{margin-top:22px}
 
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -289,7 +328,103 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
     <section class="view" id="p-kino" data-title="機能" data-no="02" hidden>
       <a class="back" href="#">閉じる</a>
       <div class="head"></div>
-      <p class="lead up" style="--i:0">準備中です。</p>
+      <p class="lead up" style="--i:0">bsre でできることの一覧です。<br>全部で <b class="n">45</b> の機能があります。</p>
+      <i id="f-mark" aria-hidden="true"></i>
+      <div class="rail up" style="--i:1" id="f-rail" role="group" aria-label="種類でしぼる"><div class="rail-in">
+        <button type="button" class="rc on" data-cat="" aria-pressed="true"><span class="e">ALL</span><span class="j">すべて</span></button>
+        <button type="button" class="rc" data-cat="COMBAT" aria-pressed="false"><span class="e">COMBAT</span><span class="j">戦闘</span></button>
+        <button type="button" class="rc" data-cat="UTILITY" aria-pressed="false"><span class="e">UTILITY</span><span class="j">補助</span></button>
+        <button type="button" class="rc" data-cat="EXPLOIT" aria-pressed="false"><span class="e">EXPLOIT</span><span class="j">裏技</span></button>
+        <button type="button" class="rc" data-cat="VISUAL" aria-pressed="false"><span class="e">VISUAL</span><span class="j">見た目</span></button>
+        <button type="button" class="rc" data-cat="HUD" aria-pressed="false"><span class="e">HUD</span><span class="j">表示</span></button>
+        <button type="button" class="rc" data-cat="CAMERA" aria-pressed="false"><span class="e">CAMERA</span><span class="j">カメラ</span></button>
+        <button type="button" class="rc" data-cat="LIMITED" aria-pressed="false"><span class="e">LIMITED</span><span class="j">期間限定</span></button>
+        <button type="button" class="rc" data-cat="GUI" aria-pressed="false"><span class="e">GUI</span><span class="j">画面</span></button>
+        <button type="button" class="rc" data-cat="MISC" aria-pressed="false"><span class="e">MISC</span><span class="j">その他</span></button>
+        <button type="button" class="rc" data-cat="PRIVACY" aria-pressed="false"><span class="e">PRIVACY</span><span class="j">プライバシー</span></button>
+        <button type="button" class="rc" data-cat="PERFORMANCE" aria-pressed="false"><span class="e">PERFORMANCE</span><span class="j">動作</span></button>
+      </div></div>
+      <div class="up" style="--i:2"><div class="flist" id="f-list">
+        <section class="fg" data-cat="COMBAT">
+          <h3 class="fh"><span class="e">COMBAT</span><span class="j">戦闘</span><span class="c" aria-label="5個">05</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">01</span><h4>Auto dodge</h4><p>弾が自分に向かってきた瞬間によけて、受けるダメージを減らします。よけるときの安全な距離などを設定できます。</p><p class="tg"><span>AUTOMATION</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">02</span><h4>Kill aura</h4><p>射程に入った、見えている敵を自動で撃ちます。敵の次の動きを予測し、壁の向こうの敵はねらいません。ねらう相手を、距離か体力で決めるモードがあります。</p><p class="tg"><span>SMART</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">03</span><h4>Auto attack</h4><p>オートエイムで、自動で撃ち始めます。撃つ間隔を空けるなど、細かい調整ができます。</p><p class="tg"><span>AUTOMATION</span><span>ASSIST</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">04</span><h4>Aimbot</h4><p>撃つたびに、敵が次にいる場所を、設定に合わせて予測します。</p><p class="tg"><span>SMART</span><span>ASSIST</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">05</span><h4>Auto hyper</h4><p>ハイパーチャージがたまった瞬間に使います。</p><p class="tg"><span>AUTOMATION</span><span>QOL</span></p></article>
+        </section>
+        <section class="fg" data-cat="UTILITY">
+          <h3 class="fh"><span class="e">UTILITY</span><span class="j">補助</span><span class="c" aria-label="4個">04</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">06</span><h4>Auto recall</h4><p>撃った弾を、撃ってすぐに呼び戻します。ルミのようなキャラ向けです。</p><p class="tg"><span>AUTOMATION</span><span>BRAWLER</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">07</span><h4>Hide gadget</h4><p>一部のキャラで、ガジェットを使ったときの動きを隠します。ダイナマイクのスタンのガジェットは、頭の上の円が出なくなるので、相手は反応できません。</p><p class="tg"><span>STEALTH</span><span>BRAWLER</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">08</span><h4>Hide hover</h4><p>必殺技をねらっているあいだ、自分のキャラの下に出る黄色い円を隠します。</p><p class="tg"><span>STEALTH</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">09</span><h4>Hide aim</h4><p>ねらっている方向を敵から隠して、どこに撃つか読まれないようにします。アンジェロのようなキャラ向けです。</p><p class="tg"><span>STEALTH</span><span>BRAWLER</span></p></article>
+        </section>
+        <section class="fg" data-cat="EXPLOIT">
+          <h3 class="fh"><span class="e">EXPLOIT</span><span class="j">裏技</span><span class="c" aria-label="4個">04</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">10</span><h4>X-Ray Auto Aim</h4><p>選んだ相手を、草むらに隠れていても、画面の外にいても、透明になっていても撃ちます。</p><p class="tg"><span class="risk">RISKY<small>リスクあり</small></span><span>SMART</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">11</span><h4>Gray Mod</h4><p>グレイの必殺技を、いちばん遠くではなく、好きな距離で使えます。</p><p class="tg"><span>BRAWLER</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">12</span><h4>Nani Mod</h4><p>ナーニの必殺技のあいだ、キャラだけを動かすか、キャラと必殺技の両方を動かすかを選べます。</p><p class="tg"><span>BRAWLER</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">13</span><h4>Shade Mod</h4><p>シェイドのガジェット「Long Arms」を、3回まで使えます。</p><p class="tg"><span>BRAWLER</span></p></article>
+        </section>
+        <section class="fg" data-cat="VISUAL">
+          <h3 class="fh"><span class="e">VISUAL</span><span class="j">見た目</span><span class="c" aria-label="6個">06</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">14</span><h4>Hitboxes</h4><p>キャラと箱の当たり判定の円を表示します。</p><p class="tg"><span>INFO</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">15</span><h4>Tracers</h4><p>敵と箱に向かう線を、画面に引きます。</p><p class="tg"><span>INFO</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">16</span><h4>Range indicator</h4><p>敵のキャラのまわりに、攻撃が届く範囲の円を表示します。</p><p class="tg"><span>INFO</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">17</span><h4>Ghost players</h4><p>敵・味方・箱・パワーキューブ・強奪の金庫の場所を、少しおくれて表示します。</p><p class="tg"><span>INFO</span><span>SMART</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">18</span><h4>Ghost traps</h4><p>ボウの地雷のようなワナを、少しおくれて表示します。</p><p class="tg"><span>INFO</span><span>BRAWLER</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">19</span><h4>Disable fade animation</h4><p>敵が草むらに出入りするときや、画面に現れるときの、ふわっと消える・出る動きをなくします。</p><p class="tg"><span>QOL</span><span>INFO</span></p></article>
+        </section>
+        <section class="fg" data-cat="HUD">
+          <h3 class="fh"><span class="e">HUD</span><span class="j">表示</span><span class="c" aria-label="7個">07</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">20</span><h4>Show ammo</h4><p>全員の弾の数が見えます。</p><p class="tg"><span>INFO</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">21</span><h4>Show trophies</h4><p>試合中に、各プレイヤーの合計トロフィーと、キャラのトロフィーが見えます。</p><p class="tg"><span>INFO</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">22</span><h4>Show hidden names</h4><p>名前が出ない試合でも、プレイヤーの名前を表示します。</p><p class="tg"><span>INFO</span><span>STEALTH</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">23</span><h4>Hide names</h4><p>プレイヤーの名前を隠します。</p><p class="tg"><span>PRIVACY</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">24</span><h4>Show creators</h4><p>有名なプレイヤーの名前の前に、目印を付けます。</p><p class="tg"><span>INFO</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">25</span><h4>Nick changer</h4><p>自分の名前の見た目を変えます。変わって見えるのは自分だけです。</p><p class="tg"><span>PRIVACY</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">26</span><h4>Gadget timer</h4><p>だれかがガジェットを使うと、その人の体力の横に、次に使えるまでの時間を表示します。</p><p class="tg"><span>INFO</span><span>SMART</span></p></article>
+        </section>
+        <section class="fg" data-cat="CAMERA">
+          <h3 class="fh"><span class="e">CAMERA</span><span class="j">カメラ</span><span class="c" aria-label="3個">03</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">27</span><h4>Disable camera shake</h4><p>壁を壊したときや、一部のキャラで撃ったときの、画面のゆれを止めます。</p><p class="tg"><span>QOL</span><span>ASSIST</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">28</span><h4>Zoom</h4><p>画面を引いたり寄せたりして、マップを広く見られます。</p><p class="tg"><span>INFO</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">29</span><h4>Camera angle</h4><p>画面のカメラの角度を変えます。</p><p class="tg"><span>VISUAL</span><span>QOL</span></p></article>
+        </section>
+        <section class="fg" data-cat="LIMITED">
+          <h3 class="fh"><span class="e">LIMITED</span><span class="j">期間限定</span><span class="c" aria-label="1個">01</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">30</span><h4>Duolingo</h4><p>Duolingo のゲームモードで、正しい答えを表示します。</p><p class="tg"><span>SMART</span><span class="excl">EXCLUSIVE</span></p></article>
+        </section>
+        <section class="fg" data-cat="GUI">
+          <h3 class="fh"><span class="e">GUI</span><span class="j">画面</span><span class="c" aria-label="9個">09</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">31</span><h4>HUD</h4><p>オンにしている機能を、画面に表示します。</p><p class="tg"><span>INFO</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">32</span><h4>Quick access</h4><p>よく使う機能を固定して、1回押すだけでオン・オフできます。</p><p class="tg"><span>QOL</span><span>ASSIST</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">33</span><h4>FPS counter</h4><p>今の FPS（1秒間のコマ数）を表示します。</p><p class="tg"><span>PERFORMANCE</span><span>INFO</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">34</span><h4>Ping</h4><p>Ping（通信のおくれ）を、ミリ秒で表示します。</p><p class="tg"><span>PERFORMANCE</span><span>INFO</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">35</span><h4>Coordinates</h4><p>自分のキャラが今いる場所の座標を表示します。</p><p class="tg"><span>INFO</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">36</span><h4>Server IP</h4><p>今の試合のサーバーの IPアドレスを表示します。</p><p class="tg"><span>INFO</span><span>MISC</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">37</span><h4>Connection indicator</h4><p>通信の速さの目安を表示します。</p><p class="tg"><span>PERFORMANCE</span><span>INFO</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">38</span><h4>Hide mask</h4><p>画面の上と下の黒い帯をなくします。</p><p class="tg"><span>VISUAL</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">39</span><h4>Draft suggestions</h4><p>ガチバトルのキャラ選びで、おすすめのキャラを、勝てる見込みと一緒に出します。</p><p class="tg"><span>SMART</span><span>ASSIST</span></p></article>
+        </section>
+        <section class="fg" data-cat="MISC">
+          <h3 class="fh"><span class="e">MISC</span><span class="j">その他</span><span class="c" aria-label="4個">04</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">40</span><h4>Future events</h4><p>これから来るイベントとマップを表示します。</p><p class="tg"><span>INFO</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">41</span><h4>Friendly room</h4><p>フレンドバトルの部屋で、相手のキャラを表示します。</p><p class="tg"><span>INFO</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">42</span><h4>Disable auto aim</h4><p>通常攻撃・必殺技・ガジェットのオートエイムを切ります。</p><p class="tg"><span>ASSIST</span><span>QOL</span></p></article>
+          <article class="fr"><span class="no" aria-hidden="true">43</span><h4>Spectators</h4><p>自分の試合に、観戦者（通常・BrawlTV）を追加します。</p><p class="tg"><span class="excl">EXCLUSIVE</span><span>QOL</span></p></article>
+        </section>
+        <section class="fg" data-cat="PRIVACY">
+          <h3 class="fh"><span class="e">PRIVACY</span><span class="j">プライバシー</span><span class="c" aria-label="1個">01</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">44</span><h4>Hide spectate</h4><p>観戦をできなくします。フレンドや最近のチームメイトは、あなたの試合を見られなくなります。</p><p class="tg"><span>STEALTH</span><span>QOL</span></p></article>
+        </section>
+        <section class="fg" data-cat="PERFORMANCE">
+          <h3 class="fh"><span class="e">PERFORMANCE</span><span class="j">動作</span><span class="c" aria-label="1個">01</span></h3>
+          <article class="fr"><span class="no" aria-hidden="true">45</span><h4>FPS unlocker</h4><p>60 か 120 に固定されている FPS を、好きな数字に変えられます。</p><p class="tg"><span class="excl">EXCLUSIVE</span><span>QOL</span></p></article>
+        </section>
+        <p class="fine">2026年12月時点の一覧です。</p>
+      </div></div>
     </section>
 
     <section class="view" id="p-settei" data-title="設定" data-no="03" hidden>
@@ -918,7 +1053,7 @@ hero.addEventListener('click', () => {
 $('replay').addEventListener('click', () => { if (location.hash.length > 1) history.replaceState(null, '', location.pathname + location.search); play(); });
 
 // ═════════ 期限・コード・延長 ═════════
-// 本番（LIVE）：このサイトの /bsre/api/… に聞く。サイトが Bot に聞いて、Bot が REGeared で調べた本物の期限・コードが返る。
+// 本番（LIVE）：このサイトの /bsre/api/… に聞く。サイトが Bot に聞いて、Bot が調べた本物の期限・コードが返る。
 //   だれが開いたかは、Discord の「マイページ」から開いたときにブラウザがおぼえた印（クッキー）で分かる。ここでは何も送らなくてよい。
 // 見本：決まった見本の数字を出す。送っても何も起きない。
 // お客様の名前・機種など、外から来た文字は、必ず textContent で入れる（HTML として読ませない）。
@@ -1102,6 +1237,35 @@ addEventListener('hashchange', () => {
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#kigen') load(); });
 document.addEventListener('rsgy-home', showLogin);
+
+// ═════════ 機能のページ：種類でしぼる ═════════
+// 一覧そのものは、作るとき（build.py）に features.json から入れてある。ここは、上のバーで種類を選んだときの切りかえだけ
+(() => {
+  const rail = $('f-rail'), list = $('f-list'), content = $('content'), mark = $('f-mark'), view = $('p-kino');
+  const inner = rail.firstElementChild, buttons = [...rail.querySelectorAll('.rc')], groups = [...list.querySelectorAll('.fg')];
+  // バーが上に付く所までの、スクロールの量（バーのすぐ上に置いた目印 mark の下の端）
+  const stickAt = () => mark.getBoundingClientRect().bottom - content.getBoundingClientRect().top + content.scrollTop;
+  let waiting = false;
+  const check = () => { waiting = false; rail.classList.toggle('stuck', !view.hidden && content.scrollTop >= stickAt() - .5); };
+  content.addEventListener('scroll', () => { if (!waiting) { waiting = true; requestAnimationFrame(check); } }, { passive: true });
+  rail.addEventListener('click', e => {
+    const btn = e.target.closest('.rc');
+    if (!btn || btn.classList.contains('on')) return;
+    buttons.forEach(b => { const on = b === btn; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    groups.forEach(g => { g.hidden = !!btn.dataset.cat && g.dataset.cat !== btn.dataset.cat; });
+    list.classList.toggle('one', !!btn.dataset.cat);
+    // 下まで読んでいたら、一覧の頭（バーが上に付いた所）まで戻す。まだそこまで行っていなければ、動かさない
+    const top = Math.ceil(stickAt());
+    if (content.scrollTop > top) content.scrollTop = top;
+    list.classList.remove('swap'); void list.offsetWidth; list.classList.add('swap');
+    inner.scrollTo({ left: btn.offsetLeft - (inner.clientWidth - btn.offsetWidth) / 2, behavior: reduce ? 'auto' : 'smooth' });
+  });
+  // マウスの画面では、バーの上でホイールを回すと横に流れる（指でなぞれないので）
+  inner.addEventListener('wheel', e => {
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || inner.scrollWidth <= inner.clientWidth) return;
+    inner.scrollLeft += e.deltaY; e.preventDefault();
+  }, { passive: false });
+})();
 
 // ═════════ はじめる ═════════
 paint();

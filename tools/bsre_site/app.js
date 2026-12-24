@@ -1,6 +1,6 @@
 
 // ═════════ 期限・コード・延長 ═════════
-// 本番（LIVE）：このサイトの /bsre/api/… に聞く。サイトが Bot に聞いて、Bot が REGeared で調べた本物の期限・コードが返る。
+// 本番（LIVE）：このサイトの /bsre/api/… に聞く。サイトが Bot に聞いて、Bot が調べた本物の期限・コードが返る。
 //   だれが開いたかは、Discord の「マイページ」から開いたときにブラウザがおぼえた印（クッキー）で分かる。ここでは何も送らなくてよい。
 // 見本：決まった見本の数字を出す。送っても何も起きない。
 // お客様の名前・機種など、外から来た文字は、必ず textContent で入れる（HTML として読ませない）。
@@ -184,6 +184,35 @@ addEventListener('hashchange', () => {
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#kigen') load(); });
 document.addEventListener('rsgy-home', showLogin);
+
+// ═════════ 機能のページ：種類でしぼる ═════════
+// 一覧そのものは、作るとき（build.py）に features.json から入れてある。ここは、上のバーで種類を選んだときの切りかえだけ
+(() => {
+  const rail = $('f-rail'), list = $('f-list'), content = $('content'), mark = $('f-mark'), view = $('p-kino');
+  const inner = rail.firstElementChild, buttons = [...rail.querySelectorAll('.rc')], groups = [...list.querySelectorAll('.fg')];
+  // バーが上に付く所までの、スクロールの量（バーのすぐ上に置いた目印 mark の下の端）
+  const stickAt = () => mark.getBoundingClientRect().bottom - content.getBoundingClientRect().top + content.scrollTop;
+  let waiting = false;
+  const check = () => { waiting = false; rail.classList.toggle('stuck', !view.hidden && content.scrollTop >= stickAt() - .5); };
+  content.addEventListener('scroll', () => { if (!waiting) { waiting = true; requestAnimationFrame(check); } }, { passive: true });
+  rail.addEventListener('click', e => {
+    const btn = e.target.closest('.rc');
+    if (!btn || btn.classList.contains('on')) return;
+    buttons.forEach(b => { const on = b === btn; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    groups.forEach(g => { g.hidden = !!btn.dataset.cat && g.dataset.cat !== btn.dataset.cat; });
+    list.classList.toggle('one', !!btn.dataset.cat);
+    // 下まで読んでいたら、一覧の頭（バーが上に付いた所）まで戻す。まだそこまで行っていなければ、動かさない
+    const top = Math.ceil(stickAt());
+    if (content.scrollTop > top) content.scrollTop = top;
+    list.classList.remove('swap'); void list.offsetWidth; list.classList.add('swap');
+    inner.scrollTo({ left: btn.offsetLeft - (inner.clientWidth - btn.offsetWidth) / 2, behavior: reduce ? 'auto' : 'smooth' });
+  });
+  // マウスの画面では、バーの上でホイールを回すと横に流れる（指でなぞれないので）
+  inner.addEventListener('wheel', e => {
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || inner.scrollWidth <= inner.clientWidth) return;
+    inner.scrollLeft += e.deltaY; e.preventDefault();
+  }, { passive: false });
+})();
 
 // ═════════ はじめる ═════════
 paint();

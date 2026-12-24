@@ -125,17 +125,90 @@ class PayloadTests(unittest.TestCase):
         self.assertIsNone(self.payload("ok", activated=False, device="iPhone 17")["device"])
 
 
+def load_build():
+    spec = importlib.util.spec_from_file_location("bsre_site_build", os.path.join(ROOT, "tools", "bsre_site", "build.py"))
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    return build
+
+
 class BuildTests(unittest.TestCase):
     def test_live_page_is_built_from_the_sources(self):
         # tools/bsre_site の元のファイルを直したら、build.py で verify_site/bsre.html を作り直す
-        spec = importlib.util.spec_from_file_location("bsre_site_build", os.path.join(ROOT, "tools", "bsre_site", "build.py"))
-        build = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(build)
+        build = load_build()
         with open(os.path.join(ROOT, "verify_site", "bsre.html"), encoding="utf-8") as f:
             self.assertEqual(f.read(), build.build(True), "python3 tools/bsre_site/build.py で作り直してください")
         sample = build.build(False)
         self.assertIn("const LIVE = false", sample)
         self.assertIn("見本用のメモ", sample)
+
+
+class FeatureTests(unittest.TestCase):
+    """機能のページ：features.json の一覧が、そのままページに入る。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build = load_build()
+        with open(os.path.join(ROOT, "tools", "bsre_site", "features.json"), encoding="utf-8") as f:
+            cls.data = json.load(f)
+        cls.html = cls.build.features_html()
+
+    def test_list_is_complete_and_well_formed(self):
+        cats, grouped, total, asof = self.build.load_features()
+        feats = self.data["features"]
+        self.assertEqual(total, len(feats))
+        self.assertGreaterEqual(total, 40)                                  # 一覧をまちがって消したら気づけるように
+        self.assertEqual(sum(len(v) for v in grouped.values()), total)      # どの機能も、どれか1つの種類に入る
+        self.assertEqual([key for key, _ in cats], list(grouped))
+        for f in feats:
+            self.assertTrue(f["ja"].endswith("。"), f["name"])               # 説明は「です・ます」の文
+            self.assertNotRegex(f["ja"], "タップ|クリック", f["name"])        # 動作は「押す」
+
+    def test_every_feature_is_on_the_page(self):
+        page = self.html
+        self.assertEqual(page.count('class="fr"'), len(self.data["features"]))
+        self.assertIn(f'<b class="n">{len(self.data["features"])}</b>', page)
+        numbers = re.findall(r'<span class="no" aria-hidden="true">(\d+)</span>', page)
+        self.assertEqual(numbers, [f"{n:02d}" for n in range(1, len(numbers) + 1)])      # 番号は上から順
+        for f in self.data["features"]:
+            self.assertIn(f"<h4>{f['name']}</h4><p>{f['ja']}</p>", page)
+        for key, label in self.data["categories"]:
+            self.assertEqual(page.count(f'data-cat="{key}"'), 2, key)        # バーのボタンと、一覧のまとまり
+            self.assertIn(f'<span class="e">{key}</span><span class="j">{label}</span>', page)
+        # 見本にも本番にも、同じ一覧が入る
+        self.assertIn(page, self.build.build(True))
+        self.assertIn(page, self.build.build(False))
+
+    def test_only_what_customers_should_see(self):
+        page = self.html
+        for f in self.data["features"]:
+            self.assertNotIn(f["en"], page, f["name"])                       # 元の英語の説明は出さない
+        self.assertNotRegex(page, r">(VIDEO|PICTURE)<")                      # 動画・写真の印は出さない（ページに動画・写真がないので）
+        self.assertNotRegex(page.lower(), "regear|telegram|t\\.me")         # 仕入れ先の名前は出さない
+        self.assertNotIn(self.data["note"], self.build.build(True))
+        self.assertIn('<span class="risk">RISKY<small>リスクあり</small></span>', page)    # リスクのある機能には、日本語でも印を付ける
+        self.assertNotIn("<script", page)
+
+    def test_broken_list_stops_the_build(self):
+        build, real = self.build, self.build.HERE
+        for change in (lambda d: d["features"].append(dict(d["features"][0])),                      # 同じ名前が2つ
+                       lambda d: d["features"][0].update(tags=["NOWHERE"]),                           # 知らない種類
+                       lambda d: d["features"][0].update(ja=" "),                                     # 説明がない
+                       lambda d: d["categories"].append(["EMPTY", "からっぽ"])):                       # 機能が1つもない種類
+            with tempfile.TemporaryDirectory() as folder:
+                for name in os.listdir(real):
+                    if os.path.isfile(os.path.join(real, name)):
+                        shutil.copy(os.path.join(real, name), folder)
+                data = json.loads(json.dumps(self.data))
+                change(data)
+                with open(os.path.join(folder, "features.json"), "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+                build.HERE = type(real)(folder)
+                try:
+                    with self.assertRaises(AssertionError):
+                        build.features_html()
+                finally:
+                    build.HERE = real
 
 
 class Site:

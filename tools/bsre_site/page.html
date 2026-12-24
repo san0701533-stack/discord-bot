@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <!--sample-->
 <title>RSGY bsre サイト 見本</title>
-<meta name="claude:search" content="RSGY の bsre のお客様用サイトの見本です。開くと真っ黒な画面に RSGY の文字が左右からつながり、そのあと、金色に光るガスの円盤を斜めにまとったブラックホールが静かに浮かび上がります。最初の画面はブラックホールと、その後ろの BS と RE の文字だけで、文字はブラックホールの重力で、ブラックホールを囲むように曲がって見えます。下のバーから 期限・機能・設定・リセラー を選べます。期限のページでは、残りの日数・期限の日にち・コードが有効化済みかを見られて、コードを有効化する画面と、期限を延ばす（延長を申し込む）画面まで開けます。出ている日にち・機種は見本の数字で、送っても何も起きません。機能・設定・リセラーの中身はまだ入っていません。">
+<meta name="claude:search" content="RSGY の bsre のお客様用サイトの見本です。開くと真っ黒な画面に RSGY の文字が左右からつながり、そのあと、金色に光るガスの円盤を斜めにまとったブラックホールが静かに浮かび上がります。最初の画面はブラックホールと、その後ろの BS と RE の文字だけで、文字はブラックホールの重力で、ブラックホールを囲むように曲がって見えます。下のバーから 期限・機能・設定・リセラー を選べます。期限のページでは、残りの日数・期限の日にち・コードが有効化済みかを見られて、コードを有効化する画面と、期限を延ばす（延長を申し込む）画面まで開けます。出ている日にち・機種は見本の数字で、送っても何も起きません。機能のページには、bsre の機能の一覧（名前と日本語の説明）が種類ごとに並んでいて、上のバーで種類をしぼれます。設定・リセラーの中身はまだ入っていません。">
 <!--/sample-->
 <!--live-->
 <title>RSGY bsre</title>
@@ -161,9 +161,6 @@ button{font:inherit;color:inherit;cursor:pointer}
 .b.main{border:0;background:#ececec;color:#000;font-weight:700}
 .b:active{opacity:.7}
 .msg{min-height:1.7em;margin-top:10px;font-size:12.5px;color:var(--mute);font-weight:400;text-align:center}
-.slot{padding:16px 0;border-bottom:1px solid var(--hair)}
-.slot b{display:block;font-size:16px;font-weight:500;letter-spacing:.04em;color:#7b7e84}
-.slot span{display:block;font-size:13px;color:#5f6268;font-weight:400;margin-top:3px}
 .memo{margin-top:18px;padding:12px 14px;border:1px dashed #44464b;border-radius:2px;font-size:12.5px;line-height:1.75;color:#a4a7ad;font-weight:400;background:rgba(0,0,0,.4)}
 .memo b{color:#cfd0d3;font-weight:500}
 
@@ -202,6 +199,48 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
 .plan .pn b{font-weight:500}
 .plan .pn i{font-style:normal;font-family:var(--latin);font-size:17px;font-variant-numeric:tabular-nums}
 .plan small{display:block;margin-top:3px;font-size:12.5px;line-height:1.65;color:var(--mute);font-weight:400}
+
+/* ───────── 機能のページ：種類のバー（下のバーと同じ形）と、機能の一覧 ───────── */
+.lead .n{padding:0 .1em;font-family:var(--latin);font-size:1.3em;font-weight:400;line-height:1;color:#fff}
+#f-mark{display:block;height:14px}
+/* 下へ読み進めると、バーは上に付いたまま残る（.stuck）。そのあいだは後ろを黒くして、下を通る一覧の文字が透けないようにする */
+.rail{position:sticky;top:0;z-index:2;margin:0 -22px}
+.rail::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:100vw;transform:translateX(-50%);border:solid rgba(255,255,255,0);border-width:1px 0;border-bottom-color:var(--hair);
+  background:rgba(0,0,0,0);transition:background .3s,border-color .3s}
+.rail.stuck::before{background:#000;border-top-color:var(--hair)}
+.rail::after{content:"";position:absolute;top:100%;left:50%;width:100vw;height:22px;transform:translateX(-50%);pointer-events:none;opacity:0;transition:opacity .3s;
+  background:linear-gradient(180deg,rgba(0,0,0,.9),rgba(0,0,0,0))}
+.rail.stuck::after{opacity:1}
+.rail-in{position:relative;display:flex;overflow-x:auto;padding:0 12px;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,0),#000 14px,#000 calc(100% - 34px),rgba(0,0,0,0));mask-image:linear-gradient(90deg,rgba(0,0,0,0),#000 14px,#000 calc(100% - 34px),rgba(0,0,0,0))}
+.rail-in::-webkit-scrollbar{display:none}
+.rail-in::after{content:"";flex:none;width:22px}
+.rc{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;gap:7px;padding:14px 10px 15px;border:0;background:none;color:#7e8187;transition:color .35s}
+.rc .e{font-family:var(--latin);font-size:9.5px;line-height:1;letter-spacing:.24em;padding-left:.24em;color:#63666c;transition:color .35s}
+.rc .j{font-size:13.5px;line-height:1;letter-spacing:.1em;padding-left:.1em;white-space:nowrap}
+.rc.on{color:#fff}
+.rc.on .e{color:#d8bb8e}
+.rc::after{content:"";position:absolute;left:16%;right:16%;bottom:0;height:1px;opacity:0;transform:scaleX(.3);transition:opacity .35s,transform .5s var(--lock);
+  background:linear-gradient(90deg,rgba(255,255,255,0),#fff 32%,#fff 68%,rgba(255,255,255,0));box-shadow:0 0 9px rgba(255,214,160,.75)}
+.rc.on::after{opacity:1;transform:none}
+.rc:active .j{opacity:.6}
+.flist.swap{animation:swapin .45s var(--out) both}
+@keyframes swapin{from{transform:translateY(10px);opacity:0}to{transform:none;opacity:1}}
+.fg[hidden]{display:none}
+.fh{display:flex;align-items:baseline;gap:12px;margin-top:34px;padding-bottom:12px;border-bottom:1px solid rgba(255,255,255,.3);font-weight:400}
+.fg:first-child .fh,.flist.one .fh{margin-top:26px}
+.fh .e{font-family:var(--latin);font-size:12px;line-height:1;letter-spacing:.3em;color:#d8bb8e}
+.fh .j{font-size:12.5px;line-height:1;color:var(--mute)}
+.fh .c{margin-left:auto;font-family:var(--latin);font-size:12px;line-height:1;letter-spacing:.14em;color:var(--mute);font-variant-numeric:tabular-nums}
+.fr{position:relative;padding:17px 0 17px 2.7em;border-bottom:1px solid var(--hair)}
+.fr .no{position:absolute;left:0;top:23px;font-family:var(--latin);font-size:11px;line-height:1;letter-spacing:.14em;color:#8d7c62;font-variant-numeric:tabular-nums}
+.fr h4{font-family:var(--latin);font-size:19px;font-weight:500;line-height:1.3;letter-spacing:.03em;color:#fff}
+.fr p{margin-top:6px;font-size:14px;line-height:1.75;color:#cfd0d3;font-weight:400;text-wrap:pretty}
+.fr .tg{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 14px;margin-top:10px;font-family:var(--latin);font-size:9.5px;line-height:1.2;letter-spacing:.22em;color:#6c6f75}
+.fr .tg .risk{color:#e3b3a0}
+.fr .tg .excl{color:#d8bb8e}
+.fr .tg small{margin-left:.6em;font-family:var(--jp);font-size:11px;letter-spacing:.06em}
+.flist .fine{margin-top:22px}
 
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
@@ -298,18 +337,7 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
     <section class="view" id="p-kino" data-title="機能" data-no="02" hidden>
       <a class="back" href="#">閉じる</a>
       <div class="head"></div>
-<!--sample-->
-      <p class="lead up" style="--i:0">bsre でできることの一覧です。</p>
-      <div class="up" style="--i:1">
-        <div class="slot"><b>（機能の名前）</b><span>（どんな機能かを一言で）</span></div>
-        <div class="slot"><b>（機能の名前）</b><span>（どんな機能かを一言で）</span></div>
-        <div class="slot"><b>（機能の名前）</b><span>（どんな機能かを一言で）</span></div>
-      </div>
-      <div class="memo up" style="--i:2"><b>見本用のメモ</b><br>機能の名前と説明は、まだ入れていません。一覧をもらえたら入れます。写真や短い動画を付けることもできます。</div>
-<!--/sample-->
-<!--live-->
-      <p class="lead up" style="--i:0">準備中です。</p>
-<!--/live-->
+<!--FEATURES-->
     </section>
 
     <section class="view" id="p-settei" data-title="設定" data-no="03" hidden>
