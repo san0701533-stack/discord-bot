@@ -10982,12 +10982,12 @@ BROADCAST_PREFIX = "bcast:"
 _broadcast_drafts = {}
 
 
-def broadcast_dm_text(guild, title, body):
+def broadcast_dm_text(guild, title, body, foot="分からないときは、サーバーでチケットを開いて声をかけてください。"):
     return (
         f"📢 **{title or 'お知らせ'}**\n"
         f"-# {guild.name} で bsre 本体を買ってくださった方へのお知らせです\n\n"
         f"{body}\n\n"
-        "-# 分からないときは、サーバーでチケットを開いて声をかけてください。この DM に返事を書いても、スタッフには届きません"
+        f"-# {foot}この DM に返事を書いても、スタッフには届きません"
     )
 
 
@@ -11079,6 +11079,7 @@ async def on_broadcast_interaction(interaction):
 UPDATE_PREFIX = "bup:"
 UPDATE_CHECK_INTERVAL = 10 * 60
 UPDATE_NOTE_MAX = 800
+UPDATE_GUIDE_PRICE = 2000           # アップデートのとき、入れ方を1ステップずつ案内する値段（短い入れ方は無料でお知らせに書く）
 # もうお客様に知らせてあるファイル（りなが手で知らせた）。記録がまだないとき、これと同じなら下書きを出さない
 UPDATE_ANNOUNCED = {
     "ios": {"version": "v70.888", "url": "https://regear.cc/45c9342adf6fc262",
@@ -11113,6 +11114,9 @@ def update_body(files, note, recode=None):
         f"**■ アップデート内容**\n{notes}\n\n"
         "**■ ダウンロード**\n" + "\n".join(links) + "\n\n"
         "**■ 入れ方**\n" + "\n".join(how) + "\n\n"
+        f"**■ 入れ方が分からないとき（¥{UPDATE_GUIDE_PRICE:,}）**\n"
+        "もう一度、1ステップずつ案内します。サーバーでチケットを開いて、「bsre 入れ直し」と送ってください。\n"
+        "自分で入れられる方は、お金はかかりません。\n\n"
         "**■ 入れたあと「ログイン失敗」と出たとき（自分で直せます）**\n"
         "① bsre の画面の **コピー** を押します\n"
         f"② {recode or 'サーバーの「bsreコード」のチャンネル'} を開いて、**コードを送る** を押します\n"
@@ -11128,7 +11132,8 @@ UPDATE_RECODE_CHANNEL_ID = 1584887955661660180      # 「bsreコード」のチ�
 
 def _update_dm_text(guild, files, note):
     recode = recode_channel(guild) or guild.get_channel(UPDATE_RECODE_CHANNEL_ID)
-    return broadcast_dm_text(guild, update_title(files), update_body(files, note, recode.mention if recode else None))
+    return broadcast_dm_text(guild, update_title(files), update_body(files, note, recode.mention if recode else None),
+                             foot="")      # 有料の案内があるので、「分からないときはチケットで」とは書かない
 
 
 def _update_targets():
