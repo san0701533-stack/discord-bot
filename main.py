@@ -4014,6 +4014,9 @@ def bsre_overview(user_id, product, *, private=False, now=None):
     if activated and period == "end":
         lines.append("-# 期限が切れているので、今は使えません")
 
+    if device_log.guide_pass(user_id):
+        lines.append("🧭 **入れ方の案内：ずっと無料**（お支払い済み）")
+
     warnings = device_log.warnings(user_id, (current or {}).get("id"), now)
     if warnings:
         lines += ["## ⚠️ 貸し借り・転売かもしれません"] + [f"・{w}" for w in warnings]
@@ -4243,11 +4246,17 @@ BSRE_NOTICE_INTERVAL = 30 * 60          # 期限を見に行く間隔
 BSRE_NOTICE_LABEL = {"5d": "5日前", "3d": "3日前", "1d": "1日前", "end": "期限切れ"}
 EXTEND_PREFIX = "ext:"                  # お客様の、延長のボタン・フォーム
 EXTEND_STAFF_PREFIX = "bx:"             # りなのDMの、延長のボタン
-EXTEND_GUIDE_PRICE = cheat_guide.PRODUCTS["bs"]["price"]   # 延長のとき、入れ方の案内も付けると足す金額（導入代と同じ）
+BSRE_GUIDE_PRICE = 2000                 # 入れ方の案内（アップデート・延長のとき。一度払えば、次からずっと無料）
+BSRE_GUIDE_WORD = "bsre 入れ直し"       # 入れ方の案内がほしいお客様が、チケットで送る言葉
 
 
 def extend_amount(guide):
-    return cheat_guide.BODY_PRICE + (EXTEND_GUIDE_PRICE if guide else 0)
+    return cheat_guide.BODY_PRICE + (BSRE_GUIDE_PRICE if guide else 0)
+
+
+def _record_guide_price(record):
+    """この延長の申し込みで払った、入れ方の案内の分（値段を変える前の申し込みも、払った金額から出す）。"""
+    return max(0, record["amount"] - cheat_guide.BODY_PRICE) if record.get("guide") else 0
 
 
 def _extend_price_text():
@@ -4442,7 +4451,7 @@ def _dm_result_text(sent):
 def _extend_what_text(record):
     if record.get("guide"):
         return (f"bsre 延長（{cheat_guide.BODY_TERM}）＋ 入れ方の案内　¥{record['amount']:,}"
-                f"（延長 ¥{cheat_guide.BODY_PRICE:,}＋導入 ¥{EXTEND_GUIDE_PRICE:,}）")
+                f"（延長 ¥{cheat_guide.BODY_PRICE:,}＋入れ方の案内 ¥{_record_guide_price(record):,}）")
     return f"bsre 延長（{cheat_guide.BODY_TERM}）　¥{record['amount']:,}"
 
 
@@ -4456,8 +4465,9 @@ async def handle_extend(interaction, parts):
     if pending:
         return await _ephemeral(interaction, _extend_pending_text(pending))
     guide = len(parts) > 1 and parts[1] == "1"
-    if action == "plan":
-        return await open_modal(interaction, build_extend_modal(guide))
+    free_guide = device_log.guide_pass(user.id) is not None
+    if action == "plan":                    # ずっと無料の人が、前に出した画面の「案内も付ける」を押しても、案内の分はもらわない
+        return await open_modal(interaction, build_extend_modal(guide and not free_guide))
     if action == "m":
         match = PAYPAY_URL_RE.search((modal_values(interaction.data).get("paypay_url") or "").strip())
         if not match:
@@ -4489,16 +4499,23 @@ async def handle_extend(interaction, parts):
             f"延長できるのは **{_extend_price_text()}** です。お支払いは PayPay です。\n"
             f"今の期限：{line}\n"
             + ("-# 期限が切れているので、延長したあと、bsre のアプリに出るコードをもう一度送ってもらいます\n" if expired else "")
-            + "\n**入れ方（導入）の案内も、もう一度必要ですか？**\n"
-            f"・今のまま使い続ける方 → **延長だけ**（¥{extend_amount(False):,}）\n"
-            "・機種を変えた・入れ直したいなどで、入れ方をもう一度スタッフに案内してほしい方 → "
-            f"**入れ方の案内も付ける**（＋¥{EXTEND_GUIDE_PRICE:,} で ¥{extend_amount(True):,}）\n"
-            "-# 押しても、まだお金はかかりません。次に出る画面で PayPay受け取りリンクを送ると、申し込みになります"
         )
-        view = _view([
-            _button(f"延長だけ（¥{extend_amount(False):,}）", f"{EXTEND_PREFIX}plan:0", style=discord.ButtonStyle.primary, row=0),
-            _button(f"入れ方の案内も付ける（¥{extend_amount(True):,}）", f"{EXTEND_PREFIX}plan:1", row=0),
-        ])
+        buttons = [_button(f"延長だけ（¥{extend_amount(False):,}）", f"{EXTEND_PREFIX}plan:0",
+                           style=discord.ButtonStyle.primary, row=0)]
+        if free_guide:
+            text += ("\n🧭 **入れ方の案内は、お支払い済みなので、ずっと無料です。**\n"
+                     f"必要なときは、サーバーでチケットを開いて「{BSRE_GUIDE_WORD}」と送ってください。\n")
+        else:
+            text += (
+                "\n**入れ方（導入）の案内も、もう一度必要ですか？**\n"
+                f"・今のまま使い続ける方 → **延長だけ**（¥{extend_amount(False):,}）\n"
+                "・機種を変えた・入れ直したいなどで、入れ方をもう一度スタッフに案内してほしい方 → "
+                f"**入れ方の案内も付ける**（＋¥{BSRE_GUIDE_PRICE:,} で ¥{extend_amount(True):,}）\n"
+                f"　案内の ¥{BSRE_GUIDE_PRICE:,} は、**一度だけ**です。次からの入れ方の案内は、ずっと無料になります\n"
+            )
+            buttons.append(_button(f"入れ方の案内も付ける（¥{extend_amount(True):,}）", f"{EXTEND_PREFIX}plan:1", row=0))
+        text += "-# 押しても、まだお金はかかりません。次に出る画面で PayPay受け取りリンクを送ると、申し込みになります"
+        view = _view(buttons)
         if _expired(interaction):
             return
         return await interaction.followup.send(text, view=view, ephemeral=True)
@@ -4535,7 +4552,7 @@ async def handle_extend(interaction, parts):
 
 def _record_extend_sale(renewal_id, record):
     """延長の売上を残す。延長の代金は「bsre 本体代」（合計・2割には入れない）。入れ方の案内を付けた分（導入代）だけ、チートの売上。"""
-    guide = EXTEND_GUIDE_PRICE if record.get("guide") else 0
+    guide = _record_guide_price(record)
     _load_sales_ledger()[f"ext-{renewal_id}"] = {
         "owner_id": record["user_id"], "category": "cheat" if guide else "bsre_extend",
         "label": "bsre（延長のときの導入）" if guide else None, "amount": guide, "base": guide,
@@ -4569,8 +4586,8 @@ async def _extend_paid_text(record, sent):
     return head + now + "もう足りています。**スターを入れた・延長する** を押すと、Bot が延長してお客様に知らせます。"
 
 
-def extend_done_text(record, until, frozen, recode=None):
-    """延長できたときに、お客様のDMに送る文。"""
+def extend_done_text(record, until, frozen, recode=None, free_guide=False):
+    """延長できたときに、お客様のDMに送る文。free_guide は、入れ方の案内がずっと無料の人。"""
     lines = [f"🎉 **bsre を{cheat_guide.BODY_TERM}延長しました！** ありがとうございます。"]
     if frozen:
         lines.append("今は、期限が止まっています。bsre のアプリに出るコードを送ると、進み始めます。")
@@ -4580,7 +4597,10 @@ def extend_done_text(record, until, frozen, recode=None):
     if not record.get("extended"):          # 前の期限が切れていた：新しく買った形になるので、コードがもう一度いる
         lines.append(f"bsre のアプリを開いて「**ログイン失敗**」と出たら、{where} **コードを送る** から、コードを送ってください。")
     if record.get("guide"):
-        lines.append("入れ方の案内：サーバーでチケットを開いて「**bsre 延長の導入**」と送ってください。スタッフが、入れ方を最初からご案内します。")
+        lines.append(f"入れ方の案内：サーバーでチケットを開いて「**{BSRE_GUIDE_WORD}**」と送ってください。スタッフが、入れ方を最初からご案内します。"
+                     "次からの入れ方の案内も、ずっと無料です。")
+    elif free_guide:
+        lines.append(f"入れ方の案内は、ずっと無料です。必要なときは、サーバーでチケットを開いて「**{BSRE_GUIDE_WORD}**」と送ってください。")
     lines.append("-# この DM に返事を書いても、スタッフには届きません")
     return "\n".join(lines)
 
@@ -4616,7 +4636,8 @@ async def _regear_extend(interaction, renewal_id, record):
     except regear_api.RegearError as error:
         logger.warning("延長したあとの bsre を見られませんでした: %s", error)
     guild = _customer_guild(user_id)
-    sent = await _dm_customer(user_id, extend_done_text(record, until, frozen, recode_channel(guild)))
+    sent = await _dm_customer(user_id, extend_done_text(record, until, frozen, recode_channel(guild),
+                                                        device_log.guide_pass(user_id) is not None))
     try:
         await _edit_panel(interaction, _extend_owner_view(renewal_id, record))
     except (discord.HTTPException, AttributeError) as error:
@@ -4633,8 +4654,8 @@ async def _regear_extend(interaction, renewal_id, record):
         text += (f"\n⚠️ 払ったスター（{record['stars']:,}）が、1ヶ月の値段（{plan['stars']:,}）と違います。"
                  "延びた長さが1ヶ月かどうか、上の期限を確かめてください。")
     if record.get("guide"):
-        text += ("\n🧭 **入れ方の案内つき**です。お客様には、チケットを開いて「bsre 延長の導入」と送るように伝えました。"
-                 "チケットが来たら、入れ方を案内してください。")
+        text += ("\n🧭 **入れ方の案内つき**です。お客様には、チケットを開いて「" + BSRE_GUIDE_WORD + "」と送るように伝えました。"
+                 "チケットが来たら、入れ方を案内してください（この人は、次からもずっと無料です）。")
     await _ephemeral(interaction, text)
 
 
@@ -4680,6 +4701,8 @@ async def _handle_extend_staff(interaction, parts):
             record.update({"status": "paid", "paid_at": time.time()})
             device_log.save_renewal(renewal_id, record)
             _record_extend_sale(renewal_id, record)
+            if record.get("guide"):         # 一度払えば、次からの入れ方の案内はずっと無料
+                device_log.set_guide_pass(user_id, "延長")
             logger.info("bsre の延長の入金を確認: %s %s", renewal_id, user_id)
             await _edit_panel(interaction, _extend_owner_view(renewal_id, record))
             await give_bsre_buyer_role(_customer_guild(user_id), user_id)
@@ -11079,7 +11102,6 @@ async def on_broadcast_interaction(interaction):
 UPDATE_PREFIX = "bup:"
 UPDATE_CHECK_INTERVAL = 10 * 60
 UPDATE_NOTE_MAX = 800
-UPDATE_GUIDE_PRICE = 2000           # アップデートのとき、入れ方を1ステップずつ案内する値段（短い入れ方は無料でお知らせに書く）
 # もうお客様に知らせてあるファイル（りなが手で知らせた）。記録がまだないとき、これと同じなら下書きを出さない
 UPDATE_ANNOUNCED = {
     "ios": {"version": "v70.888", "url": "https://regear.cc/45c9342adf6fc262",
@@ -11114,8 +11136,10 @@ def update_body(files, note, recode=None):
         f"**■ アップデート内容**\n{notes}\n\n"
         "**■ ダウンロード**\n" + "\n".join(links) + "\n\n"
         "**■ 入れ方**\n" + "\n".join(how) + "\n\n"
-        f"**■ 入れ方が分からないとき（¥{UPDATE_GUIDE_PRICE:,}）**\n"
-        "もう一度、1ステップずつ案内します。サーバーでチケットを開いて、「bsre 入れ直し」と送ってください。\n"
+        f"**■ 入れ方が分からないとき（¥{BSRE_GUIDE_PRICE:,}・一度だけ）**\n"
+        f"もう一度、1ステップずつ案内します。サーバーでチケットを開いて、「{BSRE_GUIDE_WORD}」と送ってください。\n"
+        f"**一度 ¥{BSRE_GUIDE_PRICE:,} をお支払いいただくと、次からの入れ方の案内は、ずっと無料です。**"
+        "もうお支払い済みの方も、同じようにチケットで送ってください。\n"
         "自分で入れられる方は、お金はかかりません。\n\n"
         "**■ 入れたあと「ログイン失敗」と出たとき（自分で直せます）**\n"
         "① bsre の画面の **コピー** を押します\n"
@@ -11330,19 +11354,35 @@ async def on_update_interaction(interaction):
         await _ephemeral(interaction, "エラーが発生しました。もう一度お試しください。")
 
 
+async def _set_guide_pass(interaction, member, on):
+    """/メンバー やること:永久案内を付ける・外す。チケットで ¥2,000 を受け取った人は Bot には分からないので、りなが付ける。"""
+    have = device_log.guide_pass(member.id)
+    if on and have:
+        since = f"（<t:{int(have['at'])}:D> から）" if have.get("at") else ""
+        return await _reply(interaction, f"{member.mention} さんは、もう入れ方の案内がずっと無料です{since}。お金はもらわずに案内してください。")
+    if not on and not have:
+        return await _reply(interaction, f"{member.mention} さんには、付いていません。")
+    device_log.set_guide_pass(member.id, "手で付けた" if on else None)
+    await _reply(interaction, f"{member.mention} さんの bsre の入れ方の案内を、**ずっと無料**にしました。延長のときも、案内の分は請求しません。\n"
+                              "-# 売上には入りません。お客様には何も送っていません" if on
+                 else f"{member.mention} さんの「入れ方の案内はずっと無料」を外しました。")
+    if regear_api.enabled():
+        await _update_bsre_post_quietly(member.id)      # 名簿にも出す
+
+
 @bot.tree.command(name="メンバー", description="招待・クーポン・認証・bsre購入者へのお知らせ（オーナー用）")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
 @app_commands.rename(todo="やること", member="人", inviter="招待した人", percent="割引", coupon_id="クーポン")
 @app_commands.describe(
     todo="何をするか選ぶ",
-    member="招待を見る・付ける（入った人）・クーポンを渡す・消すときの相手",
+    member="招待を見る・付ける（入った人）・クーポンを渡す・消す・永久案内を付ける・外すときの相手",
     inviter="招待を付けるとき：招待した人",
     percent="クーポンを渡すとき：何%引きか（1〜100）",
     coupon_id="クーポンを消すとき：消すクーポン（人を選ぶと候補が出ます）",
 )
 @app_commands.choices(todo=_todo_choices(["招待を見る", "招待を付ける", "クーポンを渡す", "クーポンを消す", "認証の状況", "未認証を外す",
-                                          "購入者にお知らせ"]))
+                                          "購入者にお知らせ", "永久案内を付ける", "永久案内を外す"]))
 @app_commands.autocomplete(coupon_id=_coupon_id_autocomplete)
 async def member_command(interaction: discord.Interaction, todo: app_commands.Choice[str],
                          member: discord.Member = None, inviter: discord.Member = None,
@@ -11370,6 +11410,11 @@ async def member_command(interaction: discord.Interaction, todo: app_commands.Ch
             await coupon_remove_command.callback(interaction, member, coupon_id)
     elif t == "認証の状況":
         await verify_status_command.callback(interaction)
+    elif t in ("永久案内を付ける", "永久案内を外す"):
+        if member is None:
+            await _need(interaction, "人", f"`/メンバー やること:{t} 人:@相手`")
+        else:
+            await _set_guide_pass(interaction, member, t == "永久案内を付ける")
     elif t == "購入者にお知らせ":
         await open_modal(interaction, build_broadcast_modal())
     else:
