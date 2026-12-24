@@ -1189,11 +1189,11 @@ VERIFY_STORE_PATH = os.path.join(BASE_DIR, "data", "verify.json")   # 認証し�
 DEVICE_LOG_PATH = os.path.join(BASE_DIR, "data", "bsre_devices.json")   # bsre を使えるようにした端末（貸し借り・転売さがし）
 JISSEKI_COUNT_PATH = os.path.join(BASE_DIR, "data", "jisseki_count.json")  # 実績チャンネルの名前にまだ足していない数
 ORDER_FOOTER_RE = re.compile(r"ORDER #([0-9A-F]{4,16})")
-# 画面右上のRSGYロゴ。環境変数で差し替えられる
-RSGY_LOGO_URL = os.getenv(
-    "RSGY_LOGO_URL",
-    "https://raw.githubusercontent.com/san0701533-stack/discord-bot/main/assets/rsgy_logo.jpg?v=2",
-).strip()
+# 画面右上のRSGYロゴ。認証のサイトが出している絵（/verify/logo.jpg。assets/rsgy_logo.jpg と同じ絵）を使う。
+# 前は GitHub の公開アドレス（raw.githubusercontent.com）から出していたが、リポジトリを非公開にすると見えなくなるので、やめた
+# （Bot が出す画像は、GitHub のアドレスに頼らない）。環境変数 RSGY_LOGO_URL で差し替えられる（空にすると、ロゴなし）
+RSGY_LOGO_SITE = (os.getenv("VERIFY_SITE_URL") or "https://rsgy-cgv19.puratya.com").strip().rstrip("/")
+RSGY_LOGO_URL = os.getenv("RSGY_LOGO_URL", f"{RSGY_LOGO_SITE}/verify/logo.jpg").strip()
 COLOR_CHAMPAGNE = 0xB89A6A
 ORDER_KEEP_DAYS = 90
 
@@ -8915,12 +8915,54 @@ def render_bscrack_board(guild_id):
 # 金額・目標の人数は invite_campaign.py にまとめてある
 INVITE_NEW_MEMBER_DISCOUNT = invite_campaign.NEW_MEMBER_DISCOUNT
 INVITE_MILESTONES = invite_campaign.MILESTONES
-INVITE_ICON_BASE = "https://raw.githubusercontent.com/san0701533-stack/discord-bot/main/assets/icons"
+# 案内の右に置く、白い線のアイコン（assets/icons）。送るメッセージに画像を付けて出す
+# （前は GitHub の公開アドレスから出していたが、リポジトリを非公開にすると見えなくなるので、やめた）。
+# アイコンを使う画面は、send_icon_view で送る（使っているアイコンを付ける。付けないと、Discord が受け取らない）
+ICON_DIR = os.path.join(BASE_DIR, "assets", "icons")
+ICON_ATTACHMENT = "attachment://icon_"
+_icons_off = False      # アイコンなしで組み立てているあいだだけ True（_without_icons）
 
 
 def _icon_section(content, icon):
-    """文の右に白い線のアイコン（assets/icons）を置く。"""
-    return discord.ui.Section(content, accessory=discord.ui.Thumbnail(f"{INVITE_ICON_BASE}/{icon}.png"))
+    """文の右に白い線のアイコン（assets/icons）を置く。画像がないときは、文だけ。"""
+    if _icons_off or not os.path.exists(os.path.join(ICON_DIR, f"{icon}.png")):
+        return _text(content)
+    return discord.ui.Section(content, accessory=discord.ui.Thumbnail(f"{ICON_ATTACHMENT}{icon}.png"))
+
+
+def view_icon_files(view):
+    """この画面が使っているアイコンの画像（送るときに付けるファイル）。"""
+    icons = []
+    for item in view.walk_children():
+        url = item.media.url if isinstance(item, discord.ui.Thumbnail) else ""
+        if url.startswith(ICON_ATTACHMENT) and url[len(ICON_ATTACHMENT):] not in icons:
+            icons.append(url[len(ICON_ATTACHMENT):])
+    return [discord.File(os.path.join(ICON_DIR, icon), filename=f"icon_{icon}") for icon in icons]
+
+
+def _without_icons(build):
+    """アイコンなし（文だけ）で、画面を組み立てる。"""
+    global _icons_off
+    _icons_off = True
+    try:
+        return build()
+    finally:
+        _icons_off = False
+
+
+async def send_icon_view(send, build, files=None):
+    """アイコンを使う画面を送る。send(画面, 付けるファイル) が送る関数、build() が画面を組み立てる関数、
+    files() はアイコンのほかに付けるファイル（なければ None）。
+    アイコンを付けた形を Discord が受け取らなかったとき（400）は、アイコンなしでもう一度送る（画面は必ず出す）。"""
+    view = build()
+    icons = view_icon_files(view)
+    try:
+        return await send(view, [*(files() if files else []), *icons])
+    except discord.HTTPException as error:
+        if not icons or error.status != 400:
+            raise
+        log_http_error("アイコンつきの画面（アイコンなしで送り直します）", error)
+    return await send(_without_icons(build), files() if files else [])
 
 
 def _invite_milestone_lines():
@@ -9187,12 +9229,14 @@ async def on_coupon_view_interaction(interaction):
     if custom_id not in (COUPON_VIEW_ID, COUPON_REFRESH_ID):
         return
     try:
-        view = render_coupon_view(interaction.user)
-        if custom_id == COUPON_REFRESH_ID:
-            await interaction.response.edit_message(view=view)   # 自分の画面をその場で新しくする
+        if custom_id == COUPON_REFRESH_ID:      # 自分の画面をその場で新しくする（アイコンは付け直す）
+            await send_icon_view(lambda view, files: interaction.response.edit_message(view=view, attachments=files),
+                                 lambda: render_coupon_view(interaction.user))
         else:
-            await interaction.response.send_message(view=view, ephemeral=True,
-                                                    allowed_mentions=discord.AllowedMentions.none())
+            await send_icon_view(
+                lambda view, files: interaction.response.send_message(
+                    view=view, ephemeral=True, files=files, allowed_mentions=discord.AllowedMentions.none()),
+                lambda: render_coupon_view(interaction.user))
     except discord.HTTPException as error:
         log_http_error("クーポンの画面", error)
         await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
@@ -9446,9 +9490,11 @@ async def loyalty_command(interaction: discord.Interaction):
     notes = []
     for tier in reversed(LOYALTY_TIERS):
         await ensure_loyalty_role(guild, tier, notes)
-    await interaction.channel.send(
-        view=render_loyalty_board(guild), files=loyalty_card_files(),
-        allowed_mentions=discord.AllowedMentions.none(),   # 案内の中のロールのメンションは鳴らさない
+    await send_icon_view(
+        lambda view, files: interaction.channel.send(
+            view=view, files=files,
+            allowed_mentions=discord.AllowedMentions.none()),   # 案内の中のロールのメンションは鳴らさない
+        lambda: render_loyalty_board(guild), loyalty_card_files,
     )
     return "\n".join([
         "常連・VIPの案内を出しました。", *notes,
@@ -10933,7 +10979,8 @@ async def post_board(interaction: discord.Interaction, name: app_commands.Choice
         return
     try:
         builder, files = board
-        await interaction.channel.send(view=builder(interaction.guild.id), files=files() if files else [])
+        await send_icon_view(lambda view, attached: interaction.channel.send(view=view, files=attached),
+                             lambda: builder(interaction.guild.id), files)
     except discord.HTTPException as error:
         log_http_error(f"/貼る {name.value} の送信", error)
         await _reply(interaction, "貼れませんでした。ログを確認してください。")
