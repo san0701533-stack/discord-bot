@@ -174,6 +174,7 @@ function cleanFp(fp) {
 //   1. お客様が Discord の「マイページ」→ Bot が出した専用リンク（/bsre?t=...。15分で切れる）を開く
 //   2. ここが印を確かめて、そのブラウザに「だれか」をおぼえさせる（クッキー。30日）。アドレスから印を消して /bsre に移す
 //   3. ページ（bsre.html）が /bsre/api/me などに聞く → ここが Bot に聞く（Bot が /api/bsre/jobs を見に来る）→ 答えをページに返す
+// ページでできるのは、期限・コードの状態を見ることと、延長の申し込みだけ。コードの有効化は Discord だけでする（ここには入口を作らない）。
 // 認証（/verify）とは、印も、Bot とのやり取りの入口も別にしてある（片方だけ新しくしても、もう片方はこわれない）。
 // お客様の期限などは、ここには置かない（聞かれるたびに Bot が REGeared で調べる）。
 // おぼえている長さ（見られる期限）は、ページを開くたびに Bot がのばす（使い続けている人は切れない。下の takeSession）。
@@ -346,17 +347,13 @@ async function bsreRoute(req, res, url) {
       if (r.session) res.setHeader('Set-Cookie', bsreCookie({ userId: who.userId, ...r.session }));    // 見られる期限がのびた
       return json(res, r.code, r.data);
     }
-    if (req.method === 'POST' && (p === '/bsre/api/activate' || p === '/bsre/api/extend')) {
+    // ここから送れるのは、延長の申し込みだけ。コードの有効化は、Discord の「bsreコード」のチャンネルだけでする
+    // （有効化する所は1つにする。リンクを人に渡されても、その人はコードを送れない）
+    if (req.method === 'POST' && p === '/bsre/api/extend') {
       const data = await readBody(req);
-      let r;
-      if (p === '/bsre/api/activate') {
-        if (limited('act:' + who.userId, 6)) return json(res, 429, { status: 'busy' });
-        r = await bsreAsk(who, 'activate', { code: String(data.code || '').trim().slice(0, 400) });
-      } else {
-        if (limited('ext:' + who.userId, 5)) return json(res, 429, { status: 'busy' });
-        r = await bsreAsk(who, 'extend', { guide: data.guide === true, url: String(data.url || '').trim().slice(0, 300) });
-      }
-      bsreCache.delete(who.userId);     // 期限・コードが変わったかもしれないので、次は Bot に聞き直す
+      if (limited('ext:' + who.userId, 5)) return json(res, 429, { status: 'busy' });
+      const r = await bsreAsk(who, 'extend', { guide: data.guide === true, url: String(data.url || '').trim().slice(0, 300) });
+      bsreCache.delete(who.userId);     // 申し込みの状態が変わったかもしれないので、次は Bot に聞き直す
       return json(res, r.code, r.data);
     }
   }

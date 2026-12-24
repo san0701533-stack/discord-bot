@@ -3794,7 +3794,7 @@ def render_recode_panel():
             "-# 使えるのは、RSGY で bsre 本体を買った方の、期限が切れていない bsre だけです\n"
             "-# 使えるiPhoneは1台です。別のiPhoneのコードを送ると、前のiPhoneでは使えなくなります\n"
             "-# コードはアプリを開き直すと変わることがあります。コピーしたら、すぐに送ってください\n"
-            + ("-# **マイページ** を押すと、Web のページで、今の期限とコードの状態を見られます（コードを送る・延長の申し込みもできます）\n"
+            + ("-# **マイページ** を押すと、Web のページで、今の期限とコードの状態を見られます（延長の申し込みもできます）\n"
                if VERIFY_SITE_URL else "")
             + "-# 返事はあなたにしか見えません"
         ),
@@ -3883,7 +3883,8 @@ async def on_recode_interaction(interaction):
 
 async def recode_activate(user_id, code, place):
     """送られたコードで、その人の bsre（こちらで買った・期限内のもの）を、その端末で使えるようにする。
-    「bsreコード」のチャンネルと、マイページの両方から呼ぶ（place は、ログとりなへの知らせに出す場所の名前）。
+    「bsreコード」のチャンネルから呼ぶ（place は、ログとりなへの知らせに出す場所の名前）。
+    コードの有効化は Discord だけでする（りなの決め：有効化する所を1つにする）。Web のマイページからは呼ばない。
     (答え, 続き) を返す。答えは {"status": …}：
       ok（"device"・"until"）／none（買った記録がない）／expired（期限切れ）／not_found（そのコードが見つからない）
       ／failed（REGeared の不調）
@@ -3923,7 +3924,8 @@ async def recode_done(user_id, code, device, result, current, product_id):
 RECODE_TEXT = {
     "none": "RSGY で bsre 本体を買った記録が見つかりませんでした。\n"
             "-# 買ったはずのときや、別の Discord のアカウントで買ったときは、チケットを開いてお知らせください",
-    "expired": "bsre の期限が切れています。続けて使いたいときは、チケットを開いてお知らせください。",
+    "expired": "bsre の期限が切れています。続けて使いたいときは、このチャンネルの **期限を延長する** を押してください。\n"
+               "-# ボタンが見つからないときは、チケットを開いてお知らせください",
     "not_found": "そのコードが見つかりませんでした。コードが新しくなっているかもしれません。\n"
                  "bsre のアプリを開き直して、「**ログイン失敗**」の画面で **コピー** を押してから、もう一度 **コードを送る** に貼り付けてください。",
     "failed": "今、うまく使えるようにできませんでした。少し待ってから、もう一度 **コードを送る** を押してください。\n"
@@ -10915,7 +10917,8 @@ async def start_verify_site_loop():
         logger.info(f"認証のサイト（{VERIFY_SITE_URL}）を見に行きます。")
 
 
-# ---- bsre のマイページ（Web）：「bsreコード」のチャンネルの「マイページ」→ その人専用のリンク → サイトで期限・コード・延長 ----
+# ---- bsre のマイページ（Web）：「bsreコード」のチャンネルの「マイページ」→ その人専用のリンク → サイトで期限・コードの状態を見る・延長を申し込む ----
+# コードの有効化は、Web からはできない（Discord の「コードを送る」だけ。りなの決め）
 # ページは認証と同じサイト（verify_site/server.js の /bsre。中身は verify_site/bsre.html ＝ tools/bsre_site で作る）。
 # Bot がサイトに問い合わせを取りに行く（/api/bsre/jobs）ので、Bot に外から入る入口はいらない。
 # だれが開いたかは、リンクの印で分かる（bsre_page.py）。期限などは、聞かれるたびに REGeared で調べる（サイトには置かない）。
@@ -10934,9 +10937,10 @@ async def handle_page_link(interaction):
     view = _view([_button("マイページを開く", url=f"{VERIFY_SITE_URL}/bsre?t={token}", emoji="🌌")])
     try:
         await interaction.response.send_message(
-            "🌌 **あなた専用のマイページです**\n今の期限と、コードが有効化済みかを見られます。コードの有効化・延長の申し込みもできます。\n"
+            "🌌 **あなた専用のマイページです**\n今の期限と、コードが有効化済みかを見られます。延長の申し込みもできます。\n"
+            "-# コードを送るのは、このチャンネルの **コードを送る** からです\n"
             "-# 下のボタンは15分で使えなくなります。使えなくなったら、もう一度 **マイページ** を押してください\n"
-            "-# このボタンのリンクは、ほかの人に渡さないでください（開いた人が、あなたの bsre を操作できてしまいます）",
+            "-# このボタンのリンクは、ほかの人に渡さないでください（開いた人に、あなたの期限などが見えてしまいます）",
             view=view, ephemeral=True)
     except discord.HTTPException as error:
         log_http_error("マイページのリンク", error)
@@ -11008,7 +11012,7 @@ async def bsre_page_status(user_id):
 
 async def bsre_site_job(job):
     """サイトから届いた問い合わせ1件に答える。(ページに返す答え, 答えたあとでする続き か None) を返す。
-    kind：me（今の状態）／activate（コードを送る）／extend（延長を申し込む）。
+    kind：me（今の状態）／extend（延長を申し込む）。コードの有効化は受け付けない（Discord の「コードを送る」だけ）。
     だれの問い合わせでも、はじめに答えることがある：login（リンクが切れている）／closed（もう使えない人。_page_allowed）。"""
     user_id = bsre_page.job_user(BSRE_PAGE_KEY, job)
     if user_id is None:             # Bot がリンクを出した人ではない・期限が切れている
@@ -11024,11 +11028,6 @@ async def bsre_site_job(job):
             if session:
                 answer["session"] = session
             return answer, None
-        if kind == "activate":
-            code = parse_activation_code(str(job.get("code") or "")[:400])
-            if not ACTIVATION_CODE_RE.match(code):
-                return {"status": "bad_code"}, None
-            return await recode_activate(user_id, code, "マイページ")
         if kind == "extend":
             return await extend_apply(user_id, job.get("guide") is True, str(job.get("url") or "")[:300], "マイページ"), None
     except regear_api.RegearError as error:

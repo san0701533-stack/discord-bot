@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <!--sample-->
 <title>RSGY bsre サイト 見本</title>
-<meta name="claude:search" content="RSGY の bsre のお客様用サイトの見本です。開くと真っ黒な画面に RSGY の文字が左右からつながり、そのあと、金色に光るガスの円盤を斜めにまとったブラックホールが静かに浮かび上がります。最初の画面はブラックホールと、その後ろの BS と RE の文字だけで、文字はブラックホールの重力で、ブラックホールを囲むように曲がって見えます。下のバーから 期限・機能・設定・リセラー を選べます。期限のページでは、残りの日数・期限の日にち・コードが有効化済みかを見られて、コードを有効化する画面と、期限を延ばす（延長を申し込む）画面まで開けます。出ている日にち・機種は見本の数字で、送っても何も起きません。機能のページには、bsre の機能の一覧（名前と日本語の説明）が種類ごとに並んでいて、上のバーで種類をしぼれます。設定・リセラーの中身はまだ入っていません。">
+<meta name="claude:search" content="RSGY の bsre のお客様用サイトの見本です。開くと真っ黒な画面に RSGY の文字が左右からつながり、そのあと、金色に光るガスの円盤を斜めにまとったブラックホールが静かに浮かび上がります。最初の画面はブラックホールと、その後ろの BS と RE の文字だけで、文字はブラックホールの重力で、ブラックホールを囲むように曲がって見えます。下のバーから 期限・機能・設定・リセラー を選べます。期限のページでは、残りの日数・期限の日にち・コードが有効化済みかを見られて、期限を延ばす（延長を申し込む）画面まで開けます。コードの有効化は Discord でする形なので、このページにはありません。出ている日にち・機種は見本の数字で、送っても何も起きません。機能のページには、bsre の機能の一覧（名前と日本語の説明）が種類ごとに並んでいて、上のバーで種類をしぼれます。設定・リセラーの中身はまだ入っていません。">
 <!--/sample-->
 <!--live-->
 <title>RSGY bsre</title>
@@ -164,7 +164,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .memo{margin-top:18px;padding:12px 14px;border:1px dashed #44464b;border-radius:2px;font-size:12.5px;line-height:1.75;color:#a4a7ad;font-weight:400;background:rgba(0,0,0,.4)}
 .memo b{color:#cfd0d3;font-weight:500}
 
-/* ───────── 期限のページ：コードを送る・延長を申し込む ───────── */
+/* ───────── 期限のページ：延長を申し込む ───────── */
 .pane[hidden]{display:none}
 .pane.swap{animation:up .5s var(--out) both}
 .pane.swap .up{animation-duration:.5s;animation-delay:calc(var(--i,0)*40ms)}   /* 入力の画面から戻ったときは、待たせずに出す */
@@ -180,10 +180,6 @@ button{font:inherit;color:inherit;cursor:pointer}
 ul.fine li{position:relative;padding-left:1em}
 ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;height:3px;border-radius:50%;background:#74777d}
 .ft{padding:18px 0 4px;font-size:17px;font-weight:500;letter-spacing:.12em}
-.steps{list-style:none;counter-reset:st;margin-top:6px}
-.steps li{counter-increment:st;position:relative;padding:11px 0 11px 2.5em;border-bottom:1px solid var(--hair);font-size:14.5px;line-height:1.7;color:#cfd0d3;font-weight:400}
-.steps li::before{content:counter(st,decimal-leading-zero);position:absolute;left:0;top:14px;font-family:var(--latin);font-size:11px;letter-spacing:.14em;color:#d8bb8e}
-.steps b{color:#fff;font-weight:500}
 .field{display:block;width:100%;margin-top:14px;padding:13px 14px;border:1px solid #3d3f44;border-radius:2px;background:rgba(0,0,0,.5);color:var(--ink);font:400 16px/1.55 var(--jp);outline:0;-webkit-appearance:none;appearance:none;resize:none}
 .field::placeholder{color:#6d7076}
 .field:focus{border-color:#b4b6bb}
@@ -273,12 +269,14 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
           <div class="rw up" style="--i:2"><dt>コード</dt><dd id="k-code"></dd></div>
         </dl>
         <div class="acts up" style="--i:3">
-          <button class="b main" type="button" id="k-go-code">コードを有効化する</button>
           <button class="b" type="button" id="k-go-ext">期限を延ばす</button>
         </div>
         <p class="msg up" style="--i:4" id="k-note" role="status"></p>
+        <ul class="fine up" style="--i:5" id="k-hint">
+          <li>コードを有効化するときは、Discord の「bsreコード」のチャンネルで <b>コードを送る</b> を押してください</li>
+        </ul>
 <!--sample-->
-        <div class="memo up" style="--i:5"><b>見本用のメモ</b><br>日にち・機種は見本の数字です。本番では、お客様ごとの期限とコードの状態が出ます。ボタンを押すと、入力の画面まで見られます（見本なので、送っても何も起きません）。</div>
+        <div class="memo up" style="--i:6"><b>見本用のメモ</b><br>日にち・機種は見本の数字です。本番では、お客様ごとの期限とコードの状態が出ます。<b>期限を延ばす</b> を押すと、入力の画面まで見られます（見本なので、送っても何も起きません）。</div>
 <!--/sample-->
       </div>
 
@@ -288,27 +286,6 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
         <p class="fine" id="k-stop-s"></p>
         <div class="acts"><button class="b" type="button" id="k-reload">もう一度読み込む</button></div>
       </div>
-
-      <!-- コードを有効化する -->
-      <form class="pane" id="f-code" hidden novalidate>
-        <h3 class="ft">コードを有効化する</h3>
-        <ol class="steps">
-          <li>bsre のアプリを開きます</li>
-          <li>「<b>ログイン失敗</b>」と出たら、右の <b>コピー</b> を押します</li>
-          <li>下の四角を長押しして <b>ペースト</b> を押します</li>
-          <li><b>送る</b> を押します</li>
-        </ol>
-        <textarea class="field" id="c-code" rows="3" maxlength="400" placeholder="ここを長押しして「ペースト」を押します" aria-label="アプリの「コピー」で写したもの" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
-        <p class="msg" id="c-msg" role="status"></p>
-        <div class="acts">
-          <button class="b main" type="submit">送る</button>
-          <button class="b" type="button" data-cancel>やめる</button>
-        </div>
-        <ul class="fine">
-          <li>使える端末は1台です。別の端末のコードを送ると、前の端末では使えなくなります</li>
-          <li>コードは、アプリを開き直すと変わることがあります。コピーしたら、すぐに送ってください</li>
-        </ul>
-      </form>
 
       <!-- 期限を延ばす -->
       <form class="pane" id="f-ext" hidden novalidate>

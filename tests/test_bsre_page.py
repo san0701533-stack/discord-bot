@@ -330,7 +330,7 @@ class SiteTests(unittest.TestCase):
         for value in (token, "x.y", ""):       # リンクの印そのものは、クッキーとしては使えない
             status, _, raw = self.get("/bsre/api/me", {"Cookie": f"__Host-bsre_s={value}"})
             self.assertEqual((status, json.loads(raw)), (401, {"status": "login"}))
-        status, _, _ = self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, {"X-Bsre": "1"})
+        status, _, _ = self.call("POST", "/bsre/api/extend", {"url": "https://pay.paypay.ne.jp/abc"}, {"X-Bsre": "1"})
         self.assertEqual(status, 401)
 
     def test_me_goes_to_the_bot_with_a_proof_only_the_bot_can_check(self):
@@ -366,7 +366,7 @@ class SiteTests(unittest.TestCase):
         self.assertNotIn("Set-Cookie", self.get("/bsre/api/me", {"Cookie": first})[1])
         # 新しいクッキーで聞くと、Bot には新しい期限と印が届く
         seen, thread = self.bot_answers(lambda job: {"status": "ok"})
-        self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, {"Cookie": cookie.split(";")[0], "X-Bsre": "1"})
+        self.call("POST", "/bsre/api/extend", {"url": "https://pay.paypay.ne.jp/abc"}, {"Cookie": cookie.split(";")[0], "X-Bsre": "1"})
         thread.join(5)
         self.assertEqual((seen[0]["exp"], bsre_page.job_user(BOT_KEY, seen[0])), (new_exp, user))
 
@@ -380,36 +380,48 @@ class SiteTests(unittest.TestCase):
             thread.join(5)
             self.assertEqual((status, json.loads(raw)), (200, {"status": "busy"}), n)
             self.assertNotIn("Set-Cookie", headers, n)
-        # コード・延長の答えに付いていても、使わない（期限をのばすのは「今の状態」を聞いたときだけ）
+        # 延長の答えに付いていても、使わない（期限をのばすのは「今の状態」を聞いたときだけ）
         new_exp = int(time.time()) + 1000
         _, thread = self.bot_answers(lambda job: {"status": "ok", "session": {"exp": new_exp, "proof": bsre_page.proof(BOT_KEY, user, new_exp)}})
-        status, headers, raw = self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, {**cookie, "X-Bsre": "1"})
+        status, headers, raw = self.call("POST", "/bsre/api/extend", {"url": "https://pay.paypay.ne.jp/abc"}, {**cookie, "X-Bsre": "1"})
         thread.join(5)
         self.assertEqual((status, json.loads(raw)), (200, {"status": "ok"}))
         self.assertNotIn("Set-Cookie", headers)
 
     def test_only_our_page_may_call(self):
         cookie = self.cookie(USER + 8)
-        self.assertEqual(self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, cookie)[0], 403)        # 目印のヘッダーなし
+        self.assertEqual(self.call("POST", "/bsre/api/extend", {"url": "https://pay.paypay.ne.jp/abc"}, cookie)[0], 403)        # 目印のヘッダーなし
         for site in ("cross-site", "same-site", "none"):       # ほかのサイト・同じ会社の別のサイトから
-            self.assertEqual(self.call("POST", "/bsre/api/activate", {"code": "ABCD"}, {**cookie, "X-Bsre": "1", "Sec-Fetch-Site": site})[0], 403)
+            self.assertEqual(self.call("POST", "/bsre/api/extend", {"url": "https://pay.paypay.ne.jp/abc"}, {**cookie, "X-Bsre": "1", "Sec-Fetch-Site": site})[0], 403)
             self.assertEqual(self.get("/bsre/api/me", {**cookie, "Sec-Fetch-Site": site})[0], 403)
 
-    def test_activate_and_extend_reach_the_bot(self):
+    def test_extend_reaches_the_bot(self):
         cookie = {**self.cookie(USER + 9), "X-Bsre": "1", "Sec-Fetch-Site": "same-origin"}
-        seen, thread = self.bot_answers(lambda job: {"status": "ok", "device": "iPhone 17"})
-        status, _, raw = self.call("POST", "/bsre/api/activate", {"code": "  https://t.me/x?start=YWN0OkFCQ0Q  "}, cookie)
-        thread.join(5)
-        self.assertEqual((status, json.loads(raw)), (200, {"status": "ok", "device": "iPhone 17"}))
-        self.assertEqual((seen[0]["kind"], seen[0]["code"]), ("activate", "https://t.me/x?start=YWN0OkFCQ0Q"))
-        self.assertEqual(bsre_page.job_user(BOT_KEY, seen[0]), USER + 9)
-
         seen, thread = self.bot_answers(lambda job: {"status": "ok", "amount": 13000})
-        status, _, raw = self.call("POST", "/bsre/api/extend", {"guide": True, "url": "https://pay.paypay.ne.jp/abc", "amount": 1}, cookie)
+        status, _, raw = self.call("POST", "/bsre/api/extend", {"guide": True, "url": "  https://pay.paypay.ne.jp/abc  ", "amount": 1}, cookie)
         thread.join(5)
         self.assertEqual((status, json.loads(raw)), (200, {"status": "ok", "amount": 13000}))
         self.assertEqual((seen[0]["kind"], seen[0]["guide"], seen[0]["url"]), ("extend", True, "https://pay.paypay.ne.jp/abc"))
+        self.assertEqual(bsre_page.job_user(BOT_KEY, seen[0]), USER + 9)
         self.assertNotIn("amount", seen[0])          # 金額は Bot が決める（ページからは受け取らない）
+
+    def test_code_cannot_be_sent_from_the_web(self):
+        # コードの有効化は Discord だけ（りなの決め）。マイページを開ける人でも、サイトからはコードを送れない
+        cookie = {**self.cookie(USER + 13), "X-Bsre": "1", "Sec-Fetch-Site": "same-origin"}
+        for path in ("/bsre/api/activate", "/bsre/api/activate/", "/bsre/api/code", "/bsre/api/recode"):
+            for body in ({"code": "ABCD"}, {"code": "https://t.me/x?start=YWN0OkFCQ0Q"}):
+                self.assertEqual(self.call("POST", path, body, cookie)[0], 404, path)
+        # 延長の入口にコードを混ぜても、Bot には延長の申し込みとしてだけ届く（コードは渡さない）
+        seen, thread = self.bot_answers(lambda job: {"status": "bad_url"})
+        self.call("POST", "/bsre/api/extend", {"url": "x", "code": "ABCD", "kind": "activate"}, cookie)
+        thread.join(5)
+        self.assertEqual([job["kind"] for job in seen], ["extend"])      # 上の404の分は、Bot に1件も届いていない
+        self.assertNotIn("code", seen[0])
+        # ページにも、コードを送る所はない
+        html = self.get("/bsre")[2].decode()
+        for word in ("/bsre/api/activate", "'activate'", "c-code", "f-code", "k-go-code", "<textarea"):
+            self.assertNotIn(word, html)
+        self.assertIn("コードを送る", html)             # Discord の「コードを送る」への案内はある
 
     def test_broken_answer_from_the_bot_becomes_an_error(self):
         cookie = {**self.cookie(USER + 10), "X-Bsre": "1"}

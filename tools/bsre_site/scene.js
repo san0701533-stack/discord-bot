@@ -578,7 +578,7 @@ function toHome() {                                  // 途中で飛ばしても
   playing = false; frozen = null;
   body.classList.add('lift', 'home');
   route();
-  document.dispatchEvent(new Event('rsgy-home'));    // 最初の演出が終わった（下の「期限・コード・延長」が使う）
+  document.dispatchEvent(new Event('rsgy-home'));    // 最初の演出が終わった（下の「期限・コードの状態・延長」が使う）
 }
 function play() {
   token++; cur = null;

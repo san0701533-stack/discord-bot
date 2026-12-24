@@ -1,5 +1,6 @@
 
-// ═════════ 期限・コード・延長 ═════════
+// ═════════ 期限・コードの状態・延長 ═════════
+// コードの有効化は、ここからはできない（Discord の「bsreコード」のチャンネルの「コードを送る」だけ）。ここでは、有効化済みかを見せるだけ
 // 本番（LIVE）：このサイトの /bsre/api/… に聞く。サイトが Bot に聞いて、Bot が調べた本物の期限・コードが返る。
 //   だれが開いたかは、Discord の「マイページ」から開いたときにブラウザがおぼえた印（クッキー）で分かる。ここでは何も送らなくてよい。
 // 見本：決まった見本の数字を出す。送っても何も起きない。
@@ -44,14 +45,6 @@ const RENEWAL = {
 const TICKET = 'サーバーでチケットを開いて「bsre 延長」とお知らせください。';
 const SEND_MSG = {busy: '少し時間をおいてから、もう一度お試しください。', sample: '見本なので、ここではまだ動きません。'};
 const SEND_OTHER = '今、送れませんでした。少し待ってから、もう一度お試しください。';
-const CODE_MSG = {
-  bad_code: 'うまく読み取れませんでした。bsre のアプリの「ログイン失敗」の画面で「コピー」を押してから、そのまま貼り付けてください。',
-  not_found: 'そのコードが見つかりませんでした。コードが新しくなっているかもしれません。bsre のアプリを開き直して、「ログイン失敗」の画面で「コピー」を押してから、もう一度貼り付けてください。',
-  expired: 'bsre の期限が切れています。続けて使いたいときは、「期限を延ばす」から延長してください。',
-  none: 'RSGY で bsre 本体を買った記録が見つかりませんでした。買ったはずのときは、サーバーでチケットを開いてお知らせください。',
-  failed: '今、うまく使えるようにできませんでした。少し待ってから、もう一度お試しください。何回やってもだめなときは、サーバーでチケットを開いてお知らせください。',
-  slow: '時間がかかっています。少し待ってから、bsre のアプリを開き直してみてください。まだ「ログイン失敗」と出るときは、もう一度コードを送ってください。',
-};
 const EXT_MSG = {
   bad_url: 'PayPay受け取りリンクの形が違うようです。https://pay.paypay.ne.jp/... のリンクを、そのまま貼り付けてください。',
   none: 'こちらで買った bsre が見つかりませんでした。' + TICKET,
@@ -62,7 +55,7 @@ const EXT_MSG = {
   slow: '時間がかかっています。少し待ってから、このページを開き直してください。申し込みができていれば、「もう受け付けています」と出ます。',
 };
 
-const PANES = ['k-main', 'k-stop', 'f-code', 'f-ext'];
+const PANES = ['k-main', 'k-stop', 'f-ext'];
 let me = null, meAt = 0, asking = false, sending = false, shown = 'k-main', note = null;   // note＝期限の下に出す一言（[文, 種類]）
 function pane(id, again) {                           // 期限のページの中で、出すものを切りかえる
   shown = id;
@@ -72,7 +65,7 @@ function pane(id, again) {                           // 期限のページの中
 // 残りの時間は、Bot の時計で数える（スマホの時計がずれていても、合うように）
 const leftNow = d => d.until - (d.now ? d.now + (Date.now() - meAt) / 1000 : Date.now() / 1000);
 function paint() {
-  const d = me, inForm = shown === 'f-code' || shown === 'f-ext';
+  const d = me, inForm = shown === 'f-ext';
   $('user').textContent = d && d.name ? d.name + ' さん' : '';
   if (d && d.status !== 'ok') {
     const [big, small, retry] = d.status === 'login' && navigator.cookieEnabled === false ? STOP_COOKIE : STOP[d.status] || STOP_OTHER;
@@ -81,10 +74,10 @@ function paint() {
     return;
   }
   if (shown === 'k-stop') pane('k-main', true);
-  const code = $('k-go-code'), ext = $('k-go-ext');
+  const ext = $('k-go-ext'), hint = $('k-hint');
   if (!d) {                                          // 読み込んでいるあいだ
     for (const id of ['k-left', 'k-until', 'k-code']) put(id, mk('span', 'dim', '—'));
-    code.hidden = ext.hidden = false; code.disabled = ext.disabled = true; ext.classList.remove('main');
+    ext.hidden = hint.hidden = false; ext.disabled = true; ext.classList.remove('main');
     return say('k-note', '読み込んでいます');
   }
   if (d.period === 'end') {
@@ -98,10 +91,10 @@ function paint() {
     if (d.activated) put('k-code', mk('i', 'dot'), '有効化済み', ...(d.device ? [mk('small', '', d.device)] : []));
     else put('k-code', mk('i', 'dot off'), 'まだ有効化していません');
   }
-  code.disabled = ext.disabled = false;
-  code.hidden = d.period === 'end';                  // 期限が切れているあいだは、コードを送っても使えない
+  ext.disabled = false;
   ext.hidden = d.period === 'forever' || !!d.renewal;
-  ext.classList.toggle('main', code.hidden);
+  hint.hidden = d.period === 'end';                  // 期限が切れているあいだは、コードを送っても使えないので、案内しない
+  ext.classList.toggle('main', d.period === 'end' || d.period === 'soon');     // 期限が近い・切れているときだけ、目立たせる
   if (note) say('k-note', note[0], note[1]); else say('k-note', RENEWAL[d.renewal] || '');
 }
 async function load(force) {
@@ -129,20 +122,6 @@ async function send(form, path, data) {
 }
 const back = () => { pane('k-main', true); paint(); };
 
-// ---- コードを有効化する ----
-$('k-go-code').addEventListener('click', () => { $('c-code').value = ''; say('c-msg'); pane('f-code', true); });
-$('f-code').addEventListener('submit', async e => {
-  e.preventDefault();
-  const code = $('c-code').value.trim();
-  if (!code) return say('c-msg', 'bsre のアプリの「ログイン失敗」の画面で「コピー」を押してから、上の四角に貼り付けてください。', 'warn');
-  say('c-msg');
-  const r = await send(e.currentTarget, 'activate', {code});
-  if (!r) return;
-  if (r.status !== 'ok') return say('c-msg', CODE_MSG[r.status] || SEND_MSG[r.status] || SEND_OTHER, r.status === 'sample' ? '' : 'warn');
-  note = ['bsre が使えるようになりました' + (r.device ? `（${r.device}）` : '') + '。bsre のアプリを一度閉じて、開き直してください。', 'good'];
-  back(); load(true);
-});
-
 // ---- 期限を延ばす ----
 const withGuide = () => $('f-ext').querySelector('input[name=plan]:checked').value === '1';
 function fillExt() {
@@ -150,7 +129,7 @@ function fillExt() {
   if (!d || d.status !== 'ok') return;
   $('e-lead').textContent = `延長できるのは ${d.term} ${yen(d.price)} です。お支払いは PayPay です。`;
   const lines = d.period === 'end' ? [d.until ? `今の期限：${dayTime(d.until)} に切れています` : '今の期限：もう切れています',
-                                       '期限が切れているので、延長したあと、bsre のアプリに出るコードをもう一度送ってもらいます']
+                                       '期限が切れているので、延長したあと、bsre のアプリに出るコードを、Discord の「bsreコード」のチャンネルからもう一度送ってもらいます']
     : d.period === 'frozen' ? ['今の期限：止まっています（コードを有効化すると、進み始めます）']
     : [`今の期限：${dayTime(d.until)} まで`, `延長すると、今の期限から ${d.term} 延びます。コードは、送り直さなくて大丈夫です`];
   if (d.name) lines.unshift(`延長するのは、${d.name} さんの bsre です`);     // だれの分を払うのかを、送る前に見せる
@@ -182,7 +161,8 @@ addEventListener('hashchange', () => {
   if (location.hash === '#kigen') return load();     // 開くたびに、古くなっていれば聞き直す
   setTimeout(() => { if (location.hash !== '#kigen' && !sending) { note = null; if (shown !== 'k-stop') pane('k-main'); paint(); } }, 450);   // 閉じたら、はじめの形に戻しておく
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#kigen') load(); });
+// ほかのアプリから戻ってきたとき：Discord でコードを送ってきたあとかもしれないので、10秒より古ければ聞き直す
+document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#kigen') load(Date.now() - meAt > 10000); });
 document.addEventListener('rsgy-home', showLogin);
 
 // ═════════ 機能のページ：種類でしぼる ═════════
