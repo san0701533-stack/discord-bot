@@ -6,10 +6,13 @@
 元になるファイル（このフォルダ）：
   page.html     … 外側（見た目と、各ページの文）
   scene.js      … ブラックホールの絵・最初の演出・ページの切りかえ
-  app.js        … 期限・コード・延長（本番ではサイトに聞く。見本では見本の数字）と、機能のページの「種類でしぼる」
+  app.js        … 期限・コード・延長・設定（本番ではサイトに聞く。見本では見本の数字）と、機能のページの「種類でしぼる」
   features.json … 機能のページに出す、機能の一覧（名前・種類・説明）
 page.html の <!--sample-->〜<!--/sample--> は見本だけ、<!--live-->〜<!--/live--> は本番だけに入る。
 <!--FEATURES--> の所に、features.json から作った機能の一覧が入る（見本・本番のどちらにも同じものが入る）。
+設定のページ：売っている設定（名前・値段・一言）と、買った人の表は、本番では Bot の答えで来る（ページには入れない）。
+見本には、bsre_settings.sample_state()（売っているものは本物、表の値は「見本」）を入れる。
+本物の表の値は、このリポジトリにはない（オーナーが Discord から Bot に入れる）。見本にも本番にも入れない。
 見た目を直すときは、見本を作ってブラウザで確かめてから、本番用を作り直す。
 """
 import html as html_lib
@@ -19,7 +22,10 @@ import re
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-LIVE_OUT = HERE.parent.parent / "verify_site" / "bsre.html"
+ROOT = HERE.parent.parent
+LIVE_OUT = ROOT / "verify_site" / "bsre.html"
+sys.path.insert(0, str(ROOT))
+import bsre_settings  # noqa: E402  （リポジトリのいちばん上にあるので、上の1行のあとで読む）
 
 
 MEDIA_TAGS = {"VIDEO", "PICTURE"}     # 元のページに動画・写真が付いている印。こちらのページには動画・写真がないので出さない
@@ -86,13 +92,28 @@ def build(live):
     page, kept = re.subn(rf"<!--/?{keep}-->\n", "", page)
     assert dropped and kept and "<!--live" not in page and "<!--sample" not in page and "<!--/" not in page
     assert script.count("/*LIVE*/false") == 1 and "</script>" not in script and page.count("/*SCENE*/") == 1
+    assert script.count("/*CONFIGS*/null") == 1
     script = script.replace("/*LIVE*/false", "true" if live else "false")
+    # 見本にだけ、設定の見本を入れる（「<」は、<script> の中でタグに見えないように書きかえる）。本番用には何も入れない
+    sample = json.dumps(bsre_settings.sample_state(), ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    script = script.replace("/*CONFIGS*/null", "null" if live else sample)
     # サイト（server.js）は、<script>〜</script> の中身だけを動かしてよい命令として決める。<script> は1つだけにしておく
     html = page.replace("/*SCENE*/", script)
     assert html.count("<script>") == 1 and html.count("<script") == 1
     if live:
         assert "見本" not in page and "サンプル" not in page, "本番用のページに、見本の文が残っています"
+    if live:
+        assert '"groups":' not in html and '"rows":' not in html, "本番用のページに、設定の表が入っています"
+    else:
+        strange = sample_values() - {"見本"}
+        assert not strange, f"見本のページの設定の表に、見本でない値が入っています：{sorted(strange)}"
     return html
+
+
+def sample_values():
+    """見本のページに入れる設定の表の、値（スイッチでないもの）。「見本」だけのはず（本物の値を、まちがえて入れないように見る）。"""
+    return {row[1] for table in bsre_settings.sample_state()["content"].values()
+            for group in table["groups"] for row in group["rows"] if not isinstance(row[1], bool)}
 
 
 def main(argv):

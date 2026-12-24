@@ -32,6 +32,7 @@ import invite_campaign
 import alt_guard
 import verify_web
 import bsre_page
+import bsre_settings
 import regear_api
 
 
@@ -3794,7 +3795,7 @@ def render_recode_panel():
             "-# 使えるのは、RSGY で bsre 本体を買った方の、期限が切れていない bsre だけです\n"
             "-# 使えるiPhoneは1台です。別のiPhoneのコードを送ると、前のiPhoneでは使えなくなります\n"
             "-# コードはアプリを開き直すと変わることがあります。コピーしたら、すぐに送ってください\n"
-            + ("-# **マイページ** を押すと、Web のページで、今の期限とコードの状態を見られます（延長の申し込みもできます）\n"
+            + ("-# **マイページ** を押すと、Web のページで、今の期限とコードの状態を見られます（延長の申し込み・設定の購入もできます）\n"
                if VERIFY_SITE_URL else "")
             + "-# 返事はあなたにしか見えません"
         ),
@@ -4064,6 +4065,9 @@ def bsre_overview(user_id, product, *, private=False, now=None):
         udids = list(dict.fromkeys(e["state"]["meta"].get("udid") for e in orders if e["state"]["meta"].get("udid")))
         if udids:
             lines.append("UDID：" + "、".join(f"`{u}`" for u in udids[:3]))
+    bought = _config_names(device_log.paid_configs(user_id))
+    if bought:
+        lines += ["## 🎛️ 設定", f"買った設定：{bought}"]
     if private:
         lines += ["## 🌐 サーバーの認証をしたとき", member_info_text(user_id)]
     names = [BSRE_PERIOD[period][0], BSRE_CODE[activated][0]] + ([BSRE_WARN_TAG[0]] if warnings else [])
@@ -4786,6 +4790,331 @@ async def on_extend_interaction(interaction):
         await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
     except Exception as error:
         log_unexpected_error("bsre の延長", error)
+        await _ephemeral(interaction, "エラーが発生しました。もう一度お試しください。")
+
+
+# ---- bsre の設定（本体とは別に売る、bsre のメニューの値の組み合わせ。売るものは bsre_settings.py）----
+# お客様：マイページ（Web）の「設定」のページで、買う設定を選んで PayPay受け取りリンクを送る（Discord には入口を作らない）
+# りな（DM）：受け取りました（bset:ok）＝入金確認。その時から、お客様はマイページで設定の中身を見られる
+#             保留（bset:hold）・取り消す（bset:no）
+# 記録は device_log の configs（番号ごと）。「買った」（paid）の記録が、中身を見られる印。売上は、チートの売上に入れる
+# 中身（表）は、リポジトリには置かない（GitHub は公開なので）。りなが /メンバー やること:設定の中身 で入れる（下の cset:）。
+# 記録は device_log の config_sets。中身が入っていない設定は、売らない（「準備中です」）
+CONFIG_STAFF_PREFIX = "bset:"           # りなのDMの、設定のボタン
+CONFIG_SETS_PREFIX = "cset:"            # りなが中身を入れる画面のボタン・フォーム
+
+
+def config_sets():
+    """今入っている設定の中身（{中身の名前: 表}）。こわれた記録は出さない。"""
+    return {key: table for key, table in device_log.config_sets().items() if bsre_settings.valid(table)}
+
+
+def config_state(user_id):
+    """マイページに返す、このお客様の設定の状態（売るもの・買ってあるか・申し込み中か・買った分の中身）。"""
+    _, pending = device_log.open_config(user_id)
+    return bsre_settings.state(config_sets(), device_log.paid_configs(user_id), (pending or {}).get("plan"))
+
+
+_config_missing_told = set()            # 「買った人がいるのに中身がない」と、もうりなに知らせた中身（再起動まで）
+
+
+def _tell_config_missing(user_id, got):
+    """買ってある設定の中身が入っていない（消えた）ときに、りなに1回だけ知らせる。お客様のページには「準備しています」と出ている。"""
+    keys = [key for key in bsre_settings.missing(got) if key not in _config_missing_told]
+    if not keys:
+        return
+    _config_missing_told.update(keys)
+    names = "、".join(bsre_settings.SET_NAMES.get(key, key) for key in keys)
+    logger.warning("bsre の設定: 買った人がいるのに、中身が入っていません %s %s", user_id, keys)
+
+    async def tell():
+        await _dm_body_staff(
+            f"<@{PAYPAY_CHEAT_USER_ID}>\n"
+            "⚠️ **bsre の設定の中身が入っていません**\n"
+            f"<@{user_id}> がマイページを開きましたが、買ってある設定の中身（{names}）が、Bot に入っていません。\n"
+            "お客様のページには「この設定の表は、今準備しています」と出ています。\n"
+            "`/メンバー やること:設定の中身` で、中身を入れてください（入れると、すぐお客様のページに出ます）。")
+    asyncio.create_task(tell())
+
+
+def _config_names(plan_ids):
+    return "、".join(p["name"] for p in map(bsre_settings.plan, plan_ids) if p)
+
+
+def _config_owned(user_id, plan_id):
+    """このお客様が、この設定をもう見られるか（まとめて買った分に入っているときも）。"""
+    return any(p["id"] == plan_id and p["owned"] for p in config_state(user_id)["plans"])
+
+
+def _config_what_text(record):
+    return f"{record.get('name')}・¥{record['amount']:,}"
+
+
+def _config_owner_view(config_id, record):
+    """りなのDMのボタン（設定の入金を受け取ったか）。"""
+    status = record.get("status")
+    if status == "cancelled":
+        return _view([_button("取り消しました", f"{CONFIG_STAFF_PREFIX}x:{config_id}", row=0, disabled=True)])
+    if status == "paid":
+        return _view([_button("受け取り済み", f"{CONFIG_STAFF_PREFIX}x:{config_id}", style=discord.ButtonStyle.success,
+                              emoji="✅", row=0, disabled=True)])
+    return _view([
+        _button("受け取りました", f"{CONFIG_STAFF_PREFIX}ok:{config_id}", style=discord.ButtonStyle.success, emoji="✅", row=0),
+        _button("保留を通知済み" if record.get("held") else "保留", f"{CONFIG_STAFF_PREFIX}hold:{config_id}",
+                emoji="⏸️", row=0, disabled=bool(record.get("held"))),
+        _button("取り消す", f"{CONFIG_STAFF_PREFIX}no:{config_id}", emoji="🗑️", row=0),
+    ])
+
+
+async def config_apply(user_id, plan_id, url, place=None):
+    """設定の申し込みを受け付けて、PayPayリンクをりなのDMに送る。マイページ（Web）から呼ぶ
+    （place は、りなのDMに出す「どこから申し込んだか」）。値段は、ここで決める（ページからは受け取らない）。
+    {"status": …} を返す：ok（"amount"・"name"）／pending（受け取りの確認を待っている申し込みがある）／owned（もう買ってある）
+    ／bad_plan（そんな設定はない）／not_ready（まだ売っていない）／bad_url（PayPayリンクの形が違う）／dm（りなに送れなかった）"""
+    plan = bsre_settings.plan(plan_id)
+    if plan is None:
+        return {"status": "bad_plan"}
+    if not bsre_settings.ready(plan, config_sets()):
+        return {"status": "not_ready"}
+    match = PAYPAY_URL_RE.search((url or "").strip())
+    async with order_locks[f"cfguser:{user_id}"]:        # 続けて2回送られても、申し込みは1つ
+        if _config_owned(user_id, plan["id"]):
+            return {"status": "owned"}
+        if device_log.open_config(user_id)[0]:
+            return {"status": "pending"}
+        if not match:
+            return {"status": "bad_url"}
+        config_id = secrets.token_hex(4)
+        while device_log.config(config_id) is not None:     # 買った記録は消さずに残すので、同じ番号で上書きしない
+            config_id = secrets.token_hex(4)
+        record = {"user_id": user_id, "plan": plan["id"], "name": plan["name"], "amount": plan["price"],
+                  "status": "link_sent", "sent_at": time.time()}
+        device_log.save_config(config_id, record)
+        have = _config_names(device_log.paid_configs(user_id))
+        content = (
+            f"<@{PAYPAY_CHEAT_USER_ID}>\n"
+            "🎛️ **bsre の設定のPayPayリンクが届きました**\n"
+            f"内容：{plan['name']}　¥{record['amount']:,}\n"
+            f"お客様：<@{user_id}>（ID: {user_id}）\n"
+            + (f"前に買った設定：{have}\n" if have else "")
+            + f"リンク：{match.group(0)}\n"
+            + (f"-# {place}からの申し込みです\n" if place else "")
+            + "-# 受け取ったら **受け取りました**、PayPay で保留になっていたら **保留**、受け取れないままやめるときは **取り消す** を押してください\n"
+            "-# 「受け取りました」を押すと入金確認になり、お客様はマイページで設定の中身を見られるようになります（DM でも知らせます）"
+        )
+        if not await _dm_body_staff(content, _config_owner_view(config_id, record)):
+            record["status"] = "cancelled"
+            device_log.save_config(config_id, record)
+            return {"status": "dm"}
+    logger.info("bsre の設定のPayPayリンクを受付: %s %s %s", config_id, user_id, plan["id"])
+    return {"status": "ok", "amount": record["amount"], "name": plan["name"]}
+
+
+def _record_config_sale(config_id, record):
+    """設定の売上を残す。チートの売上として数える（合計・2割・週のまとめに入る）。"""
+    _load_sales_ledger()[f"cfg-{config_id}"] = {
+        "owner_id": record["user_id"], "category": "cheat", "label": f"bsre の設定（{record.get('name')}）",
+        "amount": record["amount"], "base": record["amount"],
+        "paid_at": record.get("paid_at"), "submitted_at": record.get("sent_at"), "test_order": False,
+    }
+    _write_sales_ledger()
+    data_store.schedule()
+
+
+def _config_page_where(user_id):
+    """お客様へのDMに書く、マイページの開き方。"""
+    recode = recode_channel(_customer_guild(user_id))
+    where = f"{recode.mention} の" if recode is not None else "サーバーの「bsreコード」のチャンネルの"
+    return f"マイページは、{where} **マイページ** を押すと開きます。"
+
+
+async def _handle_config_staff(interaction, parts):
+    if interaction.user.id not in BODY_HANDLER_IDS:
+        return await _ephemeral(interaction, "このボタンは担当の方だけが押せます。")
+    action, config_id = parts[0], (parts[1] if len(parts) > 1 else "")
+    await _ack(interaction)
+    async with order_locks[f"cfg:{config_id}"]:
+        record = device_log.config(config_id)
+        if record is None:
+            return await _ephemeral(interaction, "この設定の申し込みが見つかりませんでした。")
+        user_id, what = record["user_id"], _config_what_text(record)
+        if record.get("status") != "link_sent":
+            return await _ephemeral(interaction, "この申し込みは、もう受け取り済みか、取り消してあります。")
+        if action == "hold":
+            record["held"] = True
+            device_log.save_config(config_id, record)
+            sent = await _dm_customer(
+                user_id,
+                "⏸️ **PayPay のお支払いが「保留」になっています**\n"
+                f"送っていただいた bsre の設定（{what}）が、PayPay の中でいったん止まっていて、こちらでまだ受け取れていません。\n"
+                "**PayPay のアプリを開いて、この送金の「承認」をしてください。** 承認されると、こちらで受け取れるようになります。\n"
+                "承認できたら、このままお待ちください。受け取りを確認したら、DM でお知らせします。\n"
+                "-# やり方が分からないときは、サーバーでチケットを開いてください。この DM に返事を書いても、スタッフには届きません",
+            )
+            await _edit_panel(interaction, _config_owner_view(config_id, record))
+            return await _ephemeral(interaction, "保留にしました。" + _dm_result_text(sent))
+        if action == "no":
+            record["status"] = "cancelled"
+            device_log.save_config(config_id, record)
+            sent = await _dm_customer(
+                user_id,
+                "🗑️ **bsre の設定の申し込みを取り消しました**\n"
+                f"お支払いを受け取れなかったので、今回の申し込み（{what}）は取り消しました。お金はいただいていません。\n"
+                "もう一度申し込むときは、マイページの **設定** のページから、もう一度送ってください。\n"
+                "-# 分からないときは、サーバーでチケットを開いてください。この DM に返事を書いても、スタッフには届きません",
+            )
+            await _edit_panel(interaction, _config_owner_view(config_id, record))
+            return await _ephemeral(interaction, "取り消しました。" + _dm_result_text(sent))
+        if action == "ok":
+            twice = _config_owned(user_id, record.get("plan"))      # 前の申し込みが、もう確認されている
+            record.update({"status": "paid", "paid_at": time.time()})
+            device_log.save_config(config_id, record)
+            _record_config_sale(config_id, record)
+            logger.info("bsre の設定の入金を確認: %s %s %s", config_id, user_id, record.get("plan"))
+            await _edit_panel(interaction, _config_owner_view(config_id, record))
+            sent = await _dm_customer(
+                user_id,
+                f"✅ **bsre の設定（{what}）のお支払いを確認しました。** ありがとうございます！\n"
+                "設定の中身は、マイページの **設定** のページで見られます。\n"
+                + _config_page_where(user_id) + "\n"
+                "-# この DM に返事を書いても、スタッフには届きません",
+            )
+            await _update_bsre_post_quietly(user_id)
+            await _bsre_thread_note(user_id, f"🎛️ 設定を買いました：{what}")
+            return await _ephemeral(
+                interaction, "✅ 入金を確認しました。お客様は、マイページの「設定」で中身を見られるようになりました。\n" + _dm_result_text(sent)
+                + ("\n⚠️ このお客様は、この設定を前にも買っています。2回払っているかもしれないので、お客様に確かめてください。" if twice else ""))
+        await _ephemeral(interaction, "不明な操作です。")
+
+
+@bot.listen("on_interaction")
+async def on_config_interaction(interaction):
+    """bsre の設定：りなのDMのボタン（bset:）。お客様の側は、マイページ（Web）から来る（bsre_site_job）。"""
+    if interaction.type != discord.InteractionType.component:
+        return
+    custom_id = (interaction.data or {}).get("custom_id", "")
+    if not custom_id.startswith(CONFIG_STAFF_PREFIX):
+        return
+    try:
+        await _handle_config_staff(interaction, custom_id[len(CONFIG_STAFF_PREFIX):].split(":"))
+    except discord.HTTPException as error:
+        log_http_error("bsre の設定", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("bsre の設定", error)
+        await _ephemeral(interaction, "エラーが発生しました。もう一度お試しください。")
+
+
+# ---- りな：設定の中身を入れる（/メンバー やること:設定の中身）----
+# 今の状態と、中身ごとのボタン（cset:edit）→ フォーム（cset:m。もう入っているものは、今の中身が入っている）→ 読み取って保存。
+# 読めなかったときは、保存せずに直してほしい所を出す（「直す」＝cset:fix で、書いた文が入ったフォームをもう一度開く）
+# 返事は、どれも押した本人（りな）にだけ見える。中身は、ログにも出さない
+_config_set_drafts = {}                 # 読めなかった文（{番号: (中身の名前, 文)}。新しい20件）
+
+
+def render_config_sets_panel():
+    """りなに出す、設定の中身の状態と、入れるボタン。(文, ボタン) を返す。"""
+    sets = config_sets()
+    lines = ["🎛️ **bsre の設定の中身**",
+             "買った人のマイページに出る表です。GitHub に置くとだれでも見られるので、ここで入れます。"]
+    for key, name in bsre_settings.SET_NAMES.items():
+        table = sets.get(key)
+        lines.append(f"✅ {name}：{bsre_settings.row_count(table)}個の項目" if table else f"❌ {name}：まだ入っていません")
+    lines.append("**今、売っているもの**")
+    for plan in bsre_settings.PLANS:
+        if bsre_settings.ready(plan, sets):
+            lines.append(f"🟢 {plan['name']}　¥{plan['price']:,}")
+        else:
+            lack = "、".join(bsre_settings.SET_NAMES.get(key, key) for key in plan["sets"] if key not in sets)
+            lines.append(f"⏳ {plan['name']}　¥{plan['price']:,}：準備中（{lack} の中身がまだです）")
+    lines += [
+        "-# 下のボタンを押すと、フォームが開きます（もう入っているものは、今の中身が入っています）。送ると、すぐマイページに出ます（再起動はいりません）",
+        "-# 書き方：「名前：表の題名」「場所：どの画面で合わせるか」、まとまりは「【まとまりの名前】」、項目は「項目の名前：値」を1行ずつ。"
+        "スイッチは ON か OFF。項目のすぐ下に「※…」と書くと、合わせ方の一言になります",
+    ]
+    buttons = [_button(name[:80], f"{CONFIG_SETS_PREFIX}edit:{key}", emoji="✏️", row=0)
+               for key, name in bsre_settings.SET_NAMES.items()]
+    return "\n".join(lines), _view(buttons)
+
+
+def build_config_set_modal(key, text=None):
+    """中身を入れるフォーム。text（読めなかった文）がなければ、今入っている中身を入れておく。"""
+    table = config_sets().get(key)
+    if text is None and table:
+        text = bsre_settings.to_text(table)
+    modal = discord.ui.Modal(title=f"中身：{bsre_settings.SET_NAMES[key]}"[:45],
+                             custom_id=f"{CONFIG_SETS_PREFIX}m:{key}", timeout=1800)
+    modal.add_item(discord.ui.TextInput(
+        label="中身（「項目の名前：値」を1行ずつ）", custom_id="text", style=discord.TextStyle.paragraph, required=True,
+        max_length=bsre_settings.TEXT_MAX, default=(text or "")[:bsre_settings.TEXT_MAX] or None,
+        placeholder="名前：表の題名\n場所：どの画面で合わせるか\n【まとまりの名前】\n項目の名前：値（スイッチは ON か OFF）\n※合わせ方の一言",
+    ))
+    return modal
+
+
+def config_set_preview(table):
+    """保存した表を、りなに見せる（ON・OFF を読み取れているかを見られるように）。"""
+    lines = [f"**{table['name']}**"]
+    if table.get("where"):
+        lines.append(table["where"])
+    for group in table["groups"]:
+        lines.append(f"__{group['name']}__")
+        for row in group["rows"]:
+            value = "🟢 ON" if row[1] is True else "⚫ OFF" if row[1] is False else row[1]
+            lines.append(f"・{row[0]}：{value}")
+            if len(row) > 2:
+                lines.append(f"-# 　{row[2]}")
+    return "\n".join(lines)
+
+
+@bot.listen("on_interaction")
+async def on_config_sets_interaction(interaction):
+    """bsre の設定の中身を入れる画面（cset:）。オーナーだけ。"""
+    if interaction.type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
+        return
+    custom_id = (interaction.data or {}).get("custom_id", "")
+    if not custom_id.startswith(CONFIG_SETS_PREFIX):
+        return
+    if not is_command_owner(interaction.user):
+        return await _ephemeral(interaction, "オーナーだけが使えます。")
+    parts = custom_id[len(CONFIG_SETS_PREFIX):].split(":")
+    action, key = parts[0], (parts[1] if len(parts) > 1 else "")
+    if key not in bsre_settings.SET_NAMES:
+        return await _ephemeral(interaction, "この設定は、今はありません。もう一度 `/メンバー やること:設定の中身` を打ってください。")
+    try:
+        if action == "edit":
+            return await open_modal(interaction, build_config_set_modal(key))
+        if action == "fix":
+            draft = _config_set_drafts.get(parts[2] if len(parts) > 2 else "")
+            return await open_modal(interaction, build_config_set_modal(key, draft[1] if draft and draft[0] == key else None))
+        if action != "m":
+            return await _ephemeral(interaction, "不明な操作です。")
+        text = modal_values(interaction.data).get("text") or ""
+        table, error = bsre_settings.parse(text, bsre_settings.SET_NAMES[key])
+        if error:
+            draft_id = str(interaction.id)
+            _config_set_drafts[draft_id] = (key, text)
+            while len(_config_set_drafts) > 20:
+                _config_set_drafts.pop(next(iter(_config_set_drafts)))
+            view = _view([_button("直す", f"{CONFIG_SETS_PREFIX}fix:{key}:{draft_id}", style=discord.ButtonStyle.primary,
+                                  emoji="✏️", row=0)])
+            return await interaction.response.send_message(
+                f"⚠️ **保存していません。**\n{error}\n-# **直す** を押すと、今書いた文が入ったフォームが開きます",
+                view=view, ephemeral=True)
+        device_log.save_config_set(key, table)
+        _config_missing_told.discard(key)
+        rows = bsre_settings.row_count(table)
+        logger.info("bsre の設定の中身を保存: %s（%s個の項目）", key, rows)
+        saved = (f"✅ **保存しました**（{rows}個の項目）。買った人のマイページに、すぐ出ます。\n"
+                 "-# 下が、読み取った中身です。スイッチが 🟢 ON・⚫ OFF になっているか、見てください\n")
+        await interaction.response.send_message((saved + config_set_preview(table))[:2000], ephemeral=True)
+        panel, view = render_config_sets_panel()
+        await interaction.followup.send(panel[:2000], view=view, ephemeral=True)
+    except discord.HTTPException as error:
+        log_http_error("bsre の設定の中身", error)
+        await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
+    except Exception as error:
+        log_unexpected_error("bsre の設定の中身", error)
         await _ephemeral(interaction, "エラーが発生しました。もう一度お試しください。")
 
 
@@ -10937,10 +11266,10 @@ async def handle_page_link(interaction):
     view = _view([_button("マイページを開く", url=f"{VERIFY_SITE_URL}/bsre?t={token}", emoji="🌌")])
     try:
         await interaction.response.send_message(
-            "🌌 **あなた専用のマイページです**\n今の期限と、コードが有効化済みかを見られます。延長の申し込みもできます。\n"
+            "🌌 **あなた専用のマイページです**\n今の期限と、コードが有効化済みかを見られます。延長の申し込みと、bsre の設定（別売り）の購入もできます。\n"
             "-# コードを送るのは、このチャンネルの **コードを送る** からです\n"
             "-# 下のボタンは15分で使えなくなります。使えなくなったら、もう一度 **マイページ** を押してください\n"
-            "-# このボタンのリンクは、ほかの人に渡さないでください（開いた人に、あなたの期限などが見えてしまいます）",
+            "-# このボタンのリンクは、ほかの人に渡さないでください（開いた人に、あなたの期限・買った設定などが見えてしまいます）",
             view=view, ephemeral=True)
     except discord.HTTPException as error:
         log_http_error("マイページのリンク", error)
@@ -11012,7 +11341,8 @@ async def bsre_page_status(user_id):
 
 async def bsre_site_job(job):
     """サイトから届いた問い合わせ1件に答える。(ページに返す答え, 答えたあとでする続き か None) を返す。
-    kind：me（今の状態）／extend（延長を申し込む）。コードの有効化は受け付けない（Discord の「コードを送る」だけ）。
+    kind：me（今の状態）／extend（延長を申し込む）／config（設定を申し込む）／configs（設定の今の状態だけ。REGeared には聞かない）。
+    コードの有効化は受け付けない（Discord の「コードを送る」だけ）。
     だれの問い合わせでも、はじめに答えることがある：login（リンクが切れている）／closed（もう使えない人。_page_allowed）。"""
     user_id = bsre_page.job_user(BSRE_PAGE_KEY, job)
     if user_id is None:             # Bot がリンクを出した人ではない・期限が切れている
@@ -11022,7 +11352,14 @@ async def bsre_site_job(job):
     kind = job.get("kind")
     try:
         if kind == "me":
-            answer = await bsre_page_status(user_id)
+            try:
+                answer = await bsre_page_status(user_id)
+            except regear_api.RegearError as error:
+                logger.warning("マイページ: REGeared を見られませんでした %s %s", user_id, error)
+                answer = {"status": "busy"}
+            # 設定（買ってあるか・買った分の中身）は、REGeared に聞かなくても分かるので、期限が出せないときも付ける
+            answer["configs"] = config_state(user_id)
+            _tell_config_missing(user_id, answer["configs"])
             # ページを開くたびに、見られる期限をのばす（使い続けている人は切れない）。サイトがクッキーを付け直す
             session = bsre_page.renewed_session(BSRE_PAGE_KEY, user_id, int(job["exp"]))
             if session:
@@ -11030,6 +11367,12 @@ async def bsre_site_job(job):
             return answer, None
         if kind == "extend":
             return await extend_apply(user_id, job.get("guide") is True, str(job.get("url") or "")[:300], "マイページ"), None
+        if kind == "config":
+            return await config_apply(user_id, str(job.get("plan") or "")[:40], str(job.get("url") or "")[:300], "マイページ"), None
+        if kind == "configs":       # お支払いの確認を待っているあいだ、ページが少しおきに聞く
+            got = config_state(user_id)
+            _tell_config_missing(user_id, got)
+            return {"status": "ok", "configs": got}, None
     except regear_api.RegearError as error:
         logger.warning("マイページ: REGeared を見られませんでした %s %s", user_id, error)
         return {"status": "busy"}, None
@@ -11332,7 +11675,7 @@ async def on_broadcast_interaction(interaction):
         await _ephemeral(interaction, "通信エラーが発生しました。もう一度お試しください。")
 
 
-@bot.tree.command(name="メンバー", description="招待・クーポン・認証・bsre購入者へのお知らせ（オーナー用）")
+@bot.tree.command(name="メンバー", description="招待・クーポン・認証・bsre購入者へのお知らせ・bsre の設定の中身（オーナー用）")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
 @app_commands.rename(todo="やること", member="人", inviter="招待した人", percent="割引", coupon_id="クーポン")
@@ -11344,7 +11687,7 @@ async def on_broadcast_interaction(interaction):
     coupon_id="クーポンを消すとき：消すクーポン（人を選ぶと候補が出ます）",
 )
 @app_commands.choices(todo=_todo_choices(["招待を見る", "招待を付ける", "クーポンを渡す", "クーポンを消す", "認証の状況", "未認証を外す",
-                                          "購入者にお知らせ"]))
+                                          "購入者にお知らせ", "設定の中身"]))
 @app_commands.autocomplete(coupon_id=_coupon_id_autocomplete)
 async def member_command(interaction: discord.Interaction, todo: app_commands.Choice[str],
                          member: discord.Member = None, inviter: discord.Member = None,
@@ -11374,6 +11717,9 @@ async def member_command(interaction: discord.Interaction, todo: app_commands.Ch
         await verify_status_command.callback(interaction)
     elif t == "購入者にお知らせ":
         await open_modal(interaction, build_broadcast_modal())
+    elif t == "設定の中身":
+        panel, view = render_config_sets_panel()
+        await interaction.response.send_message(panel[:2000], view=view, ephemeral=True)
     else:
         await verify_purge_command.callback(interaction)
 

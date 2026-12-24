@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <!--sample-->
 <title>RSGY bsre サイト 見本</title>
-<meta name="claude:search" content="RSGY の bsre のお客様用サイトの見本です。開くと真っ黒な画面に RSGY の文字が左右からつながり、そのあと、金色に光るガスの円盤を斜めにまとったブラックホールが静かに浮かび上がります。最初の画面はブラックホールと、その後ろの BS と RE の文字だけで、文字はブラックホールの重力で、ブラックホールを囲むように曲がって見えます。下のバーから 期限・機能・設定・リセラー を選べます。期限のページでは、残りの日数・期限の日にち・コードが有効化済みかを見られて、期限を延ばす（延長を申し込む）画面まで開けます。コードの有効化は Discord でする形なので、このページにはありません。出ている日にち・機種は見本の数字で、送っても何も起きません。機能のページには、bsre の機能の一覧（名前と日本語の説明）が種類ごとに並んでいて、上のバーで種類をしぼれます。設定・リセラーの中身はまだ入っていません。">
+<meta name="claude:search" content="RSGY の bsre のお客様用サイトの見本です。開くと真っ黒な画面に RSGY の文字が左右からつながり、そのあと、金色に光るガスの円盤を斜めにまとったブラックホールが静かに浮かび上がります。最初の画面はブラックホールと、その後ろの BS と RE の文字だけで、文字はブラックホールの重力で、ブラックホールを囲むように曲がって見えます。下のバーから 期限・機能・設定・リセラー を選べます。期限のページでは、残りの日数・期限の日にち・コードが有効化済みかを見られて、期限を延ばす（延長を申し込む）画面まで開けます。コードの有効化は Discord でする形なので、このページにはありません。出ている日にち・機種は見本の数字で、送っても何も起きません。機能のページには、bsre の機能の一覧（名前と日本語の説明）が種類ごとに並んでいて、上のバーで種類をしぼれます。設定のページには、別売りの bsre の設定（3つ）の名前と値段が並んでいて、買う画面と、買った人に出る設定の表を見られます（表の値は見本で、本物の値は入っていません）。リセラーの中身はまだ入っていません。">
 <!--/sample-->
 <!--live-->
 <title>RSGY bsre</title>
@@ -238,6 +238,33 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
 .fr .tg small{margin-left:.6em;font-family:var(--jp);font-size:11px;letter-spacing:.06em}
 .flist .fine{margin-top:22px}
 
+/* ───────── 設定のページ：売っている設定・買う・買った設定の表 ───────── */
+.slist{margin-top:14px;border-top:1px solid rgba(255,255,255,.3)}
+/* 一覧の上に出す一言（申し込みを受け付けた・確認を待っている）。一覧が長いので、下ではなく上に出す */
+#s-note{margin-top:8px;text-align:left;font-size:13.5px;line-height:1.8}
+#s-note.good,#s-note.warn{padding:12px 14px;border:1px solid rgba(185,220,198,.32);border-radius:2px;background:rgba(0,0,0,.4)}
+#s-note.warn{border-color:rgba(227,179,160,.34)}
+.sp{padding:19px 0 20px;border-bottom:1px solid var(--hair)}
+.sp .pk{display:inline-block;margin-bottom:11px;padding:5px 8px 5px calc(8px + .24em);border:1px solid rgba(216,187,142,.5);border-radius:2px;font-size:11px;line-height:1;letter-spacing:.24em;color:#d8bb8e}
+.sp .sn{display:flex;align-items:baseline;justify-content:space-between;gap:14px}
+.sp h3{min-width:0;font-size:17px;font-weight:500;line-height:1.45;letter-spacing:.03em;color:#fff}
+.sp .pr{flex:none;font-family:var(--latin);font-size:20px;line-height:1;font-variant-numeric:tabular-nums;color:#fff}
+.sp p{margin-top:7px;font-size:14px;line-height:1.75;color:#cfd0d3;font-weight:400;text-wrap:pretty}
+.sp .st{display:flex;align-items:center;gap:8px;margin-top:13px;font-size:12.5px;line-height:1.5;color:var(--mute)}
+.sp .st.have{color:#b9dcc6}
+.sp .b{display:block;width:100%;height:46px;margin-top:14px}
+.sv + .sv{margin-top:34px;border-top:1px solid rgba(255,255,255,.3)}
+.sv .fine{margin-top:6px}
+.sv .fine b{color:#cfd0d3;font-weight:500}
+.sg{margin-top:26px;padding-bottom:11px;border-bottom:1px solid rgba(255,255,255,.3);font-size:12.5px;font-weight:400;line-height:1;letter-spacing:.14em;color:#d8bb8e}
+.sr{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:14px 0;border-bottom:1px solid var(--hair);font-size:15px}
+.sr dt{min-width:0;line-height:1.5}
+.sr dt small{display:block;margin-top:3px;font-size:12px;line-height:1.6;color:var(--mute);font-weight:400}
+.sr dd{flex:none;display:flex;align-items:baseline;gap:8px;font-family:'Jost','Zen Kaku Gothic New','Hiragino Sans','Yu Gothic',sans-serif;font-size:17px;line-height:1.3;color:#fff;font-variant-numeric:tabular-nums}
+.sr dd .dot{align-self:center}
+.sr dd.off{color:var(--mute)}
+#s-view > .fine b{color:#cfd0d3;font-weight:500}
+
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -320,19 +347,59 @@ ul.fine li::before{content:"";position:absolute;left:.15em;top:.85em;width:3px;h
     <section class="view" id="p-settei" data-title="設定" data-no="03" hidden>
       <a class="back" href="#">閉じる</a>
       <div class="head"></div>
+
+      <!-- 売っている設定 -->
+      <div class="pane" id="s-main">
+        <p class="lead up" style="--i:0">bsre のメニューで合わせる、数字とスイッチの組み合わせです。買うと、このページに設定の表が出ます。</p>
+        <p class="msg up" style="--i:1" id="s-note" role="status"></p>
+        <div class="slist up" style="--i:2" id="s-list"></div>
+        <ul class="fine up" style="--i:3">
+          <li>bsre 本体とは別料金です。お支払いは PayPay です</li>
+          <li>買った設定は、表のとおりに、ご自分で bsre のメニューで合わせてください</li>
+        </ul>
 <!--sample-->
-      <p class="lead up" style="--i:0">bsre の設定を、こちらで用意します。本体とは別料金です。</p>
-      <dl class="rows up" style="--i:1">
-        <div class="rw"><dt>料金</dt><dd>未定</dd></div>
-        <div class="rw"><dt>内容</dt><dd>未定</dd></div>
-      </dl>
-      <div class="acts up" style="--i:2"><button class="b main" type="button" data-demo>設定を申し込む</button></div>
-      <div class="msg" role="status"></div>
-      <div class="memo up" style="--i:3"><b>見本用のメモ</b><br>何をする設定か、値段、申し込んでから届くまでの流れが決まったら入れます。</div>
+        <div class="memo up" style="--i:4"><b>見本用のメモ</b><br>1つ目を「買ってある」形にして見せています。<b>設定を見る</b> を押すと、買った人に出る表が見られます（表の値は見本です。本物の値は、買った人のページにだけ出ます）。<b>買う</b> を押すと、入力の画面まで見られます。送っても何も起きません。</div>
 <!--/sample-->
-<!--live-->
-      <p class="lead up" style="--i:0">準備中です。</p>
-<!--/live-->
+      </div>
+
+      <!-- 読み込めない・リンクが切れている -->
+      <div class="pane" id="s-stop" hidden>
+        <p class="lead" id="s-stop-t"></p>
+        <p class="fine" id="s-stop-s"></p>
+        <div class="acts"><button class="b" type="button" id="s-reload">もう一度読み込む</button></div>
+      </div>
+
+      <!-- 設定を買う -->
+      <form class="pane" id="f-cfg" hidden novalidate>
+        <h3 class="ft">設定を買う</h3>
+        <dl class="rows">
+          <div class="rw"><dt>設定</dt><dd id="g-name"></dd></div>
+          <div class="rw"><dt>料金</dt><dd id="g-price"></dd></div>
+        </dl>
+        <p class="fine" id="g-now"></p>
+        <label class="fl" for="g-url" id="g-url-l">PayPay受け取りリンク</label>
+        <input class="field" id="g-url" type="url" inputmode="url" maxlength="300" placeholder="https://pay.paypay.ne.jp/..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <p class="msg" id="g-msg" role="status"></p>
+        <div class="acts">
+          <button class="b main" type="submit">申し込む</button>
+          <button class="b" type="button" data-cancel>やめる</button>
+        </div>
+        <ul class="fine">
+          <li><b>申し込む</b> を押すと、リンクが担当のスタッフに届いて、申し込みになります</li>
+          <li>受け取りを確かめたら、このページに設定の表が出ます。DM（お客様だけに届くメッセージ）でもお知らせします</li>
+        </ul>
+      </form>
+
+      <!-- 買った設定を見る -->
+      <div class="pane" id="s-view" hidden>
+        <div id="s-sets"></div>
+        <ul class="fine" id="s-legend">
+          <li><b>ON</b> は、スイッチが水色になっている形です。<b>OFF</b> は、暗い色の形です</li>
+          <li>数字は、丸いつまみを左右に動かして、右に出ている数字を合わせます</li>
+          <li>この設定は、ほかの人に渡さないでください</li>
+        </ul>
+        <div class="acts"><button class="b" type="button" data-cancel>設定の一覧に戻る</button></div>
+      </div>
     </section>
 
     <section class="view" id="p-reseller" data-title="リセラー" data-no="04" hidden>

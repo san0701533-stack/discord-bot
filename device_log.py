@@ -1,4 +1,5 @@
-"""bsre を使えるようにした端末の記録（貸し借り・転売さがし）と、期限のお知らせ・延長の申し込みの記録。data/bsre_devices.json。
+"""bsre を使えるようにした端末の記録（貸し借り・転売さがし）と、期限のお知らせ・延長の申し込み・設定の購入の記録、
+売り物の設定の中身（オーナーが Discord から入れる表）。data/bsre_devices.json。
 
 お客様ごとに「いつ・どの機種で使えるようにしたか」を残し、あやしい動きを言葉にして返す。
 端末の番号（device_id）は、同じiPhoneでもアプリを入れ直すと変わることがあるので、
@@ -21,6 +22,8 @@ NOTICE_STAGES = ("5d", "3d", "1d", "end")
 NOTICE_BEFORE = (("1d", DAY), ("3d", 3 * DAY), ("5d", 5 * DAY))   # 期限まで、この時間を切ったら送る（近い順）
 RENEWAL_STALE = 3 * DAY      # 延長のリンクを送ったまま、この時間たっても確認されなければ、もう一度申し込める
 RENEWALS_KEEP = 200          # 終わった延長の記録を残す件数
+CONFIG_STALE = 3 * DAY       # 設定の PayPayリンクを送ったまま、この時間たっても確認されなければ、もう一度申し込める
+CONFIGS_KEEP = 200           # 取り消した設定の申し込みの記録を残す件数（買った記録は、消さない）
 NOTICE_END_WINDOW = 2 * DAY  # 切れてからこの時間までなら「切れました」を送る（ずっと前に切れた人には、今さら送らない）
 
 
@@ -140,6 +143,58 @@ class DeviceLog:
                     record.get("status") == "link_sent" and now - (record.get("sent_at") or 0) < RENEWAL_STALE):
                 return key, json.loads(json.dumps(record))
         return None, None
+
+    # ---- 設定の購入（{番号: {"user_id", "plan", "name", "amount", "status": link_sent / paid / cancelled, …}}）----
+    # 「買った」（paid）の記録が、その設定を見られる印になる。なので、買った記録は消さない
+    def config(self, config_id):
+        self._users()
+        found = self._data.get("configs", {}).get(str(config_id))
+        return json.loads(json.dumps(found)) if found else None      # 写しを返す（保存するまで、記録は変わらない）
+
+    def save_config(self, config_id, record):
+        self._users()
+        configs = self._data.setdefault("configs", {})
+        configs[str(config_id)] = record
+        gone = sorted((k for k, r in configs.items() if r.get("status") == "cancelled"),
+                      key=lambda k: configs[k].get("sent_at") or 0)
+        for key in gone[:-CONFIGS_KEEP]:            # 取り消したものは、新しい CONFIGS_KEEP 件だけ残す
+            configs.pop(key, None)
+        self._save()
+
+    def open_config(self, user_id, now=None):
+        """このお客様の、受け取りの確認を待っている設定の申し込み（(番号, 記録)。なければ (None, None)）。
+        リンクを送ったまま CONFIG_STALE をすぎたものは、もう数えない（もう一度申し込める）。"""
+        now = now or time.time()
+        self._users()
+        for key, record in self._data.get("configs", {}).items():
+            if (record.get("user_id") == user_id and record.get("status") == "link_sent"
+                    and now - (record.get("sent_at") or 0) < CONFIG_STALE):
+                return key, json.loads(json.dumps(record))
+        return None, None
+
+    def paid_configs(self, user_id):
+        """このお客様が買った設定（bsre_settings.PLANS の id）。買った順。"""
+        self._users()
+        records = sorted((r for r in self._data.get("configs", {}).values()
+                          if r.get("user_id") == user_id and r.get("status") == "paid"),
+                         key=lambda r: r.get("paid_at") or 0)
+        return list(dict.fromkeys(r.get("plan") for r in records if r.get("plan")))
+
+    # ---- 売り物の設定の中身（{中身の名前: 表}。表の形は bsre_settings.py）----
+    # オーナーが Discord から入れる。リポジトリには置かない（GitHub は公開なので）。ここと、りなのDMのバックアップにだけある
+    def config_sets(self):
+        self._users()
+        return json.loads(json.dumps(self._data.get("config_sets", {})))     # 写しを返す
+
+    def save_config_set(self, key, table):
+        """中身を1つ入れる（table が None なら消す）。"""
+        self._users()
+        sets = self._data.setdefault("config_sets", {})
+        if table is None:
+            sets.pop(str(key), None)
+        else:
+            sets[str(key)] = table
+        self._save()
 
     def history(self, user_id):
         """古い順。[{"at": 時刻, "device": 機種, "id": 端末の番号}, ...]"""

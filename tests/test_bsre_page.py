@@ -18,6 +18,7 @@ import time
 import unittest
 
 import bsre_page
+import bsre_settings
 import verify_web
 
 SECRET = b"test-secret-for-site"
@@ -25,6 +26,9 @@ BOT_KEY = b"only-the-bot-knows-this"
 USER = 1462791798891090084
 NOW = 1_800_000_000
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# テスト用の設定の表（本物の値は、このリポジトリにはない。オーナーが Discord から Bot に入れる）
+FAKE_TABLE = {"name": "ためしの表", "where": "", "groups": [{"name": "まとまり", "rows": [["項目", "ためしの値"], ["スイッチ", True]]}]}
+FAKE_SETS = {"dodge_weak": FAKE_TABLE, "dodge_strong": FAKE_TABLE}
 
 
 class TokenTests(unittest.TestCase):
@@ -141,6 +145,35 @@ class BuildTests(unittest.TestCase):
         sample = build.build(False)
         self.assertIn("const LIVE = false", sample)
         self.assertIn("見本用のメモ", sample)
+
+    def test_paid_settings_are_in_no_page(self):
+        # 売り物の設定の表は、買った人に Bot が返すだけ。だれでも開けるページ（本番・見本）には入れない
+        # （本物の値は、このリポジトリにもない。オーナーが Discord から Bot に入れる）
+        build = load_build()
+        live, sample = build.build(True), build.build(False)
+        self.assertIn("configs: null", live)
+        self.assertNotIn('"groups":', live)                 # 本番のページには、表そのものが入っていない
+        self.assertNotIn('"rows":', live)
+        self.assertIn('"groups":', sample)                  # （見本には、見本の表が入っている）
+        self.assertNotIn("/*CONFIGS*/", live + sample)
+        # 売っているものの名前・値段は、見本には出す（本番は Bot の答えで出すので、ページには入れない）
+        for plan in bsre_settings.PLANS:
+            self.assertIn(plan["name"], sample)
+            self.assertNotIn(plan["name"], live)
+        # 見本の表の値は「見本」だけ
+        self.assertEqual(build.sample_values(), {"見本"})
+        self.assertIn('["確率","見本"]', sample)
+
+    def test_page_would_not_be_built_with_a_real_value_in_it(self):
+        build = load_build()
+        real = bsre_settings.sample_state
+        try:        # まちがえて、見本に本物の表を入れてしまったら、作るときに止まる
+            bsre_settings.sample_state = lambda: bsre_settings.state({"dodge_strong": FAKE_TABLE}, ["strong"])
+            with self.assertRaises(AssertionError):
+                build.build(False)
+        finally:
+            bsre_settings.sample_state = real
+        build.build(False)
 
 
 class FeatureTests(unittest.TestCase):
@@ -404,6 +437,85 @@ class SiteTests(unittest.TestCase):
         self.assertEqual((seen[0]["kind"], seen[0]["guide"], seen[0]["url"]), ("extend", True, "https://pay.paypay.ne.jp/abc"))
         self.assertEqual(bsre_page.job_user(BOT_KEY, seen[0]), USER + 9)
         self.assertNotIn("amount", seen[0])          # 金額は Bot が決める（ページからは受け取らない）
+
+    def test_config_reaches_the_bot(self):
+        # 設定の申し込み：どれを買うか（plan）とリンクだけが Bot に届く。値段・買ったことにする印は、ページからは受け取らない
+        cookie = {**self.cookie(USER + 14), "X-Bsre": "1", "Sec-Fetch-Site": "same-origin"}
+        seen, thread = self.bot_answers(lambda job: {"status": "ok", "amount": 3500, "name": "最強避け設定"})
+        status, _, raw = self.call("POST", "/bsre/api/config",
+                                   {"plan": "strong", "url": "  https://pay.paypay.ne.jp/abc  ", "amount": 1, "status": "paid", "owned": True}, cookie)
+        thread.join(5)
+        self.assertEqual((status, json.loads(raw)), (200, {"status": "ok", "amount": 3500, "name": "最強避け設定"}))
+        self.assertEqual((seen[0]["kind"], seen[0]["plan"], seen[0]["url"]), ("config", "strong", "https://pay.paypay.ne.jp/abc"))
+        self.assertEqual(bsre_page.job_user(BOT_KEY, seen[0]), USER + 14)
+        for key in ("amount", "status", "owned", "guide"):
+            self.assertNotIn(key, seen[0])
+        # 形のおかしい plan は、文字にして短くしてから渡す（Bot が「そんな設定はない」と答える）
+        seen, thread = self.bot_answers(lambda job: {"status": "bad_plan"})
+        self.call("POST", "/bsre/api/config", {"plan": {"a": "x" * 500}, "url": 5}, cookie)
+        thread.join(5)
+        self.assertTrue(isinstance(seen[0]["plan"], str) and len(seen[0]["plan"]) <= 40)
+        self.assertEqual(seen[0]["url"], "5")
+
+    def test_config_needs_the_cookie_and_our_page(self):
+        body = {"plan": "weak", "url": "https://pay.paypay.ne.jp/abc"}
+        self.assertEqual(self.call("POST", "/bsre/api/config", body, {"X-Bsre": "1"})[0], 401)               # 印がない
+        cookie = self.cookie(USER + 15)
+        self.assertEqual(self.call("POST", "/bsre/api/config", body, cookie)[0], 403)                        # ページの目印がない
+        self.assertEqual(self.call("POST", "/bsre/api/config", body, {**cookie, "X-Bsre": "1", "Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.call("GET", "/bsre/api/config", headers=cookie)[0], 404)                       # 送るだけの入口
+
+    def test_bought_settings_come_only_through_the_bot(self):
+        # 買った設定の表は、Bot が「今の状態」の答えに入れたときだけ、その人のページに届く
+        mine = bsre_settings.state(FAKE_SETS, ["weak"])
+        cookie = self.cookie(USER + 16)
+        seen, thread = self.bot_answers(lambda job: {"status": "ok", "name": "a", "configs": mine})
+        status, _, raw = self.get("/bsre/api/me", cookie)
+        thread.join(5)
+        got = json.loads(raw)
+        self.assertEqual((status, got["configs"]["content"]), (200, json.loads(json.dumps(mine["content"]))))
+        self.assertEqual(seen[0]["kind"], "me")
+        # ほかの人が聞いても、その人の分として Bot に聞き直す（前の人の答えを使い回さない）
+        other = self.cookie(USER + 17)
+        seen, thread = self.bot_answers(lambda job: {"status": "none", "name": "b", "configs": bsre_settings.state(FAKE_SETS, [])})
+        status, _, raw = self.get("/bsre/api/me", other)
+        thread.join(5)
+        self.assertEqual(bsre_page.job_user(BOT_KEY, seen[0]), USER + 17)
+        self.assertEqual(json.loads(raw)["configs"]["content"], {})
+        self.assertNotIn("ためしの値", raw.decode())
+
+    def test_waiting_state_is_asked_again_every_time(self):
+        # 確認を待っている申し込みがあるあいだは、サイトは答えをおぼえない（確認されたら、次に聞いたときすぐ変わるように）
+        cookie = self.cookie(USER + 18)
+        waiting = bsre_settings.state(FAKE_SETS, [], "weak")
+        for answer in ({"status": "ok", "configs": waiting}, {"status": "ok", "configs": bsre_settings.state(FAKE_SETS, ["weak"])}):
+            seen, thread = self.bot_answers(lambda job, answer=answer: answer)
+            status, _, raw = self.get("/bsre/api/me", cookie)
+            thread.join(5)
+            self.assertEqual((status, len(seen), json.loads(raw)["configs"]["pending"]), (200, 1, answer["configs"]["pending"]))
+        # 待っているものがなくなったら、少しのあいだ（10秒）おぼえる：続けて聞いても、Bot には届かない
+        status, _, raw = self.get("/bsre/api/me", cookie)
+        self.assertEqual((status, list(json.loads(raw)["configs"]["content"])), (200, ["dodge_weak"]))
+        # 延長の確認を待っているあいだも、おぼえない
+        other = self.cookie(USER + 19)
+        for _ in range(2):
+            seen, thread = self.bot_answers(lambda job: {"status": "ok", "renewal": "link_sent"})
+            self.assertEqual(self.get("/bsre/api/me", other)[0], 200)
+            thread.join(5)
+            self.assertEqual(len(seen), 1)
+
+    def test_settings_state_alone_can_be_asked(self):
+        # お支払いの確認を待っているあいだ、ページが少しおきに聞く軽い入口。毎回 Bot に聞く（おぼえない）
+        cookie = self.cookie(USER + 20)
+        for pending in ("weak", None):
+            seen, thread = self.bot_answers(lambda job, pending=pending: {"status": "ok", "configs": bsre_settings.state(FAKE_SETS, [], pending)})
+            status, headers, raw = self.get("/bsre/api/configs", cookie)
+            thread.join(5)
+            self.assertEqual((status, seen[0]["kind"], json.loads(raw)["configs"]["pending"]), (200, "configs", pending))
+            self.assertEqual(bsre_page.job_user(BOT_KEY, seen[0]), USER + 20)
+            self.assertNotIn("Set-Cookie", headers)
+        self.assertEqual(self.get("/bsre/api/configs")[0], 401)                                   # 印がない
+        self.assertEqual(self.get("/bsre/api/configs", {**cookie, "Sec-Fetch-Site": "cross-site"})[0], 403)
 
     def test_code_cannot_be_sent_from_the_web(self):
         # コードの有効化は Discord だけ（りなの決め）。マイページを開ける人でも、サイトからはコードを送れない

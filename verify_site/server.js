@@ -174,7 +174,9 @@ function cleanFp(fp) {
 //   1. お客様が Discord の「マイページ」→ Bot が出した専用リンク（/bsre?t=...。15分で切れる）を開く
 //   2. ここが印を確かめて、そのブラウザに「だれか」をおぼえさせる（クッキー。30日）。アドレスから印を消して /bsre に移す
 //   3. ページ（bsre.html）が /bsre/api/me などに聞く → ここが Bot に聞く（Bot が /api/bsre/jobs を見に来る）→ 答えをページに返す
-// ページでできるのは、期限・コードの状態を見ることと、延長の申し込みだけ。コードの有効化は Discord だけでする（ここには入口を作らない）。
+// ページでできるのは、期限・コードの状態を見ること、延長の申し込み、設定（別売り）の申し込みと、買った設定を見ること。
+// コードの有効化は Discord だけでする（ここには入口を作らない）。
+// 買った設定の中身は、ページ（bsre.html）には入っていない。買った人が聞いたときだけ、Bot が答えの中に入れて返す。
 // 認証（/verify）とは、印も、Bot とのやり取りの入口も別にしてある（片方だけ新しくしても、もう片方はこわれない）。
 // お客様の期限などは、ここには置かない（聞かれるたびに Bot が REGeared で調べる）。
 // おぼえている長さ（見られる期限）は、ページを開くたびに Bot がのばす（使い続けている人は切れない。下の takeSession）。
@@ -294,7 +296,9 @@ function bsreMe(who) {
   if (!asking) {
     asking = bsreAsk(who, 'me', {}).then(r => {
       bsreAsking.delete(who.userId);
-      if (r.code === 200 && (r.data.status === 'ok' || r.data.status === 'none')) bsreCache.set(who.userId, { at: Date.now(), data: r.data });
+      // 確認を待っている申し込み（延長・設定）があるあいだは、おぼえない（確認されたら、次に聞いたときすぐ変わるように）
+      const waiting = !!r.data.renewal || !!(r.data.configs && r.data.configs.pending);
+      if (r.code === 200 && (r.data.status === 'ok' || r.data.status === 'none') && !waiting) bsreCache.set(who.userId, { at: Date.now(), data: r.data });
       return r;
     });
     bsreAsking.set(who.userId, asking);
@@ -347,12 +351,27 @@ async function bsreRoute(req, res, url) {
       if (r.session) res.setHeader('Set-Cookie', bsreCookie({ userId: who.userId, ...r.session }));    // 見られる期限がのびた
       return json(res, r.code, r.data);
     }
-    // ここから送れるのは、延長の申し込みだけ。コードの有効化は、Discord の「bsreコード」のチャンネルだけでする
+    // 設定（別売り）の今の状態だけを聞く。お支払いの確認を待っているあいだ、ページが少しおきに聞く。
+    // Bot は自分の記録を見るだけで答えられるので（REGeared には聞かない）、おぼえずに、毎回 Bot に聞く
+    if (req.method === 'GET' && p === '/bsre/api/configs') {
+      if (limited('cfgs:' + who.userId, 20)) return json(res, 429, { status: 'busy' });
+      const r = await bsreAsk(who, 'configs', {});
+      return json(res, r.code, r.data);
+    }
+    // ここから送れるのは、延長の申し込みと、設定の申し込みだけ（どちらも、PayPayリンクが担当に届くだけ。値段は Bot が決める）。
+    // コードの有効化は、Discord の「bsreコード」のチャンネルだけでする
     // （有効化する所は1つにする。リンクを人に渡されても、その人はコードを送れない）
-    if (req.method === 'POST' && p === '/bsre/api/extend') {
+    if (req.method === 'POST' && (p === '/bsre/api/extend' || p === '/bsre/api/config')) {
       const data = await readBody(req);
-      if (limited('ext:' + who.userId, 5)) return json(res, 429, { status: 'busy' });
-      const r = await bsreAsk(who, 'extend', { guide: data.guide === true, url: String(data.url || '').trim().slice(0, 300) });
+      const url = String(data.url || '').trim().slice(0, 300);
+      let r;
+      if (p === '/bsre/api/extend') {
+        if (limited('ext:' + who.userId, 5)) return json(res, 429, { status: 'busy' });
+        r = await bsreAsk(who, 'extend', { guide: data.guide === true, url });
+      } else {
+        if (limited('cfg:' + who.userId, 5)) return json(res, 429, { status: 'busy' });
+        r = await bsreAsk(who, 'config', { plan: String(data.plan || '').slice(0, 40), url });
+      }
       bsreCache.delete(who.userId);     // 申し込みの状態が変わったかもしれないので、次は Bot に聞き直す
       return json(res, r.code, r.data);
     }
@@ -378,7 +397,7 @@ async function bsreBotRoute(req, res, url) {
   }
   if (req.method === 'POST' && url.pathname === '/api/bsre/result') {
     lastBsreBotSeen = Date.now();
-    const data = await readBody(req);
+    const data = await readBody(req, 200000);     // 買った設定の中身が入るので、少し大きめまで受ける（Bot からしか来ない）
     const entry = bsreWaiting.get(String(data.id || ''));
     const answer = data.data && typeof data.data === 'object' && !Array.isArray(data.data) && typeof data.data.status === 'string'
       ? data.data : { status: 'error' };
