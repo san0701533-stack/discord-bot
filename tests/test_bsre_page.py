@@ -218,6 +218,11 @@ class FeatureTests(unittest.TestCase):
         self.assertIn(page, self.build.build(True))
         self.assertIn(page, self.build.build(False))
 
+    def test_supplier_is_named_nowhere_in_the_page(self):
+        # 仕入れ先の名前は、ページの見える所にも、中（スクリプトの中の名前）にも入れない
+        for sample in (False, True):
+            self.assertNotRegex(self.build.build(sample).lower(), "regear|telegram", sample)
+
     def test_only_what_customers_should_see(self):
         page = self.html
         for f in self.data["features"]:

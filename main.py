@@ -11392,7 +11392,10 @@ async def bsre_site_job(job):
                 answer["session"] = session
             return answer, None
         if kind == "extend":
-            return await extend_apply(user_id, job.get("guide") is True, str(job.get("url") or "")[:300], "マイページ"), None
+            answer = await extend_apply(user_id, job.get("guide") is True, str(job.get("url") or "")[:300], "マイページ")
+            if answer["status"] == "regear":        # 仕入れ先の名前は、ページの中（答えの名前）にも出さない
+                answer = {"status": "check"}
+            return answer, None
         if kind == "config":
             return await config_apply(user_id, str(job.get("plan") or "")[:40], str(job.get("url") or "")[:300], "マイページ"), None
         if kind == "configs":       # お支払いの確認を待っているあいだ、ページが少しおきに聞く
