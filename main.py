@@ -1513,12 +1513,32 @@ CHEAT_ASK_TEXT = (
 
 
 def cheat_fixed_price(state):
-    """決まった料金のあるチート（bsre など）なら、その金額。なければ None（スタッフが個別に案内）。"""
+    """決まった料金のあるチート（bsre など）なら、その金額。なければ None（スタッフが個別に案内）。
+
+    セール中に確定した注文は、払う前にセールが終わっても、その料金のまま（画面に出した金額と変わらないように）。
+    払ったあとの注文は、払ったときの料金。
+    """
     answers = state["answers"]
     if answers.get("category") != "cheat":
         return None
-    product = cheat_guide.PRODUCTS.get(answers.get("product")) or {}
-    return product.get("price")
+    submitted_at = (state.get("meta") or {}).get("submitted_at")
+    unpaid = state.get("status") in ("draft", "payment_select", "submitted")
+    return cheat_guide.product_price(answers.get("product"), submitted_at, time.time() if unpaid else _paid_at(state))
+
+
+def keep_fixed_price(state):
+    """決まった料金のチートの金額（割引の前）を、この注文に残す。あとで料金が変わっても、払った金額は変わらない。"""
+    price = cheat_fixed_price(state)
+    if price and not state["answers"].get("amount"):
+        state["answers"]["amount"] = price
+
+
+def sale_note(state):
+    """セールの料金で出しているときの一言（いつもの料金なら空）。"""
+    usual = (cheat_guide.PRODUCTS.get(state["answers"].get("product")) or {}).get("price")
+    if not cheat_fixed_price(state) or order_base_amount(state) >= usual:
+        return ""
+    return f"\n-# ⏰ セールの料金です（いつもは ¥{usual:,}）"
 
 
 # ---- 常連・VIP（ロールを持っている人は、代行・チートがずっと割引） ----
@@ -1800,7 +1820,7 @@ def render_step(state, step, ret="n"):
             placeholder="商品を選択",
             options=[
                 discord.SelectOption(label=p["label"], value=key, emoji=p["emoji"],
-                                     description=p["description"], default=current == key)
+                                     description=cheat_guide.product_description(key), default=current == key)
                 for key, p in cheat_guide.PRODUCTS.items()
             ] + [discord.SelectOption(
                 label="チートに関する質問", value=CHEAT_ASK_VALUE, emoji="💬",
@@ -1883,7 +1903,7 @@ def render_confirm(state):
     discount = draft_discount(state)
     if fixed_price:
         self_buy = "　·　チート本体はご自身で購入していただきます" if answers_product_self_buy(state) else ""
-        items.append(_text(_price_text("合計", fixed_price, discount) + f"\n-# 証明書込み{self_buy}"))
+        items.append(_text(_price_text("合計", fixed_price, discount) + f"\n-# 証明書込み{self_buy}" + sale_note(state)))
     elif is_cheat:
         items.append(_text("-# 料金\n### スタッフが個別にご案内します\n-# 送信後、このチケットで金額をご案内します"))
     else:
@@ -1977,7 +1997,7 @@ def render_status(state):
     def price_text():
         discount = (state.get("meta") or {}).get("discount")
         if cheat_fixed_price(state):
-            return _price_text("お支払い金額", cheat_fixed_price(state), discount)
+            return _price_text("お支払い金額", order_base_amount(state), discount) + sale_note(state)
         if is_cheat:
             return "-# お支払い金額\n### スタッフがご案内した金額\n-# 金額の案内を受けてからお支払いください"
         return _price_text("お支払い金額", order_quote(state), discount)
@@ -2637,7 +2657,7 @@ def render_guide(state, *, mention=False):
         ))
         items.append(_text("-# 分からないことは、このチケットにそのまま書き込んでください。スタッフがお答えします"))
     elif body_waiting:
-        items.extend(_body_waiting_items(body))
+        items.extend(_body_waiting_items(state))
         items.append(_row(
             _btn("戻る", "ord:guide:back", emoji="◀️", disabled=idx == 0),
             _btn("うまくいかない", "ord:guide:help", emoji="🆘"),
@@ -3003,8 +3023,20 @@ def parse_activation_code(raw):
 BODY_MAX_STARS = _parse_int_env("REGEAR_MAX_STARS") or 3000
 
 
+PAYPAY_FORM_SECONDS = 600   # 本体代・延長の PayPayリンクのフォームを開いていられる時間
+
+
 def _body(state):
     return state.setdefault("meta", {}).setdefault("body", {})
+
+
+def body_amount(state, *moments):
+    """このお客様の bsre 本体代。リンクを送ったあとは、そのときの金額。
+    セール中に注文を確定した・お支払いの画面を出したお客様は、証明書を待つ間にセールが終わっても、セールの代金のまま。"""
+    meta = state.get("meta") or {}
+    body = meta.get("body") or {}
+    return body.get("amount") or cheat_guide.body_price(
+        meta.get("submitted_at"), body.get("asked_at"), time.time(), *moments)
 
 
 def _waiting_body(state, guide, step):
@@ -3021,8 +3053,9 @@ def _body_pay_buttons(body):
     )
 
 
-def _body_waiting_items(body):
+def _body_waiting_items(state):
     """本体を保存するステップで、本体がまだ届いていないときの文（お支払いの前・確認中・用意中）。"""
+    body = (state.get("meta") or {}).get("body") or {}
     if body.get("status") == "paid":
         return [_text(
             "### ⏳ bsre 本体を用意しています\n"
@@ -3037,7 +3070,7 @@ def _body_waiting_items(body):
             "**お客様がすることはありません。** 確認できたら、本体の用意を始めます。"
         ), _body_pay_buttons(body)]
     return [_text(
-        f"### 💴 bsre 本体代（{cheat_guide.BODY_TERM}　¥{cheat_guide.BODY_PRICE:,}）のお支払いがまだです\n"
+        f"### 💴 bsre 本体代（{cheat_guide.BODY_TERM}　¥{body_amount(state):,}）のお支払いがまだです\n"
         "本体はこちらで買って、このチケットにお届けします。下の **PayPayリンクを入力・送信** から、"
         "PayPay受け取りリンクを送ってください。"
     ), _body_pay_buttons(body)]
@@ -3046,7 +3079,9 @@ def _body_waiting_items(body):
 def render_body_pay(state):
     """bsre 本体代のお支払いの画面（証明書を待っている間に出す）。"""
     body = state.get("meta", {}).get("body") or {}
-    price = f"¥{cheat_guide.BODY_PRICE:,}"
+    amount = body_amount(state)
+    price = f"¥{amount:,}"
+    sale = (f"-# ⏰ セールの代金です（いつもは ¥{cheat_guide.BODY_PRICE:,}）\n" if amount < cheat_guide.BODY_PRICE else "")
     items = [
         _head(_kicker(state), "## 💴 bsre 本体代のお支払い"),
         _sep(),
@@ -3071,7 +3106,7 @@ def render_body_pay(state):
         items.append(_body_pay_buttons(body))
     else:
         items.append(_text(
-            f"**bsre 本体（{cheat_guide.BODY_TERM}）　{price}**\n"
+            f"**bsre 本体（{cheat_guide.BODY_TERM}）　{price}**\n{sale}"
             "-# さきほどの導入代（証明書込み）とは別の、bsre そのものの代金です\n\n"
             f"下の **PayPayリンクを入力・送信** を押して、{price} のPayPay受け取りリンクを送ってください。\n"
             "-# やり方は導入代のときと同じです（リンクは新しく作ります）。送ったリンクは、このチケットには出ません\n"
@@ -3101,6 +3136,7 @@ async def post_body_pay_panel(channel, state):
     body = _body(state)
     if body.get("panel_id") or body.get("status") in ("link_sent", "paid"):
         return
+    body["asked_at"] = time.time()
     try:
         sent = await channel.send(view=render_body_pay(state), allowed_mentions=PANEL_MENTIONS)
     except discord.HTTPException as error:
@@ -3131,10 +3167,10 @@ async def _refresh_guide_if_at(channel, state, key, *, mention=False):
         await post_guide(channel, state, mention=mention)
 
 
-def build_body_pay_modal():
-    modal = discord.ui.Modal(title="本体代のPayPay受け取りリンク", custom_id="ord:bodym", timeout=600)
+def build_body_pay_modal(state):
+    modal = discord.ui.Modal(title="本体代のPayPay受け取りリンク", custom_id="ord:bodym", timeout=PAYPAY_FORM_SECONDS)
     modal.add_item(discord.ui.TextInput(
-        label=f"PayPay受け取りリンク（{cheat_guide.BODY_PRICE:,}円）", custom_id="paypay_url",
+        label=f"PayPay受け取りリンク（{body_amount(state):,}円）", custom_id="paypay_url",
         placeholder="https://pay.paypay.ne.jp/...", required=True, max_length=300,
     ))
     return modal
@@ -3185,7 +3221,7 @@ async def handle_body_pay_action(interaction, state, what, submitted):
     if body.get("status") == "link_sent":
         return await _ephemeral(interaction, "PayPayリンクは、もう受け付けています。受け取りの確認をお待ちください。")
     if not submitted:
-        await open_modal(interaction, build_body_pay_modal())
+        await open_modal(interaction, build_body_pay_modal(state))
         return
     raw = (modal_values(interaction.data).get("paypay_url") or "").strip()
     match = PAYPAY_URL_RE.search(raw)
@@ -3203,19 +3239,21 @@ async def handle_body_pay_action(interaction, state, what, submitted):
         body = _body(state)
         if body.get("status") in ("link_sent", "paid"):
             return await _ephemeral(interaction, "PayPayリンクは、もう受け付けています。受け取りの確認をお待ちください。")
+        # フォームを開いたときがセール中なら、送るまでに終わっていても、フォームに出した金額のまま
+        amount = body_amount(state, time.time() - PAYPAY_FORM_SECONDS)
         content = (
             f"<@{PAYPAY_CHEAT_USER_ID}>\n"
             "💳 **bsre 本体代のPayPayリンクが届きました**\n"
             f"注文ID：#{state['order_id']}\n"
             f"内容：bsre 本体（{cheat_guide.BODY_TERM}）\n"
-            f"金額：¥{cheat_guide.BODY_PRICE:,}\n"
+            f"金額：¥{amount:,}{_sale_mark(amount)}\n"
             f"チケット：{channel.mention}（{channel.name}）\n"
             f"お客様：<@{state['owner_id']}>（ID: {state['owner_id']}）\n"
             f"リンク：{match.group(0)}\n"
             "-# 導入代とは別の、本体代の入金です。受け取ったら **受け取りました**、PayPay で保留になっていたら **保留** を押してください\n"
             "-# 「受け取りました」を押すと入金確認になり、チケットに「本体を用意しています」と出ます"
         )
-        body.update({"status": "link_sent", "amount": cheat_guide.BODY_PRICE, "sent_at": time.time()})
+        body.update({"status": "link_sent", "amount": amount, "sent_at": time.time()})
         if not await _dm_body_staff(content, _body_owner_view(state["order_id"], body)):
             body.pop("status", None)
             return await _ephemeral(
@@ -3229,7 +3267,7 @@ async def handle_body_pay_action(interaction, state, what, submitted):
         await _refresh_guide_if_at(channel, state, "body_wait")
         await safe_send(
             channel,
-            f"💳 <@{state['owner_id']}> さん、**bsre 本体代（¥{cheat_guide.BODY_PRICE:,}）のPayPayリンクを受け付けました。**\n"
+            f"💳 <@{state['owner_id']}> さん、**bsre 本体代（¥{amount:,}）のPayPayリンクを受け付けました。**\n"
             "今、担当のスタッフが受け取りを確かめています。**お客様がすることはありません。** このままお待ちください。\n"
             "確認できたら、本体の用意を始めて、このチケットでお知らせします。\n"
             "-# 送っていただいたリンクは、このチケットには出していません",
@@ -4251,16 +4289,30 @@ BSRE_GUIDE_WORD = "bsre 入れ直し"       # 入れ方の案内がほしいお�
 
 
 def extend_amount(guide):
-    return cheat_guide.BODY_PRICE + (BSRE_GUIDE_PRICE if guide else 0)
+    return cheat_guide.body_price() + (BSRE_GUIDE_PRICE if guide else 0)
+
+
+def _record_body_price(record):
+    """この延長の申し込みの、延長の代金（入れ方の案内の分を除く）。前の記録には代金がないので、いつもの代金とみなす。"""
+    return record.get("body_price") or cheat_guide.BODY_PRICE
 
 
 def _record_guide_price(record):
     """この延長の申し込みで払った、入れ方の案内の分（値段を変える前の申し込みも、払った金額から出す）。"""
-    return max(0, record["amount"] - cheat_guide.BODY_PRICE) if record.get("guide") else 0
+    return max(0, record["amount"] - _record_body_price(record)) if record.get("guide") else 0
+
+
+def _sale_mark(price):
+    """りなのDMの、本体・延長の代金に付ける印。"""
+    return "（セール）" if price < cheat_guide.BODY_PRICE else ""
 
 
 def _extend_price_text():
-    return f"{cheat_guide.BODY_TERM} ¥{cheat_guide.BODY_PRICE:,}"
+    """延長の代金。DM はあとから読まれることもあるので、セール中はいつまでかと、そのあとの代金も書く。"""
+    price = cheat_guide.body_price()
+    until = (f"（{cheat_guide.sale_until_text()} までのセール。そのあとは ¥{cheat_guide.BODY_PRICE:,}）"
+             if price < cheat_guide.BODY_PRICE else "")
+    return f"{cheat_guide.BODY_TERM} ¥{price:,}{until}"
 
 
 def _extend_start_view():
@@ -4399,7 +4451,7 @@ def _extend_period_line(product, now=None):
 
 def build_extend_modal(guide):
     modal = discord.ui.Modal(title="bsre の延長（PayPay受け取りリンク）",
-                             custom_id=f"{EXTEND_PREFIX}m:{1 if guide else 0}", timeout=600)
+                             custom_id=f"{EXTEND_PREFIX}m:{1 if guide else 0}", timeout=PAYPAY_FORM_SECONDS)
     modal.add_item(discord.ui.TextInput(
         label=f"PayPay受け取りリンク（{extend_amount(guide):,}円）", custom_id="paypay_url",
         placeholder="https://pay.paypay.ne.jp/...", required=True, max_length=300,
@@ -4449,10 +4501,11 @@ def _dm_result_text(sent):
 
 
 def _extend_what_text(record):
+    price = _record_body_price(record)
     if record.get("guide"):
         return (f"bsre 延長（{cheat_guide.BODY_TERM}）＋ 入れ方の案内　¥{record['amount']:,}"
-                f"（延長 ¥{cheat_guide.BODY_PRICE:,}＋入れ方の案内 ¥{_record_guide_price(record):,}）")
-    return f"bsre 延長（{cheat_guide.BODY_TERM}）　¥{record['amount']:,}"
+                f"（延長 ¥{price:,}{_sale_mark(price)}＋入れ方の案内 ¥{_record_guide_price(record):,}）")
+    return f"bsre 延長（{cheat_guide.BODY_TERM}）　¥{record['amount']:,}{_sale_mark(price)}"
 
 
 async def handle_extend(interaction, parts):
@@ -4524,8 +4577,10 @@ async def handle_extend(interaction, parts):
         if pending:
             return await _ephemeral(interaction, _extend_pending_text(pending))
         renewal_id = secrets.token_hex(4)
-        record = {"user_id": user.id, "guide": guide, "amount": extend_amount(guide), "status": "link_sent",
-                  "sent_at": time.time()}
+        # フォームを開いたときがセール中なら、送るまでに終わっていても、フォームに出した金額のまま
+        price = cheat_guide.body_price(time.time(), time.time() - PAYPAY_FORM_SECONDS)
+        record = {"user_id": user.id, "guide": guide, "amount": price + (BSRE_GUIDE_PRICE if guide else 0),
+                  "body_price": price, "status": "link_sent", "sent_at": time.time()}
         device_log.save_renewal(renewal_id, record)
         content = (
             f"<@{PAYPAY_CHEAT_USER_ID}>\n"
@@ -4857,7 +4912,7 @@ async def _handle_body_staff(interaction, parts):
             await _ticket_send(
                 channel,
                 f"{owner}\n⏸️ **PayPay のお支払いが「保留」になっています**\n"
-                f"送っていただいた bsre 本体代（¥{cheat_guide.BODY_PRICE:,}）が、PayPay の中でいったん止まっていて、"
+                f"送っていただいた bsre 本体代（¥{body_amount(state):,}）が、PayPay の中でいったん止まっていて、"
                 "こちらでまだ受け取れていません。\n"
                 "**PayPay のアプリを開いて、この送金の「承認」をしてください。** 承認されると、こちらで受け取れるようになります。\n"
                 "承認できたら、このままお待ちください。受け取りを確認したら、このチケットでお知らせします。\n"
@@ -4870,7 +4925,7 @@ async def _handle_body_staff(interaction, parts):
             if body.get("status") == "paid":
                 return await _ephemeral(interaction, "この本体代は、もう受け取り済みです。")
             body.update({"status": "paid", "paid_at": time.time()})
-            body.setdefault("amount", cheat_guide.BODY_PRICE)
+            body["amount"] = body_amount(state)
             update_order(state)
             logger.info("本体代の入金を確認: #%s", order_id)
             await _edit_panel(interaction, _body_owner_view(order_id, body))
@@ -4878,7 +4933,7 @@ async def _handle_body_staff(interaction, parts):
             await _refresh_body_pay_panel(channel, state)
             await _ticket_send(
                 channel,
-                f"✅ {owner} さん、**bsre 本体代（¥{cheat_guide.BODY_PRICE:,}）のお支払いを確認しました。** ありがとうございます！\n"
+                f"✅ {owner} さん、**bsre 本体代（¥{body['amount']:,}）のお支払いを確認しました。** ありがとうございます！\n"
                 "### ⏳ 今、bsre 本体を用意しています\n"
                 "こちらで本体を買って、お渡しする準備をしています。\n"
                 "**お客様がすることはありません。** できたら、このチケットでお知らせします。\n"
@@ -5850,6 +5905,7 @@ async def handle_customer_action(interaction, parts):
             or state["answers"].get("payment") != "ltc"
         ):
             return await _ephemeral(interaction, "LTCを選択した注文でのみ、この操作を利用できます。")
+        keep_fixed_price(state)        # PayPay と同じように、払った金額を残す
         state["status"] = "reported"
         shown = await _show(interaction, state)
         await notify_staff(interaction.guild, channel, shown or message, state, "💸 入金報告がありました")
@@ -6346,6 +6402,8 @@ async def handle_customer_paypay_action(interaction, parts):
 
 async def apply_status_change(channel, panel, state, new_status):
     """注文の状態を進め、画面とお知らせを更新する。更新後の画面（メッセージ）を返す。"""
+    if new_status == "paid":
+        keep_fixed_price(state)
     state["status"] = new_status
     owner = f"<@{state['owner_id']}>" if state.get("owner_id") else ""
     needs_login = (state["answers"].get("category") == "boost"
@@ -7025,7 +7083,7 @@ def price_table_text():
     lines += [f"・{RANK_NAMES[r]}　**¥{p:,}**" for r, p in sorted(GIFT_PRICES.items())]
     lines += [
         "### 🧩 チート",
-        *[f"・{p['label']}　**¥{p['price']:,}**（証明書込み）" for p in cheat_guide.PRODUCTS.values() if p.get("price")],
+        *[f"・{p['label']}　{cheat_guide.product_price_text(key)}" for key, p in cheat_guide.PRODUCTS.items() if p.get("price")],
         *(["・そのほかはスタッフが個別にご案内します"]
           if any(not p.get("price") for p in cheat_guide.PRODUCTS.values()) else []),
         "### 🤝 仲介",
@@ -7773,7 +7831,7 @@ def build_ai_system_prompt(state, question=""):
 - 分かる部分は答えたうえで、分からない部分だけ担当を呼んでよい（担当の答えは次から自動で覚える）。
 
 # 守ること
-- 料金は下の料金表のとおり。チートの料金も料金表のとおり（証明書込み）。値引き・返金・完了日の約束はしない（一番下の「このお客様の注文」に「会員」と書かれている割引だけは伝えてよい）。
+- 料金は下の料金表のとおり。チートの料金も料金表のとおり（証明書込み）。「スタッフが過去に答えた内容」に違う金額が書いてあっても、今の料金は料金表が正しい。値引き・返金・完了日の約束はしない（一番下の「このお客様の注文」に「会員」と書かれている割引だけは伝えてよい）。
 - 返金、トラブル、クレーム、料金の交渉、上の「答え方」で答えられない質問、何度説明しても解決しないときは「スタッフをお呼びしますね」と伝え、返事の最後に {AI_STAFF_MARK} と書く。
 - パスワードは絶対に聞かない。メールアドレスと認証コードは、チャットに書かずに画面の専用ボタンから入力するよう案内する。
 - PayPayリンクはチャットに貼らず、お支払い画面のフォームから送るよう案内する。
@@ -7810,11 +7868,11 @@ def build_ai_system_prompt(state, question=""):
 
 # チートについて（質問にはこれに沿って答える）
 - 商品
-  - bsre：オーナーいちおし。楽しめて、しかも安定していて、チート界で一番強い。最近アップデートが来て、9v1のスパイクでも全部弾除けするレベルの強さ。¥5,000（証明書込み）。避け動画は、サーバーにあるbsreの案内の中で見られる
+  - bsre：オーナーいちおし。楽しめて、しかも安定していて、チート界で一番強い。最近アップデートが来て、9v1のスパイクでも全部弾除けするレベルの強さ。{cheat_guide.product_price_text("bs")}。避け動画は、サーバーにあるbsreの案内の中で見られる
   - bsクラック：1つのチートに3つのチートが入っている（bs（old）・Switchgear+（new）など）。メニューで切り替えて使える。色んな機能を試したい方、高レートで勝ちたい方、転売用に使いたい方向けで、2番目におすすめ。まだ出回っていない。新バージョンにも対応。¥5,000（証明書込み）。本体は ¥1,600 もしない。
   - tale：コスパが良くて安く、機能もたくさんある「楽しむ専用」のチート。それでもマスター2くらいまでは十分いける。¥3,000（証明書込み）。
 - おすすめを聞かれたら：一番は、自分の用途に合ったチートを選ぶこと（楽しみたい・安く済ませたい・色んな機能を試したい・高レートで勝ちたい など、目的を聞いて選ぶ）。迷っているなら bsre を選んでおけば間違いなし✅（オーナーいちおし）。2番目は bsクラック。
-- 料金は「導入のお手伝い＋証明書」の料金。bsre の本体（アプリそのもの）は、お支払いのあと、こちらで買ってチケットに届ける（本体代は、証明書を待っている間にチケットの画面で案内する。AIからは本体の金額を言わない。聞かれたら「お支払いのあとにチケットでご案内します」）。bsクラックの本体はお客様が自分で購入する（どこで買うかは、購入後の導入の案内で伝える）。
+- 料金は「導入のお手伝い＋証明書」の料金。bsre の本体（アプリそのもの）は、お支払いのあと、こちらで買ってチケットに届ける（本体代は、証明書を待っている間にチケットの画面で案内する。AIからは本体の金額を言わない。聞かれたら「お支払いのあとにチケットでご案内します」）。bsクラックの本体はお客様が自分で購入する（どこで買うかは、購入後の導入の案内で伝える）。{_ai_sale_line()}
 - 証明書とは：iPhoneにチートのアプリを入れるために必要な、そのiPhone専用の「許可証」のようなファイル。こちらで作って渡す（料金に込み）。お客様が自分で用意・購入するものではない。証明書が分からないお客様には、この言い方でかみくだいて説明する。
 - tale（iPhone）：お支払いのあと、チケットの案内でUDID（iPhone1台ごとに違う番号）を調べて「UDIDを送る」から送ってもらう。それを使って担当が証明書を作り、チケットに送る。届くまでお客様がすることはなく、待ってもらうだけ（届くと案内が自動で次に進む）。届く前に先の手順を案内しない。届いたあと、チケットの案内で入れ方（MEGAのアプリ・ipaのダウンロード → 証明書の保存 → GBox というアプリでアプリにする）に進む。
 - bsre（iPhone）：tale と同じく、お支払いのあと、まずUDIDを送ってもらい、担当が証明書を作ってチケットに送る（届くまで待ってもらうだけ。届く前に先の手順を案内しない）。UDIDを送ったあと、証明書を待っている間に、チケットに「bsre 本体代のお支払い」の画面が出る（PayPay で払うだけ。ほかのアプリを入れたり、ほかのお金を買ったりする必要はない）。お支払いを確認したら、こちらで本体を買ってチケットに届ける。証明書と本体が届いたら、本体と証明書を「ファイル」に保存 → GBox というアプリでアプリにする → アプリに出るアクティベーションコードを「コードを送る」から送る、を1ステップずつ案内する（担当が使えるようにしたら終わり）。本体を買った方には、アップデート・BAN が増えたときのお知らせが DM で届き、買った方だけの配布にも参加できる。アプリを入れ直して、また「ログイン失敗」と出たときは、「bsreコード」のチャンネル（bsre 本体を買った方にだけ見える）の「コードを送る」から送れば、自動で使えるようになる。
@@ -7844,6 +7902,18 @@ def build_ai_system_prompt(state, question=""):
 # このお客様の注文
 {order_text}
 """
+
+
+def _ai_sale_line():
+    """AIに渡す、bsre のセールの説明（セール中だけ）。本体の金額そのものは、いつもどおり言わない。"""
+    if not cheat_guide.on_sale():
+        return ""
+    return (
+        f"\n- 今、bsre だけのセール中（{cheat_guide.sale_until_text()} まで）：導入は料金表のセールの料金。"
+        f"bsre の本体代と、期限の延長も ¥{cheat_guide.BODY_PRICE - cheat_guide.body_price():,}引き"
+        "（本体の金額そのものは言わない）。終わるまでに注文を確定した方は、セールの料金になる。"
+        "セールを延ばす・ほかの商品も安くする約束はしない。"
+    )
 
 
 def _buy_product_key(text):
@@ -8817,7 +8887,6 @@ def render_trophy_board(guild_id):
 
 
 # ---- チート bsre の案内（/貼る bsre） ----
-BSRE_PRICE = cheat_guide.PRODUCTS["bs"]["price"]   # 証明書込みの料金（チケットと同じ）
 BSRE_VIDEO_PATH = os.path.join(BASE_DIR, "assets", "bsre_video.mp4")   # bsre の避け動画（案内の中に出す）
 BSRE_VIDEO_FILENAME = "bsre_video.mp4"
 BSRE_STATUS = "最新版対応・もう使えます"          # 状態の表示（例："アップデート中"。空にすると出さない）
@@ -8834,6 +8903,11 @@ def bsre_video_files():
 
 def render_bsre_board(guild_id):
     status = f"\n-# {BSRE_STATUS_EMOJI} **{BSRE_STATUS}**" if BSRE_STATUS else ""
+    usual, price = cheat_guide.PRODUCTS["bs"]["price"], cheat_guide.product_price("bs")   # 証明書込みの料金（チケットと同じ）
+    price_text = f"# ¥{price:,}\n"
+    if price < usual:   # 貼った案内はセールが終わっても残るので、いつまでかと、そのあとの料金も書く
+        price_text = (f"# ~~¥{usual:,}~~ → ¥{price:,}\n"
+                      f"-# ⏰ **{cheat_guide.sale_until_text()} まで** のセールです。そのあとは ¥{usual:,} に戻ります\n")
     video = None
     if os.path.exists(BSRE_VIDEO_PATH):
         video = discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{BSRE_VIDEO_FILENAME}"))
@@ -8856,7 +8930,7 @@ def render_bsre_board(guild_id):
         _container(
             _text(
                 "## 💰 料金\n"
-                f"# ¥{BSRE_PRICE:,}\n"
+                f"{price_text}"
                 "-# 導入に必要な証明書込みの料金です\n\n"
                 "> 📲 導入はチケットの中で、1ステップずつ案内します\n"
                 "> 🗝️ チケットのメニューで **チート** を選んでください"

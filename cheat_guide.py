@@ -2,6 +2,7 @@
 
 文を直したいときは、このファイルだけ書き換えればよい。
 - PRODUCTS     : チケットのメニューに出す商品
+- SALE         : 期間限定のセール（値段と、いつからいつまでか）
 - 各ステップは {"title": 見出し, "body": 本文, "links": [(ボタンの文字, URL), ...]}
   あってもなくてもよいもの："section"（まとまりの名前）・"image"（assets/ の中の画像）・
   "tip"（うまくいかないとき）・"image_note"（画像の下の一言）・"android"（Android だけ差し替える title・body・image）
@@ -13,6 +14,8 @@
 - tale の Android はスタッフに引き継ぐ（"handoff"）
 """
 import re
+import time
+from datetime import datetime, timedelta, timezone
 
 
 REGEAR_URL = "https://regear.cc/r/84NbBc"
@@ -54,6 +57,56 @@ PRODUCTS = {
         "price": 3000,
     },
 }
+
+# 期間限定のセール。start〜until の間だけ、ここの値段になる。過ぎたら、何もしなくても元の値段に戻る。
+# 終わっても消さなくてよい（セール中に確定した注文を、その値段のままにするのに使う）。次のセールのときに書き換える。
+# 値段を出すときは、PRODUCTS の "price" や BODY_PRICE をそのまま使わずに、下の product_price()・body_price() を使う
+SALE = {
+    "start": 1798157820,         # 2026年12月25日 9:17（日本時間。お知らせを出したとき）
+    "until": 1798251480,         # 2026年12月26日 11:18（日本時間）
+    "products": {"bs": 4000},    # 導入（証明書込み）の料金。書いていない商品は、いつもの料金のまま
+    "body": 7500,                # bsre 本体・期限の延長（1ヶ月）の代金
+}
+_JST = timezone(timedelta(hours=9))
+
+
+def on_sale(*moments):
+    """渡した時刻のどれか1つでもセール中なら True（何も渡さなければ、今）。None は数えない。"""
+    if not SALE:
+        return False
+    return any(m and SALE["start"] <= m < SALE["until"] for m in (moments or (time.time(),)))
+
+
+def product_price(key, *moments):
+    """導入（証明書込み）の料金。渡した時刻（なければ今）がセール中なら、セールの料金。決まっていない商品は None。"""
+    price = (PRODUCTS.get(key) or {}).get("price")
+    sale = SALE["products"].get(key) if on_sale(*moments) else None
+    return sale if price and sale else price
+
+
+def body_price(*moments):
+    """bsre 本体（1ヶ月）の代金。渡した時刻（なければ今）がセール中なら、セールの代金。"""
+    return SALE["body"] if on_sale(*moments) and SALE.get("body") else BODY_PRICE
+
+
+def sale_until_text():
+    """セールが終わる日と時刻（例：12月26日 11:18）。"""
+    end = datetime.fromtimestamp(SALE["until"], _JST)
+    return f"{end.month}月{end.day}日 {end:%H:%M}"
+
+
+def product_price_text(key):
+    """料金表・AIに出す料金。セール中は、いつまでかも書く。"""
+    price, now = PRODUCTS[key]["price"], product_price(key)
+    if now == price:
+        return f"**¥{price:,}**（証明書込み）"
+    return f"~~¥{price:,}~~ **¥{now:,}**（証明書込み・{sale_until_text()} までのセール）"
+
+
+def product_description(key):
+    """チケットのメニューに出す説明。セール中は、料金のところをセールの料金にする。"""
+    text, price, now = PRODUCTS[key]["description"], PRODUCTS[key].get("price"), product_price(key)
+    return text if now == price else text.replace(f"¥{price:,}", f"⏰セール中 ¥{now:,}", 1)
 
 # 1. 証明書を作る：お客様がUDIDを調べて「UDIDを送る」から送る → りなのDMに届く →
 #    スタッフが証明書を作って、このチケットに送る。届くまでお客様は先に進めない（"cert": True）。
@@ -816,7 +869,7 @@ BS_STEPS = [
 # 証明書を待っている間に「bsre 本体代のお支払い」の画面を出し（main.py の render_body_pay）、
 # りなが「受け取りました」を押したら本体を用意して、ダウンロードのリンクをチケットに届ける。
 # 最後に、入れた bsre のアプリの「ログイン失敗」の画面で「コピー」したもの（コード入りのリンク）を送ってもらい、使えるようにする。
-BODY_PRICE = 8000          # bsre 本体（1ヶ月）の代金。導入代とは別。週のまとめの2割には入れない
+BODY_PRICE = 8000          # bsre 本体（1ヶ月）の、いつもの代金（出すときは body_price()）。導入代とは別。週のまとめの2割には入れない
 BODY_TERM = "1ヶ月"
 BODY_STEP = {
     "section": "bsre 本体を保存",
