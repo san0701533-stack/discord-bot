@@ -18,11 +18,12 @@ MOVING = {
     1584887955661660180: "bsreコード", 1579135877580328980: "チュートリアル", 1569638551321313342: "チケット",
     1570197034903011338: "bs", 1569061995565547550: "ガチバ", 1569067118534721606: "トロ",
 }
-# 引っ越しても変わらないもの：人、情報用サーバーのチャンネル、もう消えたロール・チケット
+# 引っ越しても変わらないもの：人・Bot、情報用サーバーのチャンネル、もう消えたロール・チケット
 STAYING = {
     1318679308688036023, 1462791798891090084,
     1580160257462767649, 1580162249618759692, 1580162699357200516, 1582297099767259176, 1584889382001975406,
     1569106427065401354, 1577276578088358002, 1581987424085610557, 1581988759044358184,
+    1571822760760442930,   # 引っ越し用のBot
 }
 NEW = {old: 1600000000000001000 + i for i, old in enumerate(MOVING)}
 
@@ -38,7 +39,9 @@ OLD_GUILD, NEW_GUILD = 1569061615230386197, 1600000000000000001
 
 
 class Role:
-    def __init__(self, i, name): self.id, self.name = i, name
+    def __init__(self, i, name, guild=None): self.id, self.name, self.guild = i, name, guild
+    @property
+    def members(self): return [m for m in self.guild.members.values() if self in m.roles]
 class Member:
     bot = False
     def __init__(self, guild, *roles): self.id, self.guild, self.roles = 42, guild, list(roles)
@@ -119,11 +122,13 @@ ENV = {"STAFF_CHANNEL_ID": "1578417977026420828", "GUILD_ID": str(OLD_GUILD), "B
 
 class IdTests(unittest.TestCase):
     def check(self, got, guild, new):
+        def both(old):   # スタッフなどは、切り替えたあとも、前のサーバーの人にも効く
+            return list(dict.fromkeys((new(old), old)))
         self.assertEqual(got["home"], guild)
-        self.assertEqual(got["staff"], [new(1569062644919566336), 1569106427065401354])
-        self.assertEqual(got["extra"], [new(1571087140886937672)])
-        self.assertEqual(got["test"], sorted([new(1569062644919566336), new(1571087140886937672)]))
-        self.assertEqual(got["exempt"], [new(1571024474927800362)])
+        self.assertEqual(got["staff"], [*both(1569062644919566336), 1569106427065401354])
+        self.assertEqual(got["extra"], both(1571087140886937672))
+        self.assertEqual(got["test"], sorted(both(1569062644919566336) + both(1571087140886937672)))
+        self.assertEqual(got["exempt"], sorted(both(1571024474927800362)))
         self.assertEqual(got["one"], [new(i) for i in (1575153786266325062, 1575153532619726908, 1569067475725713609,
                                                        1571024474927800362, 1578417977026420828)])
         self.assertEqual(sorted(got["boards"].values()), sorted(new(i) for i in list(MOVING)[7:]))
@@ -140,15 +145,25 @@ class IdTests(unittest.TestCase):
         self.check(run(IDS, "1569062644919566336\t1600000000000009999\tちがう表\n", **ENV), OLD_GUILD, lambda i: i)
 
     def test_every_id_in_the_code_is_sorted_out(self):
-        # 本サーバーのIDを書くときは moved(…) で囲む。囲まなくてよいものは STAYING に足す
+        # 本サーバーのIDを書くときは moved(…) か both(…) で囲む。囲まなくてよいものは STAYING に足す
         for name in sorted(f for f in os.listdir(ROOT) if f.endswith(".py")):
             with open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 text = f.read()
-            for match in re.finditer(r"(moved\()?\b(\d{17,20})\b", text):
+            for match in re.finditer(r"((?:moved|both)\()?\b(\d{17,20})\b", text):
                 wrapped, number = bool(match[1]), int(match[2])
                 if number == OLD_GUILD or (name, number) in {("sales_filter.py", i) for i in MOVING}:
                     continue   # サーバーそのもの／main.py がまとめて切り替える
                 self.assertTrue(number in MOVING if wrapped else number in STAYING, f"{name}: {number}")
+
+    def test_table_in_the_repository(self):
+        with open(os.path.join(ROOT, "id-table.txt"), encoding="utf-8") as f:
+            rows = re.findall(r"^(\d{17,20})\t(\d{17,20})\b", f.read(), re.MULTILINE)
+        real = {int(old): int(new) for old, new in rows}
+        self.assertEqual(len(real), len(rows))
+        self.assertEqual(len(set(real.values())), len(rows))
+        self.assertFalse(set(real) & set(real.values()))
+        self.assertLessEqual({OLD_GUILD, *MOVING}, set(real))
+        self.assertFalse(STAYING & set(real))
 
 
 BOARDS = r'''
@@ -247,14 +262,144 @@ done()
 '''
 
 
+MOVED = r"""
+from types import SimpleNamespace as N
+discord.Member = Member                       # スタッフかどうかを、偽物の人でも見られるように
+ROLES = {1569062644919566336: "オーナー", 1571087140886937672: "従業員", 1571024474927800362: "購入者", 1575153786266325062: "無言チケット"}
+for g in (new, old):
+    g.roles = [Role(main.id_in(g.id, main.moved(i)), name, g) for i, name in ROLES.items()]
+    g.roles += [Role(g.id + n, name, g) for n, name in enumerate(("常連", "VIP", "bsre購入者"), 1)]
+def put(guild, i, *names):
+    m = guild.members[i] = Member(guild, *[r for r in guild.roles if r.name in names])
+    m.id = i
+    return m
+def later(value=None):
+    async def call(*a, **k): return value
+    return call
+calls = []
+def record(name, *keys):
+    async def call(*a, **k): calls.append([name, *[a[i].id for i in keys]])
+    return call
+
+async def go():
+    # スタッフ・警告を出さない人・罰ロール
+    result["staff"] = [main.is_staff(put(g, 50, name)) for g in (new, old) for name in ("オーナー", "従業員", "購入者")]
+    result["exempt"] = [main.has_warn_exempt_role(put(g, 51, "購入者")) for g in (new, old)]
+    for g in (new, old):
+        m = put(g, 52); m.add_roles = later(); m.add_roles = lambda role, reason, g=g: record("罰", 0)(role)
+        await main.punish_no_order(g, 52, "test")
+    # チケットを見られる人：もう片方のサーバーのロールは、さがしに行かない
+    for g in (new, old):
+        result.setdefault("access", []).append([t.id for t in await main.ticket_extra_access_targets(g)])
+    # 常連・VIP：どちらかで持っていれば効く（強いほう）
+    put(old, 60, "VIP"); put(new, 60, "常連"); put(old, 61, "常連"); put(info, 62, "VIP")
+    result["tier"] = [(main.loyalty_tier_of(i) or {}).get("label") for i in (60, 61, 62)]
+    result["guild"] = [getattr(main._customer_guild(i), "id", None) for i in (60, 61, 62)]
+    # bsre購入者へのお知らせ：両方のサーバーの人に、1回ずつ
+    put(old, 70, "bsre購入者"); put(new, 70, "bsre購入者"); put(old, 71, "bsre購入者")
+    result["buyers"] = [[m.id, m.guild.id] for m in main.bsre_buyers()]
+    # 案内のリンクは、出したサーバーのチャンネル
+    result["links"] = [[link in json.dumps(main.AUTO_BOARDS["ガチバ"][1](g.id).to_components()) for link in
+                        (f"{g.id}/{main.id_in(g.id, main.PRICE_BOARD_TICKET_CHANNEL_ID)}" for g in (new, old))] for g in (new, old)]
+    # 招待：前のサーバーから来た人は、招待に数えない
+    main.refresh_invite_uses = later({"code": 1})
+    main.invite_uses[new.id] = {"code": 0}
+    main.invite_store.add_link("code", 999, new.id, 1)
+    put(old, 80)
+    for i in (80, 81):
+        await main.track_invited_member(put(new, i))
+    result["invited"] = [main.invite_store.referral_of(i) is not None for i in (80, 81)]
+    # リンク禁止：どちらのサーバーでも止める。情報用サーバーでは何もしない
+    main.ensure_link_block_rule = record("ルール", 0)
+    main.post_link_block_check = later()
+    await main.setup_link_block_rule()
+    main.handle_link_block_hit = record("止めた", 0)
+    for g in (new, old, info):
+        g.fetch_automod_rules = later([N(name=main.LINK_BLOCK_RULE_NAME, id=g.id + 9)])
+        message = N(guild=g, author=put(g, 90), channel=g.channels[main.AUTO_BOARDS["認証"][0]], content="https://t.me/x", delete=later())
+        await main.on_link_block_message(message)
+    for g, rule in ((new, new.id + 9), (old, old.id + 9), (old, new.id + 9)):
+        await main.on_link_block_automod(N(
+            action=N(type=discord.AutoModRuleActionType.block_message), guild=g, guild_id=g.id, rule_id=rule, member=g.members[90],
+            channel_id=1, content="x", matched_content="x", matched_keyword="x"))
+    # 実績：どちらに書いても数えて、両方の名前の数字を合わせる
+    rooms = {i: N(id=i, name="【🏆】実績-10") for i in main.JISSEKI_CHANNEL_IDS}
+    for room in rooms.values():
+        room.edit = lambda name, reason, room=room: later()(setattr(room, "name", name))
+    main.bot.wait_until_ready, main.bot.get_channel = later(), rooms.get
+    for n, room in enumerate(rooms.values()):
+        post = N(id=n + 1, channel=room, author=put(new, 91), type=discord.MessageType.default)
+        if main.jisseki_counted(post): main.jisseki_add(post.id)
+    await main._jisseki_rename_loop()
+    result["jisseki"] = [room.name for room in rooms.values()]
+asyncio.run(go())
+result["calls"] = calls
+done()
+"""
+NUKE = r"""
+from types import SimpleNamespace as N
+import anti_nuke
+COPY_BOT = 1571822760760442930
+def guard():
+    g = anti_nuke.AntiNuke(N(user=N(id=1), get_guild=main.bot.get_guild, dispatch=lambda *a: None), 1)
+    g.did = []
+    async def save_now(guild, force): g.did.append(["保存", guild.id]); g.snapshots[guild.id] = {"enabled": True}
+    async def notify(text): g.did.append(["DM", "新しいRSGY" in text])
+    async def handle_attack(guild, actor, count): g.did.append(["荒らし", actor.id])
+    g.save_now, g.notify, g.handle_attack = save_now, notify, handle_attack
+    return g
+anti_nuke._permission_warnings = lambda guild: []
+async def go():
+    for name, snapshots in {"有効": {OLD_GUILD: {"enabled": True}}, "無効": {OLD_GUILD: {"enabled": False}}, "なし": {},
+                            "新しいほうで止めた": {OLD_GUILD: {"enabled": True}, NEW_GUILD: {"enabled": False}}}.items():
+        g = guard(); g.snapshots.update(snapshots)
+        await g.carry_over(main.RSGY_GUILD_ID, main.HOME_GUILD_ID); await g.carry_over(main.RSGY_GUILD_ID, main.HOME_GUILD_ID)
+        result[name] = g.did
+    for name, reason in {"コピー": "サーバーの引っ越し", "ほかの操作": None}.items():
+        g = guard(); g.snapshots[NEW_GUILD] = {"enabled": True}
+        for n in range(8):
+            await g.on_audit_log_entry_create(N(guild=new, action=anti_nuke.A.webhook_create, user_id=COPY_BOT, reason=reason,
+                                                user=N(id=COPY_BOT, bot=True), target=None, _target_id=n))
+        await asyncio.sleep(0)
+        result[name] = g.did
+asyncio.run(go())
+done()
+"""
+
+
 class TwoServersTests(unittest.TestCase):
-    """引っ越しの途中は、Bot が前と新しいサーバーの両方にいる。"""
+    """お客様が移り終わるまでは、Bot が前と新しいサーバーの両方にいる。切り替えても、どちらも今までどおり動く。"""
 
     def test_before_the_switch(self):
         self.assertEqual(run(TWO_SERVERS), {"guild": OLD_GUILD, "tier": "常連", "again": [], "up": ["VIP"]})
 
     def test_after_the_switch(self):
         self.assertEqual(run(TWO_SERVERS, table()), {"guild": NEW_GUILD, "tier": "VIP", "again": [], "up": ["VIP"]})
+
+    def test_both_servers_keep_working(self):
+        got = run(MOVED, table())
+        self.assertEqual(got["staff"], [True, True, False] * 2)
+        self.assertEqual(got["exempt"], [True, True])
+        self.assertEqual(got["access"], [[NEW[1571087140886937672]], [1571087140886937672]])
+        self.assertEqual(got["tier"], ["VIP", "常連", None])
+        self.assertEqual(got["guild"], [NEW_GUILD, OLD_GUILD, None])
+        self.assertEqual(got["buyers"], [[70, NEW_GUILD], [71, OLD_GUILD]])
+        self.assertEqual(got["links"], [[True, False], [False, True]])
+        self.assertEqual(got["invited"], [False, True])
+        self.assertEqual(got["jisseki"], ["【🏆】実績-12"] * 2)
+        self.assertEqual(got["calls"], [
+            ["罰", NEW[1575153786266325062]], ["罰", 1575153786266325062],
+            ["ルール", NEW_GUILD], ["ルール", OLD_GUILD],
+            ["止めた", NEW_GUILD], ["止めた", OLD_GUILD],   # 書き込みを見つけたとき
+            ["止めた", NEW_GUILD], ["止めた", OLD_GUILD],   # AutoMod が止めたとき
+        ])
+
+    def test_nuke_guard_moves_too(self):
+        got = run(NUKE, table())
+        self.assertEqual(got["有効"], [["保存", NEW_GUILD], ["DM", True]])   # 1回だけ
+        for name in ("無効", "なし", "新しいほうで止めた", "コピー"):
+            self.assertEqual(got[name], [], name)
+        self.assertEqual(got["ほかの操作"], [["荒らし", 1571822760760442930]])
 
 
 if __name__ == "__main__":

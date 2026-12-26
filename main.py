@@ -169,6 +169,7 @@ if not DISCORD_TOKEN:
 # 引っ越し用のBot（spam-bot の server-copy）がくれる id-table.txt（前のID → 新しいID）を、main.py と同じ所に置いて
 # 起動すると、下の moved(…) で囲んだIDと、環境変数のIDが、新しいサーバーのものに切り替わる。
 # ファイルを消して起動すると、前のサーバーに戻る。
+# お客様が移り終わるまでは、Bot が前と新しいサーバーの両方にいるので、切り替えたあとも、前のサーバーのチケットなどは今までどおり動く。
 RSGY_GUILD_ID = 1569061615230386197   # 引っ越す前のサーバー
 ID_TABLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "id-table.txt")
 
@@ -188,6 +189,7 @@ def _load_id_table():
 
 
 ID_TABLE = _load_id_table()
+OLD_IDS = {new: old for old, new in ID_TABLE.items()}
 
 
 def moved(discord_id):
@@ -195,15 +197,25 @@ def moved(discord_id):
     return ID_TABLE.get(discord_id, discord_id)
 
 
+def both(discord_id):
+    """引っ越したあとは、新しいIDと前のIDの両方（前のサーバーの人・チケットにも、今までどおり効くように）。"""
+    return list(dict.fromkeys((moved(discord_id), discord_id)))
+
+
+def id_in(guild_id, discord_id):
+    """moved(…) のIDを、そのサーバーでのIDにする（前のサーバーでは、前のロール・チャンネルを使うように）。"""
+    return (OLD_IDS if guild_id == RSGY_GUILD_ID else ID_TABLE).get(discord_id, discord_id)
+
+
 if ID_TABLE:
     for _name in [n for n in os.environ if n.endswith(("_ID", "_IDS"))]:
         os.environ[_name] = re.sub(r"\d{17,20}", lambda m: str(moved(int(m[0]))), os.environ[_name])
-sales_filter.TEST_ROLE_IDS = frozenset(map(moved, sales_filter.TEST_ROLE_IDS))
-HOME_GUILD_ID = moved(RSGY_GUILD_ID)   # お客様がいる本サーバー
+sales_filter.TEST_ROLE_IDS = frozenset(i for role_id in sales_filter.TEST_ROLE_IDS for i in both(role_id))
+HOME_GUILD_ID = moved(RSGY_GUILD_ID)   # 本サーバー
 
 
 STAFF_ROLES = [
-    moved(1569062644919566336),
+    *both(1569062644919566336),
     1569106427065401354,   # もう消えたロール
 ]
 
@@ -212,7 +224,7 @@ TICKET_CATEGORY = "チケット"
 # スタッフと同じ扱いにする追加のユーザー・ロール（どちらのIDでもよい）
 # チケットの閲覧・書き込み・閉じる/再開/削除・注文の状態変更ができる（スタッフ通知のメンションには入れない）
 TICKET_EXTRA_ACCESS_IDS = [
-    moved(1571087140886937672),
+    *both(1571087140886937672),
 ]
 
 # ---- 注文受付まわりの設定（すべて任意） ----
@@ -270,7 +282,7 @@ WARN_EXEMPT_IDS = {1577276578088358002}
 WARN_SILENCE_IDS = {1581988759044358184}
 # このロールを持っている人には、無言チケットの警告・罰ロールを出さない
 WARN_EXEMPT_ROLE_IDS = {
-    moved(1571024474927800362),   # 実績ロール（/実績 で付けるロール）
+    *both(1571024474927800362),   # 実績ロール（/実績 で付けるロール）
 }
 # 上のユーザーへ1回だけ送るお知らせ（同じ文がすでにあれば再起動しても送らない）
 WARN_BUG_NOTICE = (
@@ -279,7 +291,8 @@ WARN_BUG_NOTICE = (
 )
 
 # ---- 実績（/実績 コマンド） ----
-JISSEKI_CHANNEL_ID = moved(1569067475725713609)     # お客様に実績を書いてもらうチャンネル
+JISSEKI_CHANNEL_IDS = both(1569067475725713609)     # お客様に実績を書いてもらうチャンネル（引っ越したあとは、両方のサーバーの分）
+JISSEKI_CHANNEL_ID = JISSEKI_CHANNEL_IDS[0]
 JISSEKI_ROLE_ID = moved(1571024474927800362)        # /実績 でチケットを開いた人に付けるロール
 
 # ---- チートの担当（りな） ----
@@ -345,6 +358,7 @@ class SupportBot(commands.Bot):
             backup_user_id=NUKE_BACKUP_USER_ID,
             exclude_channel=is_ticket,
             whitelist_bot_ids=NUKE_WHITELIST_BOT_IDS,
+            moved_guild=(RSGY_GUILD_ID, HOME_GUILD_ID),
             command_user_ids={COMMAND_OWNER_ID},
         )
         if os.environ.get("BRIDGE_KEY"):
@@ -503,6 +517,11 @@ def is_staff_user_id(user_id):
     return False
 
 
+def shop_guilds():
+    """お店のサーバー（本サーバーが先。引っ越したあとは、まだお客様がいる前のサーバーも入る）。"""
+    return [guild for guild in map(bot.get_guild, both(RSGY_GUILD_ID)) if guild is not None]
+
+
 def is_command_owner(user):
     return user is not None and user.id == COMMAND_OWNER_ID
 
@@ -528,6 +547,8 @@ async def ticket_extra_access_targets(guild):
     """追加で閲覧できるユーザー・ロールを、サーバー内のロールかメンバーとして取り出す。"""
     targets = []
     for target_id in TICKET_EXTRA_ACCESS_IDS:
+        if id_in(guild.id, target_id) != target_id:
+            continue   # もう片方のサーバーのロール
         target = guild.get_role(target_id) or guild.get_member(target_id)
         if target is None:
             try:
@@ -1370,7 +1391,7 @@ async def identify_test_orders():
     guild = bot.get_guild(int(target)) if target.isdigit() else None
     if guild:
         for role_id in sorted(sales_filter.TEST_ROLE_IDS):
-            if guild.get_role(role_id) is None:
+            if id_in(guild.id, role_id) == role_id and guild.get_role(role_id) is None:
                 logger.warning("集計除外用のロールが見つかりません。ロールIDを確認してください (%s)", role_id)
     remember_test_orders(sales_filter.test_buyers(bot.guilds))
 
@@ -1597,24 +1618,17 @@ LOYALTY_BY_KEY = {tier["key"]: tier for tier in LOYALTY_TIERS}
 def loyalty_role(guild, tier):
     """そのサーバーの常連・VIPのロール（なければ None）。"""
     if tier["role_id"]:
-        return guild.get_role(tier["role_id"])
+        return guild.get_role(id_in(guild.id, tier["role_id"]))
     return discord.utils.get(guild.roles, name=tier["role_name"])
 
 
 def loyalty_tier_of(user_id):
     """その人が持っている常連・VIPのうち、一番上のもの（持っていなければ None）。"""
-    for guild in bot.guilds:
-        if not is_main_guild(guild):
-            continue
-        member = guild.get_member(user_id)
-        if member is None:
-            continue
-        held = {role.id for role in member.roles}
-        for tier in LOYALTY_TIERS:
-            role = loyalty_role(guild, tier)
-            if role is not None and role.id in held:
-                return tier
-    return None
+    found = []
+    for guild in shop_guilds():
+        held = {role.id for role in getattr(guild.get_member(user_id), "roles", [])}
+        found += [tier for tier in LOYALTY_TIERS if getattr(loyalty_role(guild, tier), "id", None) in held]
+    return max(found, key=loyalty_rank, default=None)
 
 
 def loyalty_tier_for_count(count):
@@ -4383,8 +4397,8 @@ def bsre_notice_text(stage, until, guild_name=None):
 
 
 def _customer_guild(user_id):
-    """このお客様がいる本サーバー。いなければ None。"""
-    return next((g for g in bot.guilds if is_main_guild(g) and g.get_member(user_id) is not None), None)
+    """このお客様がいるお店のサーバー（両方にいれば本サーバー）。いなければ None。"""
+    return next((g for g in shop_guilds() if g.get_member(user_id) is not None), None)
 
 
 async def _bsre_thread_note(user_id, text):
@@ -5560,7 +5574,7 @@ def staff_view(state, channel_id, message_id):
 
 async def notify_staff(guild, ticket_channel, panel_message, state, title):
     """スタッフへ一行だけ知らせる（操作は進み具合の画面のスタッフ用ボタンで行う）。"""
-    target = guild.get_channel(STAFF_CHANNEL_ID) if (guild and STAFF_CHANNEL_ID) else None
+    target = guild.get_channel(id_in(guild.id, STAFF_CHANNEL_ID)) if (guild and STAFF_CHANNEL_ID) else None
     if target is None:
         target = ticket_channel
     link = f"　[▸ 画面を開く]({panel_message.jump_url})" if target is not ticket_channel else ""
@@ -7398,7 +7412,7 @@ async def punish_no_order(guild, user_id, reason):
     member = await fetch_ticket_owner_member(guild, user_id)
     if member is None or is_staff(member) or has_warn_exempt_role(member):
         return
-    role = guild.get_role(NO_ORDER_ROLE_ID)
+    role = guild.get_role(id_in(guild.id, NO_ORDER_ROLE_ID))
     if role is None:
         logger.warning("罰ロール(%s)が見つかりません。", NO_ORDER_ROLE_ID)
         return
@@ -7497,7 +7511,7 @@ async def _already_sent_bug_notice(channel):
 
 
 async def _remove_punish_role(guild, user_id):
-    role = guild.get_role(NO_ORDER_ROLE_ID)
+    role = guild.get_role(id_in(guild.id, NO_ORDER_ROLE_ID))
     member = guild.get_member(user_id)
     if role is None or member is None or role not in member.roles:
         return
@@ -8489,7 +8503,7 @@ async def jisseki(interaction: discord.Interaction):
 
     # チケットを開いた人にロールを付ける
     member = await fetch_ticket_owner_member(interaction.guild, owner_id)
-    role = interaction.guild.get_role(JISSEKI_ROLE_ID)
+    role = interaction.guild.get_role(id_in(interaction.guild_id, JISSEKI_ROLE_ID))
     if role is None:
         logger.warning("実績ロール(%s)が見つかりません。", JISSEKI_ROLE_ID)
     elif member is not None and role not in member.roles:
@@ -8501,7 +8515,7 @@ async def jisseki(interaction: discord.Interaction):
     sent = await safe_send(
         channel,
         "# 依頼が終わりました\n"
-        f"<#{JISSEKI_CHANNEL_ID}>ここに実績を記入してください。\n"
+        f"<#{id_in(interaction.guild_id, JISSEKI_CHANNEL_ID)}>ここに実績を記入してください。\n"
         "内容例 ＠対応者 ◯◯を買いました。りなさんイケメンでした！\n"
         f"<@{owner_id}>",
         allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
@@ -8626,7 +8640,7 @@ _jisseki_count = {"pending": None, "counted": None, "task": None, "last": 0.0}
 
 def jisseki_counted(message):
     """実績として数える書き込みか（Bot・スタッフ・システムのメッセージは数えない）。"""
-    return (message.channel.id == JISSEKI_CHANNEL_ID
+    return (message.channel.id in JISSEKI_CHANNEL_IDS
             and not message.author.bot
             and not is_staff(message.author)
             and not is_command_owner(message.author)
@@ -8722,11 +8736,11 @@ async def _jisseki_rename_loop():
         add = _jisseki_pending()
         if add == 0:   # 待っている間に、増えた分と消された分が打ち消し合った
             break
+        reason = f"実績が{add}件増えた" if add > 0 else f"実績が{-add}件消された"
         try:
             channel = bot.get_channel(JISSEKI_CHANNEL_ID) or await bot.fetch_channel(JISSEKI_CHANNEL_ID)
             new_name = jisseki_channel_name(channel.name, add)
             if new_name != channel.name:
-                reason = f"実績が{add}件増えた" if add > 0 else f"実績が{-add}件消された"
                 await channel.edit(name=new_name, reason=reason)
         except discord.Forbidden:
             logger.warning("実績チャンネルの名前を変えられません（Botに「チャンネルの管理」の権限が必要です）。")
@@ -8741,6 +8755,11 @@ async def _jisseki_rename_loop():
         _jisseki_count["last"] = time.monotonic()
         _set_jisseki_pending(_jisseki_pending() - add)   # 待っている間に増えた・減った分は次に変える
         logger.info("実績チャンネルの名前を %s にしました", new_name)
+        for channel in filter(None, map(bot.get_channel, JISSEKI_CHANNEL_IDS[1:])):   # 前のサーバーの数字も合わせる
+            try:
+                await channel.edit(name=jisseki_channel_name(channel.name, add), reason=reason)
+            except discord.HTTPException as error:
+                log_http_error("前のサーバーの実績チャンネルの名前の変更", error)
 
 
 @bot.listen("on_message")
@@ -8751,13 +8770,13 @@ async def count_jisseki(message):
 
 @bot.listen("on_raw_message_delete")
 async def uncount_jisseki(payload):
-    if payload.channel_id == JISSEKI_CHANNEL_ID and jisseki_remove([payload.message_id]):
+    if payload.channel_id in JISSEKI_CHANNEL_IDS and jisseki_remove([payload.message_id]):
         schedule_jisseki_rename()
 
 
 @bot.listen("on_raw_bulk_message_delete")
 async def uncount_jisseki_bulk(payload):
-    if payload.channel_id == JISSEKI_CHANNEL_ID and jisseki_remove(payload.message_ids):
+    if payload.channel_id in JISSEKI_CHANNEL_IDS and jisseki_remove(payload.message_ids):
         schedule_jisseki_rename()
 
 
@@ -8851,11 +8870,11 @@ def _board_header(title, subtitle, *, banner=True):
 
 def _board_footer(guild_id, note):
     """一番下の枠（依頼・質問の案内とボタン）。"""
-    ticket_url = f"https://discord.com/channels/{guild_id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
+    ticket_url = f"https://discord.com/channels/{guild_id}/{id_in(guild_id, PRICE_BOARD_TICKET_CHANNEL_ID)}"
     return _container(
         _text(
             f"### 📩 ご依頼・ご質問\n"
-            f"頼みたいとき・聞きたいことがあるときは <#{PRICE_BOARD_TICKET_CHANNEL_ID}> からどうぞ。\n"
+            f"頼みたいとき・聞きたいことがあるときは <#{id_in(guild_id, PRICE_BOARD_TICKET_CHANNEL_ID)}> からどうぞ。\n"
             f"-# ✦　{note}"
         ),
         _row(discord.ui.Button(label="依頼する・質問する", emoji="🎫", style=discord.ButtonStyle.link, url=ticket_url)),
@@ -9086,7 +9105,7 @@ def _invite_milestone_lines():
 
 def render_invite_board(guild_id):
     """期間限定の招待キャンペーンの案内（金の枠1枚・番号と線で区切り、右に白い線のアイコン）。"""
-    ticket_url = f"https://discord.com/channels/{guild_id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
+    ticket_url = f"https://discord.com/channels/{guild_id}/{id_in(guild_id, PRICE_BOARD_TICKET_CHANNEL_ID)}"
     return _layout(
         _head(
             "-# R S G Y　　/　　I N V I T E",
@@ -9399,7 +9418,7 @@ def _loyalty_tier_box(guild, tier, number):
 
 def render_loyalty_board(guild):
     """常連・VIPの案内（/貼る 常連）。「何回も買ってくれた方に付く」とだけ書き、何回買ったら付くかの数字は出さない。"""
-    ticket_url = f"https://discord.com/channels/{guild.id}/{PRICE_BOARD_TICKET_CHANNEL_ID}"
+    ticket_url = f"https://discord.com/channels/{guild.id}/{id_in(guild.id, PRICE_BOARD_TICKET_CHANNEL_ID)}"
     regular, vip = LOYALTY_BY_KEY["regular"], LOYALTY_BY_KEY["vip"]
     return _board_view(
         _container(
@@ -9694,6 +9713,9 @@ async def track_invited_member(member):
             # 同時に何人も入ったなどで、どのリンクか1つに絞れない（手で付けるときは /メンバー 招待を付ける）
             logger.warning("誰の招待か1つに絞れませんでした: %s（%s）候補=%s", member, member.id, used)
             return
+        if any(g.id != guild.id and g.get_member(member.id) is not None for g in shop_guilds()):
+            logger.info("引っ越してきた人なので、招待には数えません: %s（%s）", member, member.id)
+            return
         code = used[0]
         inviter_id = invite_store.link_owner(code)
         if member_has_paid_order(member.id):
@@ -9854,7 +9876,7 @@ LINK_BLOCK_PATTERNS = [
     r"(?i)\bt(elegram)?\.me(/|\s|$)",   # テレグラムのリンクは全部（t.me/… ・telegram.me/…）
     r"(?i)(discord\.gg|discord(app)?\.com/invite)/regeared",
 ]
-_link_block_state = {"rule_id": None, "recent": {}}
+_link_block_state = {"rule_ids": {}, "recent": {}}   # rule_ids：サーバー → AutoModのルール
 
 link_block_group = app_commands.Group(
     name="リンク禁止", description="貼られたくないリンクを、送る前に止める（オーナー用）",
@@ -9895,7 +9917,7 @@ def link_block_match(content, keywords=()):
 async def find_link_block_rule(guild):
     for rule in await guild.fetch_automod_rules():
         if rule.name == LINK_BLOCK_RULE_NAME:
-            _link_block_state["rule_id"] = rule.id
+            _link_block_state["rule_ids"][guild.id] = rule.id
             return rule
     return None
 
@@ -9941,7 +9963,7 @@ async def save_link_block_rule(guild, keywords, reason):
                 rule = await guild.create_automod_rule(name=LINK_BLOCK_RULE_NAME, **settings)
             else:
                 rule = await rule.edit(**settings)
-            _link_block_state["rule_id"] = rule.id
+            _link_block_state["rule_ids"][guild.id] = rule.id
             return rule, with_timeout
         except discord.Forbidden:
             if not with_timeout:
@@ -9971,19 +9993,12 @@ async def setup_link_block_rule():
     if getattr(bot, "_link_block_ready", False):
         return
     bot._link_block_ready = True
-    for guild in bot.guilds:
-        if not is_main_guild(guild):
-            continue   # 情報用の別サーバー・引っ越しの途中のもう片方では、何もしない
+    for guild in shop_guilds():   # 情報用の別サーバーでは、何もしない
         await ensure_link_block_rule(guild)
         try:
             await post_link_block_check(guild, only_if_new=True)
         except Exception as error:
             log_unexpected_error("荒らし対策のチェック", error)
-
-
-def is_main_guild(guild):
-    """お客様がいる本サーバーか。引っ越しの途中は、前と新しいサーバーの両方に Bot がいるので、片方だけを本サーバーとみなす。"""
-    return guild is not None and guild.id == HOME_GUILD_ID
 
 
 def is_private_guild(guild):
@@ -10099,12 +10114,13 @@ async def on_link_block_automod(execution):
     # AutoModは1回で「止める」「タイムアウト」をそれぞれ知らせてくるので、「止める」のときだけ動く
     if execution.action.type != discord.AutoModRuleActionType.block_message:
         return
-    if _link_block_state["rule_id"] is None:
+    rule_ids = _link_block_state["rule_ids"]
+    if execution.guild_id not in rule_ids:
         try:
             await find_link_block_rule(execution.guild)
         except discord.HTTPException:
             return
-    if execution.rule_id != _link_block_state["rule_id"]:
+    if execution.rule_id != rule_ids.get(execution.guild_id):
         return
     member = execution.member
     if member is None:
@@ -10119,7 +10135,7 @@ async def on_link_block_automod(execution):
 @bot.listen("on_message")
 async def on_link_block_message(message):
     """AutoModをすり抜けた（ルールを作れなかったなど）ときに、Botの側でも消す。チケットの中は消さない。"""
-    if not is_main_guild(message.guild) or is_ticket(message.channel) or _link_block_exempt(message.author):
+    if message.guild not in shop_guilds() or is_ticket(message.channel) or _link_block_exempt(message.author):
         return
     matched = link_block_match(message.content)
     if not matched:
@@ -11283,12 +11299,18 @@ def build_broadcast_modal():
     return modal
 
 
-def _broadcast_targets(guild):
-    role = discord.utils.get(guild.roles, name=BSRE_BUYER_ROLE_NAME)
+def bsre_buyers():
+    """「bsre購入者」のロールの人（同じ人は1回。両方のサーバーにいれば、本サーバーのほう）。"""
+    found = {}
     role_id = os.getenv("BSRE_BUYER_ROLE_ID", "").strip()
-    if role_id.isdigit():
-        role = guild.get_role(int(role_id)) or role
-    return [m for m in (role.members if role else []) if not m.bot]
+    for guild in shop_guilds():
+        role = discord.utils.get(guild.roles, name=BSRE_BUYER_ROLE_NAME)
+        if role_id.isdigit():
+            role = guild.get_role(int(role_id)) or role
+        for member in role.members if role else []:
+            if not member.bot:
+                found.setdefault(member.id, member)
+    return list(found.values())
 
 
 @bot.listen("on_interaction")
@@ -11308,9 +11330,9 @@ async def on_broadcast_interaction(interaction):
                 return await _ephemeral(interaction, "サーバーの中で使ってください。")
             values = modal_values(interaction.data)
             title, body = (values.get("title") or "").strip(), (values.get("body") or "").strip()
-            targets = _broadcast_targets(guild)
+            targets = bsre_buyers()
             key = str(interaction.id)
-            _broadcast_drafts[key] = {"guild_id": guild.id, "title": title, "body": body}
+            _broadcast_drafts[key] = {"title": title, "body": body}
             preview = broadcast_dm_text(guild, title, body)
             view = _view([
                 _button(f"{len(targets)}人に送る", f"{BROADCAST_PREFIX}go:{key}", style=discord.ButtonStyle.primary,
@@ -11328,14 +11350,12 @@ async def on_broadcast_interaction(interaction):
             return await interaction.response.edit_message(
                 content="この見本は古くなりました（Botが再起動したかもしれません）。もう一度 `/メンバー やること:購入者にお知らせ` からやり直してください。",
                 view=None)
-        guild = bot.get_guild(draft["guild_id"])
-        targets = _broadcast_targets(guild) if guild else []
+        targets = bsre_buyers()
         await interaction.response.edit_message(content=f"📨 {len(targets)}人に送っています…（1人1秒くらい）", view=None)
-        text = broadcast_dm_text(guild, draft["title"], draft["body"])
         sent, failed = 0, []
         for member in targets:
             try:
-                await member.send(text)
+                await member.send(broadcast_dm_text(member.guild, draft["title"], draft["body"]))
                 sent += 1
             except discord.HTTPException:
                 failed.append(member)
@@ -11408,19 +11428,9 @@ def update_body(files, note, recode=None):
 
 
 def _update_dm_text(guild, files, note):
-    recode = recode_channel(guild) or guild.get_channel(UPDATE_RECODE_CHANNEL_ID)
+    recode = recode_channel(guild) or guild.get_channel(id_in(guild.id, UPDATE_RECODE_CHANNEL_ID))
     return broadcast_dm_text(guild, update_title(files), update_body(files, note, recode.mention if recode else None),
                              foot="")      # 有料の案内があるので、「分からないときはチケットで」とは書かない
-
-
-def _update_targets():
-    """「bsre購入者」のロールの人（本サーバーだけ。同じ人は1回）。"""
-    found = {}
-    for guild in bot.guilds:
-        if is_main_guild(guild):
-            for member in _broadcast_targets(guild):
-                found.setdefault(member.id, member)
-    return list(found.values())
 
 
 def _update_draft_view(key):
@@ -11500,7 +11510,7 @@ async def _send_bsre_update(state):
     draft["status"] = "sending"
     device_log.save_update_state(state)
     sent, closed, failed = 0, [], []
-    for member in _update_targets():
+    for member in bsre_buyers():
         if member.id in draft["done"]:
             continue
         try:
@@ -11545,7 +11555,7 @@ async def _handle_update_action(interaction, parts):
         note = (modal_values(interaction.data).get("note") or "").strip()
         if not note:
             return await _ephemeral(interaction, "アップデート内容を書いてください。")
-        targets = _update_targets()
+        targets = bsre_buyers()
         guild = targets[0].guild if targets else bot.get_guild(HOME_GUILD_ID)
         preview = _update_dm_text(guild, draft["files"], note) if guild else ""
         if not guild or len(preview) > 2000:

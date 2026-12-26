@@ -42,6 +42,9 @@ SAVE_QUIET_SECONDS = 60
 # 攻撃Botの操作履歴（復元時に「攻撃で作られたもの」を消すのに使う）を保持する時間（秒）。
 ACTOR_HISTORY_SECONDS = 600
 
+# 引っ越し用Bot（spam-bot の server-copy）が、サーバーをコピーしているときの変更は、荒らしとみなさない
+COPYING = (1571822760760442930, "サーバーの引っ越し")   # (BotのID, 監査ログに残る理由)
+
 BACKUP_FILE_PREFIX = "nuke_backup_"
 BACKUP_HISTORY_LIMIT = 300
 REASON = "Nuke対策: 自動復元"
@@ -262,6 +265,17 @@ class AntiNuke:
         except Exception as error:  # 読み込み失敗でBot全体を止めない
             logger.warning("Nuke対策バックアップの読み込みに失敗しました: %s", _short_error(error))
 
+    async def carry_over(self, old_id, new_id):
+        """サーバーを引っ越したとき、前のサーバーで有効なら、新しいサーバーでも有効にする（はじめの1回だけ）。"""
+        guild = self.bot.get_guild(new_id)
+        if guild is None or new_id in self.snapshots or not self.is_enabled(old_id):
+            return
+        await self.save_now(guild, force=True)
+        await self.notify("\n".join([
+            f"🛡️ **新しいサーバー（{guild.name}）でも、Nuke対策を有効にしました**（前のサーバーで有効だったので）",
+            *_permission_warnings(guild),
+        ]))
+
     # ------------------------------------------
     # 自動保存
     # ------------------------------------------
@@ -309,6 +323,8 @@ class AntiNuke:
             return
         actor_id = entry.user_id
         if actor_id is None or actor_id == self.bot.user.id or actor_id in self.whitelist:
+            return
+        if (actor_id, entry.reason) == COPYING:
             return
 
         actor = entry.user or guild.get_member(actor_id)
@@ -769,11 +785,13 @@ def _permission_warnings(guild):
     return lines
 
 
-def setup_anti_nuke(bot, *, backup_user_id, exclude_channel=None, whitelist_bot_ids=(), command_user_ids=None):
+def setup_anti_nuke(bot, *, backup_user_id, exclude_channel=None, whitelist_bot_ids=(), command_user_ids=None, moved_guild=None):
     guard = AntiNuke(bot, backup_user_id, exclude_channel, whitelist_bot_ids)
 
     async def on_ready():
         await guard.load_backups()
+        if moved_guild:   # (前のサーバー, 本サーバー)
+            await guard.carry_over(*moved_guild)
 
     async def on_audit_log_entry_create(entry):
         try:
