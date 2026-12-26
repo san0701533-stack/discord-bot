@@ -83,7 +83,7 @@ async def dm(content, view=None): dms.append(content)
 main._dm_body_staff = dm
 result = {}
 def sent(guild): return {name: guild.channels[c].sent for name, (c, _, _) in main.AUTO_BOARDS.items() if c in guild.channels and guild.channels[c].sent}
-def done(): print("RESULT" + json.dumps(result, ensure_ascii=False))
+def done(): sys.stdout.write("RESULT" + json.dumps(result, ensure_ascii=False) + "\n")   # 1回で書く（別のログが途中に混ざらないように）
 '''
 
 
