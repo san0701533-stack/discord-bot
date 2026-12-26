@@ -165,10 +165,46 @@ DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 if not DISCORD_TOKEN:
     raise ValueError("DISCORD_TOKENが設定されていません。")
 
+# ---- サーバーの引っ越し ----
+# 引っ越し用のBot（spam-bot の server-copy）がくれる id-table.txt（前のID → 新しいID）を、main.py と同じ所に置いて
+# 起動すると、下の moved(…) で囲んだIDと、環境変数のIDが、新しいサーバーのものに切り替わる。
+# ファイルを消して起動すると、前のサーバーに戻る。
+RSGY_GUILD_ID = 1569061615230386197   # 引っ越す前のサーバー
+ID_TABLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "id-table.txt")
+
+
+def _load_id_table():
+    try:
+        with open(ID_TABLE_PATH, encoding="utf-8", errors="replace") as f:
+            rows = re.findall(r"^(\d{17,20})[ \t]+(\d{17,20})\b", f.read(), re.MULTILINE)
+    except OSError:
+        return {}   # ファイルがない（引っ越していない）
+    table = {int(old): int(new) for old, new in rows}
+    if RSGY_GUILD_ID not in table:
+        logger.error("id-table.txt の中身が違うので、サーバーを切り替えません。")
+        return {}
+    logger.info("id-table.txt を読みました。新しいサーバー（%s）に切り替えます。", table[RSGY_GUILD_ID])
+    return table
+
+
+ID_TABLE = _load_id_table()
+
+
+def moved(discord_id):
+    """サーバー・ロール・チャンネルのID（引っ越したあとは、新しいサーバーのID）。"""
+    return ID_TABLE.get(discord_id, discord_id)
+
+
+if ID_TABLE:
+    for _name in [n for n in os.environ if n.endswith(("_ID", "_IDS"))]:
+        os.environ[_name] = re.sub(r"\d{17,20}", lambda m: str(moved(int(m[0]))), os.environ[_name])
+sales_filter.TEST_ROLE_IDS = frozenset(map(moved, sales_filter.TEST_ROLE_IDS))
+HOME_GUILD_ID = moved(RSGY_GUILD_ID)   # お客様がいる本サーバー
+
 
 STAFF_ROLES = [
-    1569062644919566336,
-    1569106427065401354,
+    moved(1569062644919566336),
+    1569106427065401354,   # もう消えたロール
 ]
 
 TICKET_CATEGORY = "チケット"
@@ -176,7 +212,7 @@ TICKET_CATEGORY = "チケット"
 # スタッフと同じ扱いにする追加のユーザー・ロール（どちらのIDでもよい）
 # チケットの閲覧・書き込み・閉じる/再開/削除・注文の状態変更ができる（スタッフ通知のメンションには入れない）
 TICKET_EXTRA_ACCESS_IDS = [
-    1571087140886937672,
+    moved(1571087140886937672),
 ]
 
 # ---- 注文受付まわりの設定（すべて任意） ----
@@ -219,8 +255,8 @@ STAFF_CHANNEL_ID = _parse_int_env("STAFF_CHANNEL_ID")
 PAYPAY_LINKS = _parse_paypay_links()
 
 # ---- 無言チケット・注文なしクローズの罰 ----
-NO_ORDER_ROLE_ID = 1575153786266325062        # 付けるロール
-NO_ORDER_NOTICE_CHANNEL_ID = 1575153532619726908  # 警告を送るチャンネル
+NO_ORDER_ROLE_ID = moved(1575153786266325062)        # 付けるロール
+NO_ORDER_NOTICE_CHANNEL_ID = moved(1575153532619726908)  # 警告を送るチャンネル
 NO_ORDER_NOTICE_INTERVAL = 60                 # 警告メッセージの送信間隔（秒）
 SILENT_CHECK_INTERVAL = 600                   # 無言チケットを確認する間隔（秒）
 SILENT_TOPIC_FLAG = ":silent"                 # スタッフが再開したチケットの印（チャンネルトピック）。警告を出さない
@@ -234,7 +270,7 @@ WARN_EXEMPT_IDS = {1577276578088358002}
 WARN_SILENCE_IDS = {1581988759044358184}
 # このロールを持っている人には、無言チケットの警告・罰ロールを出さない
 WARN_EXEMPT_ROLE_IDS = {
-    1571024474927800362,   # 実績ロール（/実績 で付けるロール）
+    moved(1571024474927800362),   # 実績ロール（/実績 で付けるロール）
 }
 # 上のユーザーへ1回だけ送るお知らせ（同じ文がすでにあれば再起動しても送らない）
 WARN_BUG_NOTICE = (
@@ -243,8 +279,8 @@ WARN_BUG_NOTICE = (
 )
 
 # ---- 実績（/実績 コマンド） ----
-JISSEKI_CHANNEL_ID = 1569067475725713609     # お客様に実績を書いてもらうチャンネル
-JISSEKI_ROLE_ID = 1571024474927800362        # /実績 でチケットを開いた人に付けるロール
+JISSEKI_CHANNEL_ID = moved(1569067475725713609)     # お客様に実績を書いてもらうチャンネル
+JISSEKI_ROLE_ID = moved(1571024474927800362)        # /実績 でチケットを開いた人に付けるロール
 
 # ---- チートの担当（りな） ----
 # チートの証明書の用意・LTCの入金確認・AIが答えられない質問・導入の完了確認で、この人をメンションする
@@ -1568,7 +1604,7 @@ def loyalty_role(guild, tier):
 def loyalty_tier_of(user_id):
     """その人が持っている常連・VIPのうち、一番上のもの（持っていなければ None）。"""
     for guild in bot.guilds:
-        if is_private_guild(guild):
+        if not is_main_guild(guild):
             continue
         member = guild.get_member(user_id)
         if member is None:
@@ -3789,6 +3825,7 @@ async def _regear_activate(interaction, state, code):
 RECODE_PREFIX = "rcode:"
 RECODE_CHANNEL_NAME = "【🔑】bsreコード"
 RECODE_TOPIC = "bsre を入れ直して「ログイン失敗」と出たときに、コードを送るチャンネルです"   # Bot がこのチャンネルを見分ける印でもある
+UPDATE_RECODE_CHANNEL_ID = moved(1584887955661660180)   # 「bsreコード」のチャンネル（トピックで見つからないときに使う）
 RECODE_IMAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "bsre_guide", "17.jpg")
 RECODE_IMAGE_NAME = "bsre_code.jpg"
 
@@ -4346,8 +4383,8 @@ def bsre_notice_text(stage, until, guild_name=None):
 
 
 def _customer_guild(user_id):
-    """このお客様がいる本サーバー（情報用サーバーは除く）。いなければ None。"""
-    return next((g for g in bot.guilds if not is_private_guild(g) and g.get_member(user_id) is not None), None)
+    """このお客様がいる本サーバー。いなければ None。"""
+    return next((g for g in bot.guilds if is_main_guild(g) and g.get_member(user_id) is not None), None)
 
 
 async def _bsre_thread_note(user_id, text):
@@ -6905,7 +6942,7 @@ def build_ticket_panel_layout():
 
 # ---- チケット操作方法のチュートリアル動画 ----
 
-TUTORIAL_CHANNEL_ID = 1579135877580328980
+TUTORIAL_CHANNEL_ID = moved(1579135877580328980)
 TUTORIAL_VIDEO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "ticket_tutorial.mp4")
 TUTORIAL_VIDEO_FILENAME = "ticket_tutorial.mp4"
 TUTORIAL_TITLE = "チケット操作方法のチュートリアルです"
@@ -6956,18 +6993,20 @@ def _is_tutorial_message(message):
     )
 
 
-async def post_tutorial(*, replace=False):
-    """チュートリアルのチャンネルに動画を出す。すでに出ていれば何もしない（replace なら出し直す）。"""
+def tutorial_files():
+    return [discord.File(TUTORIAL_VIDEO_PATH, filename=TUTORIAL_VIDEO_FILENAME)]
+
+
+async def post_tutorial():
+    """チュートリアルのチャンネルに動画を出す。前に出したものは消して、1つだけにする。"""
     if not os.path.exists(TUTORIAL_VIDEO_PATH):
         logger.warning("チュートリアル動画が見つかりません: %s", TUTORIAL_VIDEO_PATH)
         return None
     channel = bot.get_channel(TUTORIAL_CHANNEL_ID) or await bot.fetch_channel(TUTORIAL_CHANNEL_ID)
     old = [m async for m in channel.history(limit=50) if _is_tutorial_message(m)]
-    if old and not replace:
-        return None
     message = await channel.send(
         view=build_tutorial_layout(),
-        files=[discord.File(TUTORIAL_VIDEO_PATH, filename=TUTORIAL_VIDEO_FILENAME)],
+        files=tutorial_files(),
         allowed_mentions=discord.AllowedMentions.none(),
     )
     for m in old:
@@ -6982,7 +7021,7 @@ async def post_tutorial(*, replace=False):
 async def tutorial_command(interaction: discord.Interaction):
     """/貼る チュートリアル：チケット操作方法の動画を、決まったチャンネルに出し直す。"""
     try:
-        message = await post_tutorial(replace=True)
+        message = await post_tutorial()
     except discord.HTTPException as error:
         log_http_error("チュートリアルの送信", error)
         return "チュートリアルを送れませんでした。ログを確認してください。"
@@ -8112,7 +8151,7 @@ async def answer_ticket_question(message):
 # ==========================================
 
 # 代行とチートの1週間（月曜0時〜日曜24時・日本時間）の売上を分けて、その2割を週の終わりに出す
-WEEKLY_REPORT_CHANNEL_ID = 1578417977026420828
+WEEKLY_REPORT_CHANNEL_ID = moved(1578417977026420828)
 WEEKLY_REPORT_CATEGORIES = ("boost", "cheat")
 WEEKLY_REPORT_CHECK_SECONDS = 600
 WEEKLY_REPORT_POST_WINDOW = timedelta(days=1)   # 週が終わってからこの時間内に出す（それより前の週はさかのぼって出さない）
@@ -8361,15 +8400,13 @@ async def on_ready():
             await grant_extra_access_to_existing_tickets()
         except Exception as error:
             log_unexpected_error("既存チケットへの閲覧権限の追加", error)
-    if not getattr(bot, "_tutorial_checked", False):
-        bot._tutorial_checked = True
-        # チュートリアル動画がまだ出ていなければ出す（出し直しは /貼る チュートリアル）
+    if not getattr(bot, "_boards_checked", False):
+        bot._boards_checked = True
+        # ルール・料金表・チケットなどの案内がまだ出ていなければ出す（出し直しは /貼る）
         try:
-            await post_tutorial()
-        except discord.HTTPException as error:
-            log_http_error("チュートリアルの送信", error)
+            await post_missing_boards()
         except Exception as error:
-            log_unexpected_error("チュートリアルの送信", error)
+            log_unexpected_error("案内の自動出し", error)
     if not getattr(bot, "_manual_guides_started", False):
         bot._manual_guides_started = True
         try:
@@ -8733,7 +8770,7 @@ async def resume_jisseki_rename():
 
 # ---- ガチバの料金表（!料金表 でチャンネルに貼る） ----
 # 金額は自動見積もりと同じ表（RANK_PRICES / CARRY_PRICES）から取るので、表を変えればここも変わる
-PRICE_BOARD_TICKET_CHANNEL_ID = 1569638551321313342   # 「頼む・聞きたいときはここ」の案内先
+PRICE_BOARD_TICKET_CHANNEL_ID = moved(1569638551321313342)   # 「頼む・聞きたいときはここ」の案内先
 PRICE_BOARD_RANKED = [
     ("エリート", [("エリート1", "レジェンド1", "1ランクごと ¥300")]),
     ("レジェンド", [
@@ -9537,6 +9574,9 @@ async def on_loyalty_role_added(before, after):
                 return   # Botが自動で付けた（お祝いはもう送っている）
             if loyalty_rank(tier) <= before_rank:
                 return   # もっと上のロールをもう持っている
+            if any(r.name == role.name for g in bot.guilds if g.id != after.guild.id
+                   for r in getattr(g.get_member(after.id), "roles", [])):
+                return   # 引っ越しで付け直した（前のサーバーで、もう同じロールを持っている）
             logger.info("%sロールが手で付けられたので、DMでお知らせします: %s", tier["label"], after.id)
             await send_loyalty_dm(after, tier)
             return
@@ -9932,13 +9972,18 @@ async def setup_link_block_rule():
         return
     bot._link_block_ready = True
     for guild in bot.guilds:
-        if is_private_guild(guild):
-            continue   # 情報用の別サーバーでは何もしない
+        if not is_main_guild(guild):
+            continue   # 情報用の別サーバー・引っ越しの途中のもう片方では、何もしない
         await ensure_link_block_rule(guild)
         try:
             await post_link_block_check(guild, only_if_new=True)
         except Exception as error:
             log_unexpected_error("荒らし対策のチェック", error)
+
+
+def is_main_guild(guild):
+    """お客様がいる本サーバーか。引っ越しの途中は、前と新しいサーバーの両方に Bot がいるので、片方だけを本サーバーとみなす。"""
+    return guild is not None and guild.id == HOME_GUILD_ID
 
 
 def is_private_guild(guild):
@@ -10074,7 +10119,7 @@ async def on_link_block_automod(execution):
 @bot.listen("on_message")
 async def on_link_block_message(message):
     """AutoModをすり抜けた（ルールを作れなかったなど）ときに、Botの側でも消す。チケットの中は消さない。"""
-    if message.guild is None or is_ticket(message.channel) or _link_block_exempt(message.author):
+    if not is_main_guild(message.guild) or is_ticket(message.channel) or _link_block_exempt(message.author):
         return
     matched = link_block_match(message.content)
     if not matched:
@@ -11008,6 +11053,13 @@ POST_BOARDS = {
 }
 
 
+async def send_board(channel, build, files):
+    """案内をチャンネルに出す（build：サーバーIDから画面を作る関数、files：付けるファイルを返す関数か None）。"""
+    return await send_icon_view(
+        lambda view, attached: channel.send(view=view, files=attached, allowed_mentions=discord.AllowedMentions.none()),
+        lambda: build(channel.guild.id), files)
+
+
 async def order_panel(interaction: discord.Interaction):
     """/貼る 注文パネル：このチケットに注文の受付パネルを出し直す。"""
     owner_id = get_ticket_owner(interaction.channel)
@@ -11052,14 +11104,97 @@ async def post_board(interaction: discord.Interaction, name: app_commands.Choice
         await _reply(interaction, text)
         return
     try:
-        builder, files = board
-        await send_icon_view(lambda view, attached: interaction.channel.send(view=view, files=attached),
-                             lambda: builder(interaction.guild.id), files)
+        await send_board(interaction.channel, *board)
     except discord.HTTPException as error:
         log_http_error(f"/貼る {name.value} の送信", error)
         await _reply(interaction, "貼れませんでした。ログを確認してください。")
         return
     await _reply(interaction, f"「{name.value}」を貼りました。")
+
+
+# ---- 案内の自動出し ----
+# 起動したとき、下の案内がまだ出ていなければ、決まったチャンネルに出す（サーバーを引っ越したとき、/貼る を1つずつ打たなくていいように）。
+# 出ているのを一度見た案内は AUTO_BOARD_PATH に覚えておき、あとで消しても、勝手には出し直さない（出し直しは /貼る）。
+AUTO_BOARD_PATH = os.path.join(BASE_DIR, "data", "auto_boards.json")   # {名前: 出してあるチャンネルのID}
+AUTO_BOARDS = {   # 名前: (出すチャンネル, 画面を作る関数, 付けるファイルを返す関数)
+    "認証": (moved(1569073024001646782), *POST_BOARDS["認証"]),
+    "ルール": (moved(1579605853357604968), lambda guild_id: build_rules_layout(), None),
+    "招待": (moved(1580233035415036045), *POST_BOARDS["招待"]),
+    "クーポン": (moved(1580235567428534402), *POST_BOARDS["クーポン"]),
+    "bsreコード": (UPDATE_RECODE_CHANNEL_ID, lambda guild_id: render_recode_panel(), recode_files),
+    "チュートリアル": (TUTORIAL_CHANNEL_ID, lambda guild_id: build_tutorial_layout(), tutorial_files),
+    "チケットパネル": (PRICE_BOARD_TICKET_CHANNEL_ID, lambda guild_id: build_ticket_panel_layout(), ticket_banner_files),
+    "bsre": (moved(1570197034903011338), *POST_BOARDS["bsre"]),
+    "ガチバ": (moved(1569061995565547550), *POST_BOARDS["ガチバ"]),
+    "トロ": (moved(1569067118534721606), *POST_BOARDS["トロ"]),
+}
+
+
+def _text_lines(components):
+    return [line for c in components for line in (getattr(c, "content", None) or "").split("\n")]
+
+
+def _load_auto_boards():
+    try:
+        with open(AUTO_BOARD_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_auto_boards(seen):
+    try:
+        os.makedirs(os.path.dirname(AUTO_BOARD_PATH), exist_ok=True)
+        with open(AUTO_BOARD_PATH + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(seen, f, ensure_ascii=False)
+        os.replace(AUTO_BOARD_PATH + ".tmp", AUTO_BOARD_PATH)
+    except OSError as error:
+        logger.error("自動で出した案内の記録を保存できませんでした: %s", error)
+
+
+async def post_missing_boards():
+    """まだ出ていない案内を、決まったチャンネルに出す。出したとき・出せなかったときは、りなのDMに知らせる。"""
+    guild = bot.get_guild(HOME_GUILD_ID)
+    if guild is None:
+        if ID_TABLE:
+            await _dm_body_staff(
+                "⚠️ **お店のBotが、新しいサーバーに入っていません。** このままでは、どのサーバーでも正しく動きません。\n"
+                "・新しいサーバーに入れてから、Bot をもう一度起動してください\n"
+                "・前のサーバーに戻すときは、`id-table.txt` を消してから、もう一度起動してください")
+        return
+    seen = _load_auto_boards()
+    posted, failed, no_channel = [], [], []
+    for name, (channel_id, build, files) in AUTO_BOARDS.items():
+        channel = guild.get_channel(channel_id)
+        if channel is None:
+            no_channel.append(name)
+            continue
+        if seen.get(name) == channel_id:
+            continue
+        try:
+            # 見出し（「# 」の行）が同じものがあれば、もう出ている
+            title = next(line for line in _text_lines(build(guild.id).walk_children()) if line.startswith("# "))
+            shown = [m async for m in channel.history(limit=50) if title in _text_lines(_walk_components(m.components))]
+            if not shown:
+                await send_board(channel, build, files)
+                posted.append(f"✅ {name} → {channel.mention}")
+                logger.info("案内を自動で出しました: %s → #%s", name, channel.name)
+        except Exception as error:   # 1つ出せなくても、ほかの案内は出す
+            log = log_http_error if isinstance(error, discord.HTTPException) else log_unexpected_error
+            log(f"案内の自動出し（{name}）", error)
+            failed.append(f"❌ {name} → {channel.mention}"
+                          + ("（Bot に、見る・書き込む権限がありません）" if isinstance(error, discord.Forbidden) else ""))
+            continue
+        seen[name] = channel_id
+        _save_auto_boards(seen)
+    if posted or failed:
+        await _dm_body_staff("\n".join([
+            f"📋 **「{guild.name}」に、案内を自動で出しました**" if posted else f"⚠️ **「{guild.name}」に、案内を出せませんでした**",
+            *posted, *failed,
+            *(["-# ❌ のものは、次に起動したときに、もう一度出します"] if failed else []),
+            *([f"-# チャンネルがないので出していないもの：{'、'.join(no_channel)}"] if no_channel else []),
+        ]))
 
 
 # ---- オーナー用のコマンドは、Discordの一覧に1行ずつだけ出るように「やること」を選ぶ形にする ----
@@ -11272,9 +11407,6 @@ def update_body(files, note, recode=None):
     )
 
 
-UPDATE_RECODE_CHANNEL_ID = 1584887955661660180      # 「bsreコード」のチャンネル（トピックで見つからないときに使う）
-
-
 def _update_dm_text(guild, files, note):
     recode = recode_channel(guild) or guild.get_channel(UPDATE_RECODE_CHANNEL_ID)
     return broadcast_dm_text(guild, update_title(files), update_body(files, note, recode.mention if recode else None),
@@ -11285,7 +11417,7 @@ def _update_targets():
     """「bsre購入者」のロールの人（本サーバーだけ。同じ人は1回）。"""
     found = {}
     for guild in bot.guilds:
-        if not is_private_guild(guild):
+        if is_main_guild(guild):
             for member in _broadcast_targets(guild):
                 found.setdefault(member.id, member)
     return list(found.values())
@@ -11414,7 +11546,7 @@ async def _handle_update_action(interaction, parts):
         if not note:
             return await _ephemeral(interaction, "アップデート内容を書いてください。")
         targets = _update_targets()
-        guild = targets[0].guild if targets else next((g for g in bot.guilds if not is_private_guild(g)), None)
+        guild = targets[0].guild if targets else bot.get_guild(HOME_GUILD_ID)
         preview = _update_dm_text(guild, draft["files"], note) if guild else ""
         if not guild or len(preview) > 2000:
             return await _ephemeral(interaction, "文が長すぎて送れません。アップデート内容を短くしてください。" if guild

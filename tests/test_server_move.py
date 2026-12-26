@@ -1,0 +1,261 @@
+"""サーバーの引っ越し：id-table.txt（前のID → 新しいID）での切り替えと、案内の自動出し。
+python -m unittest discover -s tests -v"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OLD_GUILD, NEW_GUILD = 1569061615230386197, 1600000000000000001
+# コードに書いてある、本サーバーのロール・チャンネル（引っ越すとIDが変わるもの）
+MOVING = {
+    1569062644919566336: "オーナー", 1571087140886937672: "従業員", 1575153786266325062: "無言チケット", 1571024474927800362: "購入者",
+    1569067475725713609: "実績", 1575153532619726908: "w", 1578417977026420828: "試し",
+    1569073024001646782: "認証", 1579605853357604968: "ルール", 1580233035415036045: "招待", 1580235567428534402: "クーポン",
+    1584887955661660180: "bsreコード", 1579135877580328980: "チュートリアル", 1569638551321313342: "チケット",
+    1570197034903011338: "bs", 1569061995565547550: "ガチバ", 1569067118534721606: "トロ",
+}
+# 引っ越しても変わらないもの：人、情報用サーバーのチャンネル、もう消えたロール・チケット
+STAYING = {
+    1318679308688036023, 1462791798891090084,
+    1580160257462767649, 1580162249618759692, 1580162699357200516, 1582297099767259176, 1584889382001975406,
+    1569106427065401354, 1577276578088358002, 1581987424085610557, 1581988759044358184,
+}
+NEW = {old: 1600000000000001000 + i for i, old in enumerate(MOVING)}
+
+# main.py は読み込むと Bot を起動するので、別のプロセスで、起動だけ止めて読み込む
+HEAD = r'''
+import asyncio, json, os, sys
+os.environ.update(DISCORD_TOKEN="dummy.token.value", PORT="0", VERIFY_SECRET="test", VERIFY_SITE_URL="https://site.test/")
+from discord.ext import commands
+commands.Bot.run = lambda *a, **k: None
+sys.path.insert(0, sys.argv[1])
+import discord, main
+OLD_GUILD, NEW_GUILD = 1569061615230386197, 1600000000000000001
+
+
+class Role:
+    def __init__(self, i, name): self.id, self.name = i, name
+class Member:
+    bot = False
+    def __init__(self, guild, *roles): self.id, self.guild, self.roles = 42, guild, list(roles)
+class Message:
+    def __init__(self, view):   # Discord から読んだときと同じ部品にする
+        self.components = [discord.components._component_factory(c) for c in view.to_components()]
+class Channel:
+    def __init__(self, i, guild):
+        self.id, self.guild, self.name, self.mention = i, guild, str(i), f"<#{i}>"
+        self.messages, self.sent, self.closed = [], [], False
+    async def history(self, limit):
+        if self.closed:
+            raise discord.Forbidden(type("R", (), {"status": 403, "reason": "Forbidden"})(), "Missing Access")
+        for m in self.messages[-limit:]:
+            yield m
+    async def send(self, view, files, allowed_mentions):
+        self.sent.append({"json": json.dumps(view.to_components(), ensure_ascii=False), "files": [f.filename for f in files],
+                          "size": [os.path.getsize(f.fp.name) for f in files], "mentions": allowed_mentions.to_dict()})
+        self.messages.append(Message(view))
+class Guild:
+    def __init__(self, i, name):
+        self.id, self.name, self.roles, self.members = i, name, [], {}
+        self.channels = {c: Channel(c, self) for c, _, _ in main.AUTO_BOARDS.values()}
+    def get_channel(self, i): return self.channels.get(i)
+    def get_role(self, i): return next((r for r in self.roles if r.id == i), None)
+    def get_member(self, i): return self.members.get(i)
+    def join(self, *names):
+        self.roles = [Role(self.id + n, name) for n, name in enumerate(["常連", "VIP"], 1)]
+        self.members[42] = Member(self, *[r for r in self.roles if r.name in names])
+        return self.members[42]
+
+
+old, new, info = Guild(OLD_GUILD, "RSGY"), Guild(NEW_GUILD, "新しいRSGY"), Guild(3, "情報用")
+guilds = [old, info, new]
+main.commands.Bot.guilds = property(lambda self: guilds)
+main.bot.get_guild = lambda i: next((g for g in guilds if g.id == i), None)
+dms = []
+async def dm(content, view=None): dms.append(content)
+main._dm_body_staff = dm
+result = {}
+def sent(guild): return {name: guild.channels[c].sent for name, (c, _, _) in main.AUTO_BOARDS.items() if c in guild.channels and guild.channels[c].sent}
+def done(): print("RESULT" + json.dumps(result, ensure_ascii=False))
+'''
+
+
+def run(script, table=None, **env):
+    """main.py を別の場所（ファイルは本物へのリンク）で読み込んで、script を動かす。"""
+    with tempfile.TemporaryDirectory() as folder:
+        for name in os.listdir(ROOT):
+            if name not in ("data", "id-table.txt", "__pycache__", ".git"):
+                os.symlink(os.path.join(ROOT, name), os.path.join(folder, name))
+        if table is not None:
+            with open(os.path.join(folder, "id-table.txt"), "w", encoding="utf-8") as f:
+                f.write(table)
+        got = subprocess.run([sys.executable, "-c", HEAD + script, folder], capture_output=True, text=True, timeout=120,
+                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **env})
+    lines = [line for line in got.stdout.split("\n") if line.startswith("RESULT")]
+    assert lines, got.stdout[-1500:] + got.stderr[-2500:]
+    return json.loads(lines[-1][len("RESULT"):])
+
+
+def table():
+    """引っ越し用のBotがくれるものと同じ形。"""
+    rows = "\n".join(f"{old}\t{NEW[old]}\t{name}" for old, name in MOVING.items())
+    return f"前のID\t新しいID\t名前\n\n# サーバー\n{OLD_GUILD}\t{NEW_GUILD}\tRSGY\n\n# ロール\n1569999999999999999\t（なし）\t消えた\n{rows}\n"
+
+
+IDS = r'''
+result = {"home": main.HOME_GUILD_ID, "staff": main.STAFF_ROLES, "extra": main.TICKET_EXTRA_ACCESS_IDS, "test": sorted(main.sales_filter.TEST_ROLE_IDS),
+          "exempt": sorted(main.WARN_EXEMPT_ROLE_IDS), "boards": {k: v[0] for k, v in main.AUTO_BOARDS.items()},
+          "one": [main.NO_ORDER_ROLE_ID, main.NO_ORDER_NOTICE_CHANNEL_ID, main.JISSEKI_CHANNEL_ID, main.JISSEKI_ROLE_ID, main.WEEKLY_REPORT_CHANNEL_ID],
+          "stay": [main.COMMAND_OWNER_ID, main.PAYPAY_BOOST_USER_ID, main.MEMBER_LOG_CHANNEL_ID, main.BSRE_DEVICE_CHANNEL_ID],
+          "env": [main.STAFF_CHANNEL_ID, os.environ["GUILD_ID"], os.environ["BSRE_BUYER_ROLE_ID"], os.environ["OTHER"]]}
+done()
+'''
+ENV = {"STAFF_CHANNEL_ID": "1578417977026420828", "GUILD_ID": str(OLD_GUILD), "BSRE_BUYER_ROLE_ID": "1571024474927800362", "OTHER": str(OLD_GUILD)}
+
+
+class IdTests(unittest.TestCase):
+    def check(self, got, guild, new):
+        self.assertEqual(got["home"], guild)
+        self.assertEqual(got["staff"], [new(1569062644919566336), 1569106427065401354])
+        self.assertEqual(got["extra"], [new(1571087140886937672)])
+        self.assertEqual(got["test"], sorted([new(1569062644919566336), new(1571087140886937672)]))
+        self.assertEqual(got["exempt"], [new(1571024474927800362)])
+        self.assertEqual(got["one"], [new(i) for i in (1575153786266325062, 1575153532619726908, 1569067475725713609,
+                                                       1571024474927800362, 1578417977026420828)])
+        self.assertEqual(sorted(got["boards"].values()), sorted(new(i) for i in list(MOVING)[7:]))
+        self.assertEqual(got["stay"], [1462791798891090084, 1318679308688036023, 1580160257462767649, 1584889382001975406])
+        self.assertEqual(got["env"], [new(1578417977026420828), str(guild), str(new(1571024474927800362)), str(OLD_GUILD)])
+
+    def test_without_table_nothing_changes(self):
+        self.check(run(IDS, **ENV), OLD_GUILD, lambda i: i)
+
+    def test_table_switches_every_id(self):
+        self.check(run(IDS, table(), **ENV), NEW_GUILD, NEW.get)
+
+    def test_wrong_file_is_ignored(self):
+        self.check(run(IDS, "1569062644919566336\t1600000000000009999\tちがう表\n", **ENV), OLD_GUILD, lambda i: i)
+
+    def test_every_id_in_the_code_is_sorted_out(self):
+        # 本サーバーのIDを書くときは moved(…) で囲む。囲まなくてよいものは STAYING に足す
+        for name in sorted(f for f in os.listdir(ROOT) if f.endswith(".py")):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                text = f.read()
+            for match in re.finditer(r"(moved\()?\b(\d{17,20})\b", text):
+                wrapped, number = bool(match[1]), int(match[2])
+                if number == OLD_GUILD or (name, number) in {("sales_filter.py", i) for i in MOVING}:
+                    continue   # サーバーそのもの／main.py がまとめて切り替える
+                self.assertTrue(number in MOVING if wrapped else number in STAYING, f"{name}: {number}")
+
+
+BOARDS = r'''
+async def go():
+    home = main.bot.get_guild(main.HOME_GUILD_ID)
+    home.channels[main.AUTO_BOARDS["bsre"][0]].closed = True          # 1つだけ、権限がない
+    await main.post_missing_boards()
+    result["first"], result["dm1"] = sent(home), list(dms); dms.clear()
+    home.channels[main.AUTO_BOARDS["bsre"][0]].closed = False
+    await main.post_missing_boards()                                  # 次に起動したとき
+    result["dm2"], result["count2"] = list(dms), {k: len(v) for k, v in sent(home).items()}; dms.clear()
+    home.channels[main.AUTO_BOARDS["招待"][0]].messages.clear()       # 手で消した
+    await main.post_missing_boards()
+    result["dm3"], result["count3"] = list(dms), {k: len(v) for k, v in sent(home).items()}
+    result["other"] = [sent(g) for g in guilds if g is not home]
+asyncio.run(go())
+done()
+'''
+SHOWN = r'''
+async def go():
+    for c, build, files in main.AUTO_BOARDS.values():                 # もう全部出ている
+        old.channels[c].messages.append(Message(build(old.id)))
+    await main.post_missing_boards()
+    old.channels[main.AUTO_BOARDS["招待"][0]].messages.clear()        # そのあと、手で消した
+    await main.post_missing_boards()
+    result.update(sent=[sent(g) for g in guilds], dms=dms)
+asyncio.run(go())
+done()
+'''
+MISSING = r'''
+for name in main.AUTO_BOARDS:                                         # 「ルール」のほかは、チャンネルを消してある
+    if name != "ルール": new.channels.pop(main.AUTO_BOARDS[name][0])
+asyncio.run(main.post_missing_boards())
+result["one"] = [list(sent(new)), list(dms)]; dms.clear()
+guilds.remove(new)                                                    # Bot が新しいサーバーに入っていない
+asyncio.run(main.post_missing_boards())
+result.update(sent=[sent(g) for g in guilds], dms=dms)
+done()
+'''
+
+
+class BoardTests(unittest.TestCase):
+    def test_new_server_gets_every_board(self):
+        got = run(BOARDS, table())
+        first = got["first"]
+        self.assertEqual(set(first), {"認証", "ルール", "招待", "クーポン", "bsreコード", "チュートリアル", "チケットパネル", "ガチバ", "トロ"})
+        for name, (board,) in first.items():
+            used = set(re.findall(r'attachment://([\w.]+)', board["json"]))
+            self.assertEqual(used, set(board["files"]), name)                          # 使う動画・画像と、付けるファイルが同じ
+            self.assertTrue(all(0 < size < 10 * 1024 * 1024 for size in board["size"]), name)   # ブーストなしのサーバーでも送れる
+            self.assertEqual(board["mentions"], {"parse": []}, name)
+            self.assertNotIn(str(OLD_GUILD), board["json"], name)
+            self.assertFalse([i for i in MOVING if str(i) in board["json"]], name)     # 前のサーバーのチャンネルを案内しない
+        self.assertIn(f"https://discord.com/channels/{NEW_GUILD}/{NEW[1569638551321313342]}", first["ガチバ"][0]["json"])
+        self.assertIn("vf:start", first["認証"][0]["json"])
+        self.assertIn("tp:menu", first["チケットパネル"][0]["json"])
+        # 出せなかった1つは、理由を知らせて、次に起動したときに出す。ほかは2回出さない
+        self.assertIn("「新しいRSGY」に、案内を自動で出しました", got["dm1"][0])
+        self.assertIn(f"❌ bsre → <#{NEW[1570197034903011338]}>（Bot に、見る・書き込む権限がありません）", got["dm1"][0])
+        self.assertEqual(got["dm1"][0].count("✅"), 9)
+        self.assertEqual(got["dm2"][0].count("✅"), 1)
+        self.assertEqual(got["count2"], {**{name: 1 for name in first}, "bsre": 1})
+        # 手で消した案内は、勝手に出し直さない
+        self.assertEqual((got["dm3"], got["count3"]), ([], got["count2"]))
+        self.assertEqual(got["other"], [{}, {}])
+
+    def test_boards_already_there_are_left_alone(self):
+        got = run(SHOWN)
+        self.assertEqual(got, {"sent": [{}, {}, {}], "dms": []})
+
+    def test_channel_or_bot_is_missing(self):
+        got = run(MISSING, table())
+        self.assertEqual(got["one"][0], ["ルール"])
+        self.assertIn("チャンネルがないので出していないもの：認証、招待、クーポン、bsreコード、チュートリアル、チケットパネル、bsre、ガチバ、トロ", got["one"][1][0])
+        self.assertEqual(got["sent"], [{}, {}])
+        self.assertIn("新しいサーバーに入っていません", got["dms"][0])
+
+
+TWO_SERVERS = r'''
+async def go():
+    old.join("常連"); moved_in = new.join("常連", "VIP")              # 前と新しいサーバーの両方にいる人
+    result["guild"] = main._customer_guild(42).id
+    result["tier"] = main.loyalty_tier_of(42)["label"]
+    told = []
+    async def loyalty_dm(member, tier): told.append(tier["label"])
+    main.send_loyalty_dm = loyalty_dm
+    # 引っ越し用のBotが、前と同じロールを付け直した → お祝いは送らない
+    before = Member(new); after = Member(new, new.roles[0])
+    await main.on_loyalty_role_added(before, after)
+    result["again"] = list(told)
+    # 前のサーバーでは持っていなかったロールを付けた → 送る
+    await main.on_loyalty_role_added(Member(new, new.roles[0]), moved_in)
+    result["up"] = list(told)
+asyncio.run(go())
+done()
+'''
+
+
+class TwoServersTests(unittest.TestCase):
+    """引っ越しの途中は、Bot が前と新しいサーバーの両方にいる。"""
+
+    def test_before_the_switch(self):
+        self.assertEqual(run(TWO_SERVERS), {"guild": OLD_GUILD, "tier": "常連", "again": [], "up": ["VIP"]})
+
+    def test_after_the_switch(self):
+        self.assertEqual(run(TWO_SERVERS, table()), {"guild": NEW_GUILD, "tier": "VIP", "again": [], "up": ["VIP"]})
+
+
+if __name__ == "__main__":
+    unittest.main()
